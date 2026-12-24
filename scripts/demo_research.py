@@ -9,7 +9,8 @@
     uv run python scripts/demo_research.py --llm azure|xai --authorize-paid-calls --question "..."
         Billed providers. Hard LLM_MAX_CALLS / LLM_MAX_TOTAL_TOKENS budgets apply.
 
-Writes the snapshot, plan, receipts, evidence and a report.txt of this output to
+Writes the snapshot, plan, receipts, evidence, research transcript, run.json and one readable
+report.md to
 runs/artifacts/<episode>/revisions/0001/ inside the project (git-ignored; --out to change), and
 appends one line per run to runs/index.jsonl.
 """
@@ -56,6 +57,7 @@ from backend.providers.llm_factory import build_language_model  # noqa: E402
 from backend.providers.visvarupa_mcp import VisvarupaClient  # noqa: E402
 from backend.storage.interface import put_json, revision_key  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
+from scripts.show_run import write_report  # noqa: E402
 
 DEMO_QUESTION = "How can we act without attachment to the outcome?"
 DEMO_PLAN = {
@@ -133,6 +135,7 @@ async def run(
     llm = make_model(kind, model, authorize_paid)
     store = LocalArtifactStore(out_dir)
     episode_id, revision = str(uuid.uuid4()), 1
+    started_at = datetime.now(UTC).isoformat(timespec="seconds")
     timings: dict[str, float] = {}
     usage = {"context": Usage(), "planner": Usage()}
 
@@ -173,15 +176,9 @@ async def run(
         keys = await persist_research(store, episode_id, revision, 1, result)
         timings["research"] = time.perf_counter() - t0
 
-    lines: list[str] = []
-
-    def say(text: str) -> None:
-        print(text)
-        lines.append(text)
-
     model_name = getattr(getattr(llm, "_inner", llm), "model", "scripted")
-    say(f"episode {episode_id}  provider={kind}  model={model_name}")
-    say(
+    print(f"episode {episode_id}  provider={kind}  model={model_name}")
+    print(
         f"context index {index.version}: overview from "
         f"{index.document['provenance']['overview_source']}, "
         f"selected {index.selection.selected} (hints {index.selection.keyword_hints}, "
@@ -191,46 +188,55 @@ async def run(
         sections = "; ".join(
             f"{s['locus_prefix']}: {s['hierarchy']}" for s in d.get("sections", [])
         )
-        say(
+        print(
             f"  {d['search_selector']}: coverage={d['coverage']} sections=[{sections}] "
             f"counts={d.get('counts')}"
         )
-    say(
+    print(
         f"plan: {plan.topic!r}\n  angle: {plan.angle}\n  corpora: {plan.preferred_corpora}"
         f"\n  questions: {plan.research_questions}\n  search terms: {plan.candidate_search_terms}"
         f"\n  candidate sources: {plan.candidate_sources}"
     )
-    say(
+    print(
         f"research: {result.rounds} rounds, {result.tool_calls} MCP calls, "
         f"budget exhausted={result.budget_exhausted}, sufficient={result.sufficient}"
     )
     for r in result.receipts:
-        say(
+        print(
             f"  {r.receipt_id} {r.tool_name}({json.dumps(r.arguments, ensure_ascii=False)})"
             f" error={r.is_tool_error} {r.latency_ms} ms sha256={r.content_sha256[:12]}"
         )
     for e in result.evidence:
         quote = (e.english_translation or e.original_text or "")[:90]
-        say(f"  {e.evidence_id} {e.locus} [{e.verification_status}] {e.translator}: {quote}…")
+        print(f"  {e.evidence_id} {e.locus} [{e.verification_status}] {e.translator}: {quote}…")
     for rej in result.rejected:
-        say(f"  REJECTED {rej['receipt_id']}: {rej['reason'][:120]}")
-    say(f"  notes: {result.notes[:300]}")
+        print(f"  REJECTED {rej['receipt_id']}: {rej['reason'][:120]}")
+    print(f"  notes: {result.notes[:300]}")
     total = Usage()
     for part in (usage["context"], usage["planner"], result.usage):
         total.add(part)
-    say("timings: " + ", ".join(f"{k} {v:.1f}s" for k, v in timings.items()))
-    say(
+    print("timings: " + ", ".join(f"{k} {v:.1f}s" for k, v in timings.items()))
+    print(
         f"llm usage: {total.calls} calls, {total.input_tokens} input + "
         f"{total.output_tokens} output tokens"
     )
     run_dir = out_dir / "artifacts" / episode_id / "revisions" / f"{revision:04d}"
-    say(f"artifacts: {run_dir}")
-    say(f"  {keys['evidence']}")
-    await store.put_bytes(
-        revision_key(episode_id, revision, "report.txt"),
-        ("\n".join(lines) + "\n").encode(),
-        content_type="text/plain; charset=utf-8",
+    print(f"artifacts: {run_dir}")
+    print(f"  {keys['evidence']}")
+    await put_json(
+        store,
+        revision_key(episode_id, revision, "run.json"),
+        {
+            "question": question,
+            "provider": kind,
+            "model": model_name,
+            "started_at": started_at,
+            "timings_s": timings,
+            "llm_usage_total": vars(total),
+            "sufficient": result.sufficient,
+        },
     )
+    print(f"report: {await asyncio.to_thread(write_report, run_dir)}")
     entry = {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "episode_id": episode_id,

@@ -210,6 +210,35 @@ async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_pa
     assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
 
 
+async def test_transcript_with_refusals_and_conclusion_retries_is_saved_and_reported(tmp_path):
+    from scripts.show_run import render
+
+    script = [
+        call(1, ("delete_everything", {})),
+        call(2, VERSE),
+        STOP,
+        LlmResponse(content="not json"),
+        conclude("R01"),
+    ]
+    result, _, store = await run_research(script, tmp_path)
+    keys = await persist_research(store, EP, 1, 1, result)
+    saved = await get_json(store, keys["transcript"])
+    tool_replies = [m["content"] for m in saved["messages"] if m["role"] == "tool"]
+    assert "not an available tool" in tool_replies[0] and tool_replies[1].startswith("[R01")
+    assert [m["role"] for m in saved["conclusion_turns"]] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert saved["conclusion"]["selections"][0]["receipt_id"] == "R01"
+
+    report = render(tmp_path / "artifacts" / EP / "revisions" / "0001")
+    assert "`delete_everything({})` → _Refused:" in report  # refused calls are visible
+    assert "**R01** `get_verse(" in report and "needed 2 attempts" in report
+    assert "E01 `bg:2.47`** [verified_quote]" in report
+
+
 async def test_long_tool_results_are_truncated_for_the_model(tmp_path):
     result, llm, store = await run_research(
         [call(1, VERSE), STOP, conclude("R01")], tmp_path, limits=ResearchLimits(

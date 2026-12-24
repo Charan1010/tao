@@ -36,13 +36,17 @@ override with `STUDIO_DATA_DIR`. Test/demo runs (`scripts/demo_research.py`) ins
 ```
 runs/index.jsonl                                   one line per run: question, provider, model, result
 runs/artifacts/<episode>/revisions/0001/
-  report.txt                                       the console report of the run
+  report.md                                        THE WHOLE RUN in one readable file (start here)
+  run.json                                         question, provider, model, timings, total LLM usage
   catalog_snapshot.json                            what the planner saw: overview, corpus selection + reason, details, limits
   research_plan.json                               planner output: angle, research questions, search terms, corpora
   receipts/R01.json ...                            raw Visvarupa MCP response for every tool call
   attempts/research-01/mcp_receipts_index.json     each tool call: tool, arguments, error flag, latency, hash
+  attempts/research-01/transcript.json             research conversation: model turns, tool calls incl. refused ones, conclusion
   attempts/research-01/evidence.json               researcher output: verified evidence, rejections, sufficiency, notes, usage
 ```
+
+`uv run python scripts/show_run.py [episode-id-prefix]` (re)builds `report.md` for one or all runs.
 
 ## Commands
 

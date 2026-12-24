@@ -102,6 +102,11 @@ class ResearchResult:
     tool_calls: int
     budget_exhausted: bool
     usage: Usage = field(default_factory=Usage)
+    # Research conversation (system/user prompts, model turns, tool results) and the separate
+    # structured-conclusion exchange (prompt, model replies, retries).
+    transcript: list[Message] = field(default_factory=list)
+    conclusion_turns: list[Message] = field(default_factory=list)
+    conclusion: dict[str, Any] = field(default_factory=dict)
 
     def evidence_document(self) -> dict[str, Any]:
         return {
@@ -185,6 +190,7 @@ class ResearchAgent:
         self._limits = limits
         self.usage = Usage()
         self._seen_calls: dict[str, str] = {}
+        self._conclusion_turns: list[Message] = []
 
     async def _complete(self, messages: list[Message], **kwargs: Any) -> LlmResponse:
         response = await self._llm.complete(messages, **kwargs)
@@ -249,6 +255,9 @@ class ResearchAgent:
             tool_calls=calls_used,
             budget_exhausted=budget_exhausted,
             usage=self.usage,
+            transcript=list(messages),
+            conclusion_turns=self._conclusion_turns,
+            conclusion=conclusion.model_dump(mode="json"),
         )
 
     async def _execute(self, call: ToolCall) -> tuple[str, bool]:
@@ -287,6 +296,10 @@ class ResearchAgent:
         schema = ("research_conclusion", strict_json_schema(ResearchConclusion))
         for _ in range(2):
             response = await self._complete(conversation, response_schema=schema)
+            self._conclusion_turns = [
+                *conversation[len(messages) :],
+                {"role": "assistant", "content": response.content or ""},
+            ]
             try:
                 return ResearchConclusion.model_validate_json(response.content or "")
             except ValidationError as exc:
@@ -338,10 +351,11 @@ async def persist_research(
     attempt: int,
     result: ResearchResult,
 ) -> dict[str, str]:
-    """Write the receipt index and evidence for one research pass (04 §2.3)."""
+    """Write the receipt index, evidence and transcript for one research pass (04 §2.3)."""
     prefix = ("attempts", f"research-{attempt:02d}")
     index_key = revision_key(episode_id, revision, *prefix, "mcp_receipts_index.json")
     evidence_key = revision_key(episode_id, revision, *prefix, "evidence.json")
+    transcript_key = revision_key(episode_id, revision, *prefix, "transcript.json")
     await put_json(
         store,
         index_key,
@@ -351,4 +365,13 @@ async def persist_research(
         },
     )
     await put_json(store, evidence_key, result.evidence_document())
-    return {"receipts_index": index_key, "evidence": evidence_key}
+    await put_json(
+        store,
+        transcript_key,
+        {
+            "conclusion": result.conclusion,
+            "messages": result.transcript,
+            "conclusion_turns": result.conclusion_turns,
+        },
+    )
+    return {"receipts_index": index_key, "evidence": evidence_key, "transcript": transcript_key}
