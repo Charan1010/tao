@@ -24,6 +24,8 @@ from backend.agents.evidence import EvidenceRejected, evidence_from_verse, verif
 from backend.core.models import RECEIPT_ID, EvidenceRecord, ResearchPlan, ToolReceipt
 from backend.providers.azure_llm import (
     LanguageModel,
+    LlmBudgetExceeded,
+    LlmError,
     LlmResponse,
     Message,
     ToolCall,
@@ -460,7 +462,32 @@ class ResearchAgent:
         schema = ("question_assessment", strict_json_schema(QuestionAssessment))
         convo = [*messages, {"role": "user", "content": ASSESS_PROMPT}]
         for _ in range(2):
-            response = await self._complete(convo, response_schema=schema)
+            try:
+                response = await self._complete(convo, response_schema=schema)
+            except LlmBudgetExceeded:
+                return QuestionAssessment(
+                    question_id=question_id,
+                    resolved=True,
+                    status="budget_limited",
+                    supports=[],
+                    remaining_gaps=["LLM request budget exhausted during assessment"],
+                    next_search_terms=[],
+                    confidence_relevance=0.0,
+                    confidence_coverage=0.0,
+                    notes="[harness] LLM request budget exhausted",
+                )
+            except LlmError as exc:
+                return QuestionAssessment(
+                    question_id=question_id,
+                    resolved=True,
+                    status="unanswerable",
+                    supports=[],
+                    remaining_gaps=[f"LLM call failed during assessment: {exc}"],
+                    next_search_terms=[],
+                    confidence_relevance=0.0,
+                    confidence_coverage=0.0,
+                    notes="[harness] LLM assessment call failed",
+                )
             try:
                 data = QuestionAssessment.model_validate_json(response.content or "")
             except ValidationError as exc:
@@ -594,10 +621,32 @@ class ResearchAgent:
                 and question_calls_used < question_tool_budget
             ):
                 rounds += 1
-                active_messages = q_messages
-                if len(q_messages) > 20:
-                    active_messages = [q_messages[0], q_messages[1], *q_messages[-18:]]
-                response = await self._complete(active_messages, tools=tools)
+                try:
+                    response = await self._complete(q_messages, tools=tools)
+                except LlmBudgetExceeded:
+                    budget_exhausted = True
+                    q_assessment = q_assessment.model_copy(
+                        update={
+                            "resolved": True,
+                            "status": "budget_limited",
+                            "remaining_gaps": [
+                                "LLM request budget exhausted before objective completion"
+                            ],
+                            "notes": "[harness] LLM request budget exhausted",
+                        }
+                    )
+                    break
+                except LlmError as exc:
+                    budget_exhausted = True
+                    q_assessment = q_assessment.model_copy(
+                        update={
+                            "resolved": True,
+                            "status": "unanswerable",
+                            "remaining_gaps": [f"LLM call failed: {exc}"],
+                            "notes": "[harness] LLM runtime call failed",
+                        }
+                    )
+                    break
                 q_messages.append(response.assistant_message())
                 if not response.tool_calls:
                     try:
