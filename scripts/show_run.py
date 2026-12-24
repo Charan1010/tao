@@ -245,10 +245,12 @@ def _render_attempt(rev: Path, attempt: Path) -> list[str]:
         for r in reports:
             out.append(f"- {r.get('question_id')}: {r.get('objective')}")
             out.append(f"  - search_terms: {r.get('search_terms', [])}")
+            out.append(f"  - lookup_queries: {r.get('lookup_queries', [])}")
             for tc in r.get("tool_calls", []):
                 args = json.dumps(tc.get("arguments", {}), ensure_ascii=False)
+                rid = tc.get("receipt_id") or "local"
                 out.append(
-                    f"  - {tc.get('receipt_id')} {tc.get('tool')}({args}) "
+                    f"  - {rid} {tc.get('tool')}({args}) "
                     f"error={tc.get('is_error')} candidates={tc.get('candidate_types', [])}"
                 )
             for rej in r.get("rejected_references", []):

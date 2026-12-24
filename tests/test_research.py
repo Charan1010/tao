@@ -11,6 +11,7 @@ import httpx2
 import pytest
 
 from backend.agents.catalog import build_catalog
+from backend.agents.entity_catalogue import EntityCatalogue
 from backend.agents.planner import PlanningFailed, plan_episode
 from backend.agents.researcher import (
     ReceiptLedger,
@@ -68,13 +69,15 @@ def conclude(*receipt_ids: str, sufficient: bool = True) -> LlmResponse:
     )
 
 
-async def run_research(script, tmp_path, replay=None, limits=None):
+async def run_research(script, tmp_path, replay=None, limits=None, entity_catalog=None):
     mcp, _ = make_client(replay or Replay())
     await mcp.connect()
     store = LocalArtifactStore(tmp_path)
     ledger = ReceiptLedger(store, EP, 1)
     llm = ScriptedLanguageModel(script)
-    agent = ResearchAgent(llm, mcp, ledger, limits or ResearchLimits())
+    agent = ResearchAgent(
+        llm, mcp, ledger, entity_catalog=entity_catalog, limits=limits or ResearchLimits()
+    )
     result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     return result, llm, store
 
@@ -546,3 +549,52 @@ async def test_per_question_budget_prevents_objective_starvation(tmp_path):
     by_question = {q["question_id"]: q for q in result.question_reports}
     assert len(by_question["rq01"]["tool_calls"]) == 1
     assert len(by_question["rq02"]["tool_calls"]) >= 1
+
+
+async def test_local_lookup_entities_discovery_is_logged_and_non_evidence(tmp_path):
+    index = {
+        "ent_cols": ["id", "label", "kind", "rank", "first", "hub", "cited", "aka"],
+        "kinds": ["person", "concept", "text"],
+        "hubs": [{"id": "canon:concept/shreyas"}],
+        "ents": [
+            [
+                "upan:concept/shreyas",
+                "Śreyas",
+                1,
+                980,
+                "up:katha.1.2.1",
+                0,
+                12,
+                "shreyas",
+            ]
+        ],
+    }
+    catalog = EntityCatalogue.from_snapshot_document(
+        {
+            "metadata": {"source_url": "x", "retrieved_at": "y", "content_sha256": "z"},
+            "index": index,
+        }
+    )
+    script = [
+        call(1, ("lookup_entities", {"query": "shreyas", "corpus": "upan", "limit": 5})),
+        call(2, VERSE),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        ),
+    ]
+    result, _, _ = await run_research(script, tmp_path, entity_catalog=catalog)
+    [report] = result.question_reports
+    assert report["lookup_queries"] == ["shreyas"]
+    assert report["tool_calls"][0]["tool"] == "lookup_entities"
+    assert report["tool_calls"][0]["receipt_id"] is None
+    assert any(c["type"] == "concept_or_hub" for c in report["candidates"])

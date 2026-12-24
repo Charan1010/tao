@@ -39,6 +39,7 @@ runs/artifacts/<episode>/revisions/0001/
   report.md                                        THE WHOLE RUN in one readable file (start here)
   run.json                                         question, provider, model, timings, total LLM usage
   catalog_snapshot.json                            compact corpus overview + deterministic keyword hints
+  catalog/entity_index_snapshot.json              cached Visvarupa api-index.json snapshot (+ source/hash/time/attribution)
   research_plan.json                               planner output: topic, angle, audience, ordered rqXX objectives
   receipts/R01.json ...                            raw Visvarupa MCP response for every tool call
   attempts/research-01/mcp_receipts_index.json     each tool call: tool, arguments, error flag, latency, hash

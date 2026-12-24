@@ -19,6 +19,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.agents.catalog import full_registry_context
+from backend.agents.entity_catalogue import EntityCatalogue
 from backend.agents.evidence import EvidenceRejected, evidence_from_verse, verify_evidence
 from backend.core.models import RECEIPT_ID, EvidenceRecord, ResearchPlan, ToolReceipt
 from backend.providers.azure_llm import (
@@ -51,9 +52,11 @@ verified findings. Complete the research loop for the current objective before p
 next.
 
 STEP 1 — DISCOVERY (REQUIRED ENTRY POINT)
-Start each objective with search_canon(query, text?, kind?, limit?). Generate search terms
-dynamically from the current objective. Use optional corpus and category filters only when
-helpful; use the catalogue's actual corpus selectors, not inferred verse prefixes.
+Start each objective with lookup_entities(query, corpus?, kind?, limit?) as the first discovery
+option. Use search_canon(query, text?, kind?, limit?) as an alternate route when local lookup is
+empty, ambiguous or needs expansion. Generate search terms dynamically from the current objective.
+Use optional corpus and category filters only when helpful; use the catalogue's actual corpus
+selectors, not inferred verse prefixes.
 
 Discovery query formulation policy:
 - search_canon behaves like keyword/name lookup, not broad semantic QA.
@@ -76,9 +79,9 @@ a book, chapter or episode anchor from an exact verse address. Rank candidates b
 the current research objective.
 
 STEP 3 — CONDITIONAL TOOL CHAINS
-Choose the next call based on the classified search results:
+Choose the next call based on the classified discovery results:
 
-search_canon
+lookup_entities / search_canon
   |-- Relevant entity ID
   |     -> get_entity_network(entity_id, limit?)
   |     -> Explore relationships and discover relevant nodes and citations.
@@ -107,8 +110,8 @@ search_canon
   |     -> NEVER pass a text ID or passage range to get_verse.
   |
   |-- Empty or irrelevant results
-        -> Reformulate search_canon with synonyms, alternative English/Sanskrit
-           terms, relaxed optional filters, or other relevant corpora.
+        -> Reformulate lookup_entities/search_canon with synonyms, alternative
+           English/Sanskrit terms, relaxed optional filters, or other relevant corpora.
 
 STEP 4 — ITERATIVE GRAPH EXPLORATION
 After every subsequent tool response, classify the newly returned data again and choose the next
@@ -305,11 +308,15 @@ class ResearchAgent:
         llm: LanguageModel,
         mcp: VisvarupaClient,
         ledger: ReceiptLedger,
+        entity_catalog: EntityCatalogue | None = None,
         limits: ResearchLimits = ResearchLimits(),
     ) -> None:
         self._llm = llm
         self._mcp = mcp
         self._ledger = ledger
+        self._entity_catalog = entity_catalog or EntityCatalogue(
+            ledger._store, ledger._episode_id, ledger._revision
+        )
         self._limits = limits
         self.usage = Usage()
         self._seen_calls: dict[str, ToolReceipt] = {}
@@ -323,6 +330,8 @@ class ResearchAgent:
     def _format_tools_for_prompt(self) -> str:
         return "\n".join(
             [
+                "- lookup_entities(query, corpus?, kind?, limit?): local entity discovery index; "
+                "returns candidate ids and aliases only (not evidence).",
                 "- search_canon(query, text?, kind?, limit?): discovery by keyword/name/concept.",
                 "- get_entity_network(entity_id, limit?): expand discovered entities and cited "
                 "loci.",
@@ -423,6 +432,28 @@ class ResearchAgent:
                 )
         return candidates[:24]
 
+    @staticmethod
+    def _extract_lookup_candidates(structured: dict[str, Any]) -> list[dict[str, str]]:
+        candidates: list[dict[str, str]] = []
+        for item in structured.get("results") or []:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("id") or "").strip()
+            if item_id:
+                if "chain-" in item_id:
+                    ctype = "karma_chain"
+                elif ":concept/" in item_id or ":hub/" in item_id:
+                    ctype = "concept_or_hub"
+                else:
+                    ctype = "entity_id"
+                candidates.append({"type": ctype, "value": item_id, "source": "lookup_entities"})
+            first_locus = str(item.get("first_locus") or "").strip()
+            if first_locus:
+                candidates.append(
+                    {"type": "text_anchor", "value": first_locus, "source": "lookup_entities"}
+                )
+        return candidates[:24]
+
     async def _assess_question(
         self, question_id: str, messages: list[Message], max_evidence: int
     ) -> QuestionAssessment:
@@ -477,7 +508,7 @@ class ResearchAgent:
         corpus_constraints: list[str] | None = None,
         tradition_constraints: list[str] | None = None,
     ) -> ResearchResult:
-        tools = self._mcp.function_definitions()
+        tools = [EntityCatalogue.tool_definition(), *self._mcp.function_definitions()]
         all_messages: list[Message] = []
         assessments: list[dict[str, Any]] = []
         question_reports: list[dict[str, Any]] = []
@@ -541,6 +572,7 @@ class ResearchAgent:
                 "question_id": rq.id,
                 "objective": rq.objective,
                 "search_terms": [],
+                "lookup_queries": [],
                 "tool_calls": [],
                 "candidates": [],
                 "rejected_references": [],
@@ -606,26 +638,37 @@ class ResearchAgent:
                             tool_result_message(call.id, "Refused: research tool budget exhausted.")
                         )
                         break
-                    text, executed, receipt, cands = await self._execute(call)
+                    (
+                        text,
+                        executed,
+                        receipt,
+                        cands,
+                        call_name,
+                        call_args,
+                        call_error,
+                    ) = await self._execute(call)
                     calls_used += executed
                     question_calls_used += executed
                     q_messages.append(tool_result_message(call.id, text))
-                    if receipt:
-                        q_report["candidates"].extend(cands)
-                        q_report["tool_calls"].append(
-                            {
-                                "receipt_id": receipt.receipt_id,
-                                "tool": receipt.tool_name,
-                                "arguments": receipt.arguments,
-                                "is_error": receipt.is_tool_error,
-                                "latency_ms": receipt.latency_ms,
-                                "candidate_types": sorted({c["type"] for c in cands}),
-                            }
-                        )
-                        if receipt.tool_name == "search_canon":
-                            query = str(receipt.arguments.get("query", "")).strip()
-                            if query:
-                                q_report["search_terms"].append(query)
+                    q_report["candidates"].extend(cands)
+                    q_report["tool_calls"].append(
+                        {
+                            "receipt_id": receipt.receipt_id if receipt else None,
+                            "tool": call_name,
+                            "arguments": call_args,
+                            "is_error": call_error if receipt is None else receipt.is_tool_error,
+                            "latency_ms": receipt.latency_ms if receipt else None,
+                            "candidate_types": sorted({c["type"] for c in cands}),
+                        }
+                    )
+                    if call_name == "search_canon":
+                        query = str(call_args.get("query", "")).strip()
+                        if query:
+                            q_report["search_terms"].append(query)
+                    if call_name == "lookup_entities":
+                        query = str(call_args.get("query", "")).strip()
+                        if query:
+                            q_report["lookup_queries"].append(query)
             if (
                 rounds >= self._limits.max_rounds
                 or calls_used >= total_tool_budget
@@ -644,6 +687,7 @@ class ResearchAgent:
                 completed_questions += 1
             q_report["assessment"] = q_assessment.model_dump(mode="json")
             q_report["search_terms"] = list(dict.fromkeys(q_report["search_terms"]))
+            q_report["lookup_queries"] = list(dict.fromkeys(q_report["lookup_queries"]))
             question_reports.append(q_report)
             all_messages.extend(q_messages)
 
@@ -694,19 +738,99 @@ class ResearchAgent:
 
     async def _execute(
         self, call: ToolCall
-    ) -> tuple[str, bool, ToolReceipt | None, list[dict[str, str]]]:
-        """Run one model-proposed call. Returns (text, whether MCP was called, receipt)."""
+    ) -> tuple[str, bool, ToolReceipt | None, list[dict[str, str]], str, dict[str, Any], bool]:
+        """Run one model-proposed call."""
         try:
             arguments = call.parse_arguments()
         except ValueError:
-            return f"Refused: arguments for {call.name} are not valid JSON.", False, None, []
+            return (
+                f"Refused: arguments for {call.name} are not valid JSON.",
+                False,
+                None,
+                [],
+                call.name,
+                {},
+                True,
+            )
+        if call.name == "lookup_entities":
+            if self._entity_catalog is None:
+                return (
+                    "Refused: local entity lookup is unavailable in this run.",
+                    True,
+                    None,
+                    [],
+                    call.name,
+                    arguments if isinstance(arguments, dict) else {},
+                    True,
+                )
+            if not isinstance(arguments, dict):
+                return (
+                    "Refused: lookup_entities arguments must be a JSON object.",
+                    True,
+                    None,
+                    [],
+                    call.name,
+                    {},
+                    True,
+                )
+            query = str(arguments.get("query", "")).strip()
+            corpus = arguments.get("corpus")
+            kind = arguments.get("kind")
+            try:
+                limit = int(arguments.get("limit", 20))
+            except (TypeError, ValueError):
+                limit = 20
+            structured = await self._entity_catalog.lookup(
+                query=query,
+                corpus=None if corpus is None else str(corpus),
+                kind=None if kind is None else str(kind),
+                limit=limit,
+            )
+            candidates = self._extract_lookup_candidates(structured)
+            body = json.dumps(structured, ensure_ascii=False)
+            note = (
+                "\n[candidates] "
+                + _bounded(
+                    json.dumps(candidates, ensure_ascii=False),
+                    max(120, self._limits.max_tool_result_chars // 2),
+                )
+                if candidates
+                else "\n[candidates] []"
+            )
+            return (
+                "[lookup_entities · local catalogue — discovery hints only, not primary evidence]\n"
+                + _bounded(body, self._limits.max_tool_result_chars)
+                + note,
+                True,
+                None,
+                candidates,
+                call.name,
+                arguments,
+                False,
+            )
         try:
             validated = self._mcp.validate_call(call.name, arguments)
         except ToolNotAllowed:
             log.warning("Model requested non-allowlisted tool %r", call.name)
-            return f"Refused: {call.name!r} is not an available tool.", False, None, []
+            return (
+                f"Refused: {call.name!r} is not an available tool.",
+                False,
+                None,
+                [],
+                call.name,
+                arguments if isinstance(arguments, dict) else {},
+                True,
+            )
         except ToolArgumentsInvalid as exc:
-            return f"Refused: {exc}", False, None, []
+            return (
+                f"Refused: {exc}",
+                False,
+                None,
+                [],
+                call.name,
+                arguments if isinstance(arguments, dict) else {},
+                True,
+            )
         call_key = call.name + json.dumps(validated, sort_keys=True, ensure_ascii=False)
         if call.name == "search_canon":
             sig = self._search_signature(validated)
@@ -718,6 +842,9 @@ class ResearchAgent:
                     False,
                     None,
                     [],
+                    call.name,
+                    validated,
+                    True,
                 )
         if call_key in self._seen_calls:
             previous = self._seen_calls[call_key]
@@ -728,12 +855,18 @@ class ResearchAgent:
                     False,
                     None,
                     [],
+                    call.name,
+                    validated,
+                    True,
                 )
             return (
                 f"Reused cached successful result; see receipt {previous.receipt_id}.",
                 False,
                 previous,
                 [],
+                call.name,
+                validated,
+                False,
             )
         try:
             result = await self._mcp.call_tool(call.name, validated)
@@ -761,6 +894,9 @@ class ResearchAgent:
             True,
             receipt,
             candidates,
+            call.name,
+            validated,
+            result.is_error,
         )
 
     async def _build_evidence(
