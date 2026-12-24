@@ -7,12 +7,15 @@ from backend.providers.azure_llm import (
     AzureOpenAIChat,
     BudgetedLanguageModel,
     LanguageModel,
+    gemini_chat,
     groq_chat,
     ollama_chat,
     xai_chat,
 )
 
-PAID_PROVIDERS = frozenset({LlmProvider.AZURE, LlmProvider.GROQ, LlmProvider.XAI})
+PAID_PROVIDERS = frozenset(
+    {LlmProvider.AZURE, LlmProvider.GROQ, LlmProvider.GEMINI, LlmProvider.XAI}
+)
 
 
 class LlmNotConfigured(RuntimeError):
@@ -49,6 +52,15 @@ def build_language_model(
             base_url=settings.groq_base_url,
             model=settings.groq_model,
             api_key=settings.groq_api_key.get_secret_value(),
+            default_max_output_tokens=settings.llm_max_output_tokens,
+        )
+    elif provider is LlmProvider.GEMINI:
+        if not (settings.gemini_model and settings.gemini_api_key):
+            raise LlmNotConfigured("Set GEMINI_MODEL and GEMINI_API_KEY")
+        inner = gemini_chat(
+            base_url=settings.gemini_base_url,
+            model=settings.gemini_model,
+            api_key=settings.gemini_api_key.get_secret_value(),
             default_max_output_tokens=settings.llm_max_output_tokens,
         )
     elif provider is LlmProvider.XAI:

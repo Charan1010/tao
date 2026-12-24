@@ -177,6 +177,31 @@ def test_groq_requires_official_https_host():
         groq_chat(base_url="https://api.groq.com.evil.example/openai/v1", model="m", api_key="k")
 
 
+def test_gemini_requires_official_https_host_and_path():
+    from backend.providers.azure_llm import gemini_chat
+
+    assert (
+        gemini_chat(
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            model="m",
+            api_key="k",
+        ).provider
+        == "gemini"
+    )
+    with pytest.raises(ValueError):
+        gemini_chat(
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+            model="m",
+            api_key="k",
+        )
+    with pytest.raises(ValueError):
+        gemini_chat(
+            base_url="https://generativelanguage.googleapis.com.evil.example/v1beta/openai",
+            model="m",
+            api_key="k",
+        )
+
+
 async def test_non_azure_provider_sends_same_request_shape():
     from backend.providers.azure_llm import OpenAICompatibleChat
 
@@ -254,5 +279,14 @@ def test_factory_refuses_paid_providers_without_authorization():
     with pytest.raises(LlmNotConfigured):
         build_language_model(groq)
     assert build_language_model(groq, authorize_paid=True)._inner.provider == "groq"
+    gemini = Settings(
+        _env_file=None,
+        llm_provider="gemini",
+        gemini_model="gemini-2.0-flash",
+        gemini_api_key="k",
+    )
+    with pytest.raises(LlmNotConfigured):
+        build_language_model(gemini)
+    assert build_language_model(gemini, authorize_paid=True)._inner.provider == "gemini"
     ollama = Settings(_env_file=None, llm_provider="ollama", ollama_model="qwen2.5:3b")
     assert build_language_model(ollama)._inner.provider == "ollama"  # free, local

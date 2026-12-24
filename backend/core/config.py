@@ -30,6 +30,7 @@ class LlmProvider(StrEnum):
     AZURE = "azure"  # production default
     OLLAMA = "ollama"  # local development
     GROQ = "groq"  # optional, paid, owner-authorized live validation
+    GEMINI = "gemini"  # optional, paid, owner-authorized live validation
     XAI = "xai"  # optional, paid, owner-authorized
 
 
@@ -68,6 +69,9 @@ class Settings(BaseSettings):
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_model: str | None = None
     groq_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model: str | None = None
+    gemini_api_key: SecretStr | None = None
     xai_base_url: str = "https://api.x.ai/v1"
     xai_model: str | None = None
     xai_api_key: SecretStr | None = None
@@ -116,6 +120,8 @@ class Settings(BaseSettings):
         "ollama_model",
         "groq_model",
         "groq_api_key",
+        "gemini_model",
+        "gemini_api_key",
         "xai_model",
         "xai_api_key",
         mode="before",
@@ -147,6 +153,8 @@ class Settings(BaseSettings):
             return {"OLLAMA_MODEL": self.ollama_model}
         if self.llm_provider is LlmProvider.GROQ:
             return {"GROQ_MODEL": self.groq_model, "GROQ_API_KEY": self.groq_api_key}
+        if self.llm_provider is LlmProvider.GEMINI:
+            return {"GEMINI_MODEL": self.gemini_model, "GEMINI_API_KEY": self.gemini_api_key}
         if self.llm_provider is LlmProvider.XAI:
             return {"XAI_MODEL": self.xai_model, "XAI_API_KEY": self.xai_api_key}
         return {"AZURE_OPENAI_BASE_URL": self.azure_openai_base_url}
