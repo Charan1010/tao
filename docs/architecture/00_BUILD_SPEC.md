@@ -1,4 +1,4 @@
-# Visvarupa AI Video Studio
+# Tao — AI video studio
 ## Final architecture & engineering implementation specification — MVP v1
 
 **Intended readers:** Claude Opus, GPT and coding agents in VS Code. This document is the implementation contract. Build the application from this specification; do not interpret it as a request to redesign the product. The owner (Charan) will review the implementation and authorize any paid Azure deployment separately.
@@ -520,7 +520,7 @@ Internal API validation should serve only artifacts from the authorized current 
 ## 7. Suggested repository layout
 
 ```text
-visvarupa-studio/
+tao/
 ├── README.md
 ├── BUILD_SPEC.md               # copy this document here
 ├── .env.example
@@ -641,7 +641,7 @@ Build incrementally. Each milestone must run and have a focused test before movi
 
 When opening this project in VS Code, give the coding agent the following instruction:
 
-> Read BUILD_SPEC.md entirely and implement Visvarupa AI Video Studio using the locked architecture. Begin with M0 and M1, create a task checklist, and test every milestone through its actual entry point. Keep the architecture simple: React + FastAPI, Visvarupa MCP as the only knowledge layer, managed Azure LLM/Speech/FLUX, optional MiniMax, Python/FFmpeg, private Blob/Table and a manually triggered CPU Container Apps Job with a human approval gate. No Taoism, debate engine, vector database, queue, custom KG or public auto-publishing. Start with local/demo mode, validate the live read-only MCP tools, and implement structured inputs/outputs, bounded research/refinement, durable evidence and deterministic media assembly. Do not provision resources, spend on model calls, or upload videos without my authorization. Ask only when a material product decision or my credentials/authorization is needed. After each milestone show exact tests, what passed, what remains unverified, and the next step.
+> Read BUILD_SPEC.md entirely and implement Tao using the locked architecture. Begin with M0 and M1, create a task checklist, and test every milestone through its actual entry point. Keep the architecture simple: React + FastAPI, Visvarupa MCP as the only knowledge layer, managed Azure LLM/Speech/FLUX, optional MiniMax, Python/FFmpeg, private Blob/Table and a manually triggered CPU Container Apps Job with a human approval gate. No Taoism, debate engine, vector database, queue, custom KG or public auto-publishing. Start with local/demo mode, validate the live read-only MCP tools, and implement structured inputs/outputs, bounded research/refinement, durable evidence and deterministic media assembly. Do not provision resources, spend on model calls, or upload videos without my authorization. Ask only when a material product decision or my credentials/authorization is needed. After each milestone show exact tests, what passed, what remains unverified, and the next step.
 
 ### Useful official sources
 

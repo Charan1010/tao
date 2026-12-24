@@ -1,4 +1,4 @@
-# Visvarupa Studio
+# Tao
 
 Personal AI video studio for evidence-grounded Indian-philosophy explainers. Architecture and
 build contract: [docs/architecture/README.md](docs/architecture/README.md) (read
@@ -26,7 +26,7 @@ uv sync                      # creates .venv with Python 3.12 and installs depen
 Copy-Item .env.example .env  # optional; demo mode needs no values
 ```
 
-Local state and artifacts default to `%LOCALAPPDATA%\VisvarupaStudio` (outside OneDrive);
+Local state and artifacts default to `%LOCALAPPDATA%\Tao` (outside OneDrive);
 override with `STUDIO_DATA_DIR`.
 
 ## Commands
@@ -52,6 +52,22 @@ After reviewing the change:
 uv run python scripts/smoke_mcp.py --write-pin --save-fixtures
 git diff backend/providers/visvarupa_tools.json tests/fixtures/mcp/live_capture.json
 ```
+
+## Git workflow
+
+Same conventions as `ai-logistics-assistant`:
+
+- `main` is always green and deployable. No direct commits; everything lands through a PR.
+- Branch per milestone or feature: `feature/m2-research-agent`, `feature/m5-ffmpeg-renderer`;
+  urgent fixes on `hotfix/<topic>`.
+- [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`,
+  `ci:`, `chore:`, `refactor:`, optional scope such as `fix(mcp):`. CI enforces this on PRs.
+- PRs use [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md), stay small
+  (one milestone or less), and merge with a merge commit after CI passes.
+- CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): ruff, secret scan, offline pytest,
+  plus an informational live Visvarupa MCP smoke check.
+- Container images go to **Azure Container Registry** (not GHCR), added at M8 with GitHub OIDC
+  federated login to Azure — no long-lived registry passwords in GitHub secrets.
 
 ## Safety defaults
 

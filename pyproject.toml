@@ -1,5 +1,5 @@
 [project]
-name = "visvarupa-studio"
+name = "tao"
 version = "0.1.0"
 description = "Personal AI video studio for evidence-grounded Indian philosophy explainers"
 readme = "README.md"

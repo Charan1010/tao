@@ -1,4 +1,4 @@
-# Visvarupa Studio — architecture handoff
+# Tao — architecture handoff
 
 **To the VS Code coding agent:** read these files in order, then implement the milestones in the original Build Spec. The numbered architecture files clarify decisions that were not explicit in the first version. Where they add detail, use the newer detailed contracts; do not create alternate architectures or duplicate components.
 

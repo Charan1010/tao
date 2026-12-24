@@ -90,7 +90,7 @@ async def test_connect_negotiates_protocol_and_matches_pin():
     assert methods == ["initialize", "notifications/initialized", "tools/list"]
     last = replay.requests[-1].headers
     assert last["MCP-Protocol-Version"] == "2025-11-25"
-    assert last["User-Agent"].startswith("visvarupa-studio/")  # default UA gets 403 (06 A4)
+    assert last["User-Agent"].startswith("tao/")  # default UA gets 403 (06 A4)
 
 
 async def test_get_verse_returns_structured_content_and_exact_raw_bytes():
