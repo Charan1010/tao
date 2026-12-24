@@ -11,6 +11,7 @@ dependencies = [
     "pydantic-settings>=2.4",
     "jsonschema>=4.23",
     "httpx2>=2.18",
+    "openai>=1.0",
 ]
 
 [dependency-groups]
