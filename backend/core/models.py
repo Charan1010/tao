@@ -68,7 +68,13 @@ class ResearchPlan(StrictModel):
     audience: str = Field(min_length=2, max_length=200)
     research_questions: list[str] = Field(min_length=1, max_length=8)
     candidate_search_terms: list[str] = Field(min_length=1, max_length=12)
-    preferred_corpora: list[str] = Field(min_length=1, max_length=4)
+    # Hypotheses about where the answer lies (sections, figures, concepts) ? never citations.
+    candidate_sources: list[str] = Field(default_factory=list, max_length=8)
+    # The enum reaches the structured-output schema, so constrained decoding can only emit valid
+    # selectors; the validator below still rejects anything else (06 F5).
+    preferred_corpora: list[
+        Annotated[str, Field(json_schema_extra={"enum": list(SUPPORTED_CORPORA)})]
+    ] = Field(min_length=1, max_length=4)
     target_seconds: int = Field(ge=15, le=600)
 
     @field_validator("preferred_corpora")

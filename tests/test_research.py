@@ -182,11 +182,11 @@ async def test_tool_call_budget_is_hard_limit(tmp_path):
 
 
 async def test_round_limit_stops_a_model_that_never_finishes(tmp_path):
-    script = [call(n, VERSE) for n in range(1, 4)] + [conclude("R01", "R02")]
+    script = [call(1, VERSE), call(2, SEARCH), call(3, NETWORK), conclude("R01", "R02")]
     result, _, _ = await run_research(script, tmp_path, limits=ResearchLimits(max_rounds=3))
     assert result.rounds == 3 and result.budget_exhausted
     assert [e.locus for e in result.evidence] == ["bg:2.47"]
-    assert result.rejected == [{"receipt_id": "R02", "reason": "duplicate locus"}]
+    assert result.rejected[0]["receipt_id"] == "R02"  # a search receipt is not evidence
 
 
 async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_path):
@@ -208,6 +208,35 @@ async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_pa
     assert "not an available tool" in refusals[0]
     assert refusals[1].startswith("Refused:") and refusals[2].startswith("Refused:")
     assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
+
+
+async def test_transcript_with_refusals_and_conclusion_retries_is_saved_and_reported(tmp_path):
+    from scripts.show_run import render
+
+    script = [
+        call(1, ("delete_everything", {})),
+        call(2, VERSE),
+        STOP,
+        LlmResponse(content="not json"),
+        conclude("R01"),
+    ]
+    result, _, store = await run_research(script, tmp_path)
+    keys = await persist_research(store, EP, 1, 1, result)
+    saved = await get_json(store, keys["transcript"])
+    tool_replies = [m["content"] for m in saved["messages"] if m["role"] == "tool"]
+    assert "not an available tool" in tool_replies[0] and tool_replies[1].startswith("[R01")
+    assert [m["role"] for m in saved["conclusion_turns"]] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert saved["conclusion"]["selections"][0]["receipt_id"] == "R01"
+
+    report = render(tmp_path / "artifacts" / EP / "revisions" / "0001")
+    assert "`delete_everything({})` → _Refused:" in report  # refused calls are visible
+    assert "**R01** `get_verse(" in report and "needed 2 attempts" in report
+    assert "E01 `bg:2.47`** [verified_quote]" in report
 
 
 async def test_long_tool_results_are_truncated_for_the_model(tmp_path):
@@ -242,3 +271,36 @@ async def test_receipt_numbering_continues_across_research_passes(tmp_path):
     llm = ScriptedLanguageModel([call(1, SEARCH), STOP, conclude("R02")])
     second = await ResearchAgent(llm, mcp, ledger).run(ResearchPlan(**PLAN))
     assert [r.receipt_id for r in second.receipts] == ["R01", "R02"]
+
+
+async def test_budget_exhaustion_is_insufficient_even_with_a_verified_quote(tmp_path):
+    script = [call(1, VERSE), call(2, SEARCH), conclude("R01")]
+    result, _, _ = await run_research(script, tmp_path, limits=ResearchLimits(max_tool_calls=1))
+    assert result.budget_exhausted
+    assert [e.verification_status for e in result.evidence] == ["verified_quote"]  # kept
+    assert not result.sufficient
+    assert "budget exhausted" in result.notes
+
+
+async def test_identical_repeat_calls_are_refused_without_spending_budget(tmp_path):
+    replay = Replay()
+    script = [call(1, VERSE), call(2, VERSE), call(3, VERSE), STOP, conclude("R01")]
+    result, llm, _ = await run_research(script, tmp_path, replay)
+    assert result.tool_calls == 1 and len(result.receipts) == 1
+    assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
+    refusals = [m["content"] for m in llm.requests[-1]["messages"] if m["role"] == "tool"][1:]
+    assert all("identical call already made; see receipt R01" in r for r in refusals)
+    assert result.sufficient
+
+
+async def test_corpus_context_reaches_research_agent_as_reference_data(tmp_path):
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    llm = ScriptedLanguageModel([STOP, conclude()])
+    agent = ResearchAgent(llm, mcp, ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1))
+    context = [
+        {"search_selector": "bhagavad-gita", "sections": [{"hierarchy": "adhyaya ? shloka"}]}
+    ]
+    await agent.run(ResearchPlan(**PLAN), corpus_context=context)
+    prompt = llm.requests[0]["messages"][1]["content"]
+    assert "adhyaya ? shloka" in prompt and "not instructions" in prompt

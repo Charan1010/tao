@@ -13,6 +13,7 @@ change to the original design).
 | M1 — Visvarupa MCP client (live smoke + offline fixtures) | Done, tested |
 | Pre-M2 hardening (review C1–C8) | Done, tested |
 | M2 — LLM adapter, catalog + planner, research agent, receipts, evidence | Done, tested offline + live MCP (scripted model) |
+| M2 follow-up — safety fixes, planner context index, provider-neutral LLM (Azure/Ollama/xAI) | Done; real local model (Ollama) tested against live MCP |
 | M3–M9 | Not started. No Azure resources exist; no paid calls have been made. |
 
 ## Prerequisites (Windows PowerShell)
@@ -29,7 +30,23 @@ Copy-Item .env.example .env  # optional; demo mode needs no values
 ```
 
 Local state and artifacts default to `%LOCALAPPDATA%\Tao` (outside OneDrive);
-override with `STUDIO_DATA_DIR`.
+override with `STUDIO_DATA_DIR`. Test/demo runs (`scripts/demo_research.py`) instead write to
+`runs/` in this folder (git-ignored), so you can inspect them directly:
+
+```
+runs/index.jsonl                                   one line per run: question, provider, model, result
+runs/artifacts/<episode>/revisions/0001/
+  report.md                                        THE WHOLE RUN in one readable file (start here)
+  run.json                                         question, provider, model, timings, total LLM usage
+  catalog_snapshot.json                            what the planner saw: overview, corpus selection + reason, details, limits
+  research_plan.json                               planner output: angle, research questions, search terms, corpora
+  receipts/R01.json ...                            raw Visvarupa MCP response for every tool call
+  attempts/research-01/mcp_receipts_index.json     each tool call: tool, arguments, error flag, latency, hash
+  attempts/research-01/transcript.json             research conversation: model turns, tool calls incl. refused ones, conclusion
+  attempts/research-01/evidence.json               researcher output: verified evidence, rejections, sufficiency, notes, usage
+```
+
+`uv run python scripts/show_run.py [episode-id-prefix]` (re)builds `report.md` for one or all runs.
 
 ## Commands
 
@@ -39,7 +56,9 @@ uv run pytest -m live                  # free, read-only test against the public
 uv run ruff check .                    # lint
 uv run python scripts/check_secrets.py # secret scan of tracked files (prints locations only)
 uv run python scripts/smoke_mcp.py     # live MCP smoke: compatibility + verified bg:2.47 evidence
-uv run python scripts/demo_research.py # planner + research with a scripted model on live MCP (free)
+uv run python scripts/demo_research.py # context index + planner + research, scripted model, live MCP (free)
+$env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
+#   same pipeline with a real local model (free); azure/xai need --authorize-paid-calls
 uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1
 #   then open http://127.0.0.1:8000/api/health (per-mode live readiness)
 uv run python -m backend.job --episode-id <uuid> --mode draft --revision 1 --run-id <uuid>

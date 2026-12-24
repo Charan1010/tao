@@ -26,6 +26,12 @@ class StorageKind(StrEnum):
     AZURE = "azure"
 
 
+class LlmProvider(StrEnum):
+    AZURE = "azure"  # production default
+    OLLAMA = "ollama"  # local development
+    XAI = "xai"  # optional, paid, owner-authorized
+
+
 class ExecutorKind(StrEnum):
     LOCAL = "local"
     AZURE = "azure"
@@ -54,6 +60,16 @@ class Settings(BaseSettings):
     azure_openai_base_url: str | None = None
     azure_openai_deployment: str = "gpt-5.6-luna"
     azure_openai_api_key: SecretStr | None = None
+
+    llm_provider: LlmProvider = LlmProvider.AZURE
+    ollama_base_url: str = "http://127.0.0.1:11434/v1/"
+    ollama_model: str | None = None
+    xai_base_url: str = "https://api.x.ai/v1"
+    xai_model: str | None = None
+    xai_api_key: SecretStr | None = None
+    llm_max_calls: int = Field(default=40, ge=1, le=500)
+    llm_max_total_tokens: int = Field(default=250_000, ge=1_000, le=5_000_000)
+    llm_max_output_tokens: int = Field(default=4_000, ge=256, le=64_000)
 
     azure_flux_url: str | None = None
     azure_flux_deployment: str = "FLUX.2-pro"
@@ -93,6 +109,9 @@ class Settings(BaseSettings):
         "azure_openai_api_key",
         "azure_flux_api_key",
         "azure_speech_key",
+        "ollama_model",
+        "xai_model",
+        "xai_api_key",
         mode="before",
     )
     @classmethod
@@ -117,13 +136,20 @@ class Settings(BaseSettings):
             raise ValueError(f"Missing required settings for cloud mode: {', '.join(missing)}")
         return self
 
+    def _llm_requirements(self) -> dict[str, object]:
+        if self.llm_provider is LlmProvider.OLLAMA:
+            return {"OLLAMA_MODEL": self.ollama_model}
+        if self.llm_provider is LlmProvider.XAI:
+            return {"XAI_MODEL": self.xai_model, "XAI_API_KEY": self.xai_api_key}
+        return {"AZURE_OPENAI_BASE_URL": self.azure_openai_base_url}
+
     def missing_settings_for(self, mode: str) -> list[str]:
         """Settings a live job of ``mode`` needs (06 C3). Demo mode needs none.
 
         draft   = LLM + Visvarupa MCP (no media credentials).
         produce = LLM + Speech + FLUX, plus the video provider only when animation is enabled.
         """
-        required: dict[str, object] = {"AZURE_OPENAI_BASE_URL": self.azure_openai_base_url}
+        required: dict[str, object] = self._llm_requirements()
         if mode == "draft":
             required["VISVARUPA_MCP_URL"] = self.visvarupa_mcp_url
         elif mode == "produce":

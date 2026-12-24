@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -54,6 +55,8 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ARGUMENT_BYTES = 4096
 MAX_RETRY_AFTER_SECONDS = 30.0
 RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+# Catalogue resources only; verse/entity templates go through the tools (and their receipts).
+ALLOWED_RESOURCE_URI = re.compile(r"^visvarupa://(?:canon|text/[a-z0-9-]{1,64})$")
 
 
 class McpError(Exception):
@@ -91,6 +94,8 @@ class ToolDefinition:
     description: str
     input_schema: dict[str, Any]
     annotations: dict[str, Any]
+    # Schema shown to the LLM: same validation rules, third-party prose replaced (06 F2).
+    llm_schema: dict[str, Any] | None = None
 
     @property
     def read_only(self) -> bool:
@@ -132,6 +137,20 @@ class ToolCallResult:
     content_sha256: str
     retrieved_at: str
     latency_ms: int
+
+
+@dataclass(frozen=True)
+class ResourceContent:
+    uri: str
+    mime_type: str
+    text: str
+    raw_response: bytes = field(repr=False)
+    content_sha256: str
+    retrieved_at: str
+
+
+class ResourceNotAllowed(McpError):
+    pass
 
 
 @dataclass
@@ -238,10 +257,44 @@ def check_compatibility(
             description=pin.description,
             input_schema=copy.deepcopy(cur.input_schema),
             annotations=dict(cur.annotations),
+            llm_schema=llm_safe_schema(cur.input_schema, pin.input_schema),
         )
     if fatal:
         raise ToolCompatibilityError("; ".join(fatal))
     return report
+
+
+_PROSE_KEYS = frozenset({"description", "title", "examples", "$comment"})
+
+
+def llm_safe_schema(live: dict[str, Any], reviewed: dict[str, Any] | None) -> dict[str, Any]:
+    """Live schema with every free-text field replaced by reviewed text or removed.
+
+    Validation keywords (types, enums, limits, required, additionalProperties) are kept so the
+    LLM sees the real contract, but server-authored prose — which could carry instructions —
+    never reaches the model unless it is in the reviewed snapshot.
+    """
+
+    def walk(node: Any, trusted: Any) -> Any:
+        if isinstance(node, dict):
+            trusted_dict = trusted if isinstance(trusted, dict) else {}
+            out: dict[str, Any] = {}
+            for key, value in node.items():
+                if key in _PROSE_KEYS:
+                    continue
+                if key == "properties" and isinstance(value, dict):
+                    trusted_props = trusted_dict.get("properties") or {}
+                    out[key] = {p: walk(v, trusted_props.get(p)) for p, v in value.items()}
+                else:
+                    out[key] = walk(value, trusted_dict.get(key))
+            if isinstance(trusted_dict.get("description"), str):
+                out["description"] = trusted_dict["description"]
+            return out
+        if isinstance(node, list):
+            return [walk(v, None) for v in node]
+        return node
+
+    return walk(copy.deepcopy(live), reviewed or {})
 
 
 def _parse_sse(body: str, request_id: int | None) -> dict[str, Any]:
@@ -336,6 +389,7 @@ class VisvarupaClient:
         self._session_id: str | None = None
         self.protocol_version: str | None = None
         self.server_info: dict[str, Any] = {}
+        self.server_capabilities: dict[str, Any] = {}
         self.server_instructions: str | None = None
         self.live_tools: dict[str, ToolDefinition] = {}
         self.compatibility = CompatibilityReport()
@@ -388,6 +442,9 @@ class VisvarupaClient:
                 self.compatibility = check_compatibility(self.live_tools, self._pinned)
         except BaseException:
             self._reset_session()
+            if self._owns_client:
+                # A failed direct connect must not leak the client's connection pool.
+                await self.close()
             raise
         for change in self.compatibility.changes:
             log.warning("Visvarupa tool change (allowed): %s", change)
@@ -414,6 +471,7 @@ class VisvarupaClient:
             raise McpProtocolError(f"Server negotiated unsupported protocol {version!r}")
         self.protocol_version = version
         self.server_info = dict(result.get("serverInfo") or {})
+        self.server_capabilities = dict(result.get("capabilities") or {})
         # Third-party text: stored for reference only, never used as a prompt (06 B2).
         self.server_instructions = result.get("instructions")
         return result
@@ -452,7 +510,7 @@ class VisvarupaClient:
                 "function": {
                     "name": t.name,
                     "description": t.description,
-                    "parameters": t.input_schema,
+                    "parameters": t.llm_schema if t.llm_schema is not None else t.input_schema,
                 },
             }
             for t in sorted(self.allowed_tools().values(), key=lambda t: t.name)
@@ -520,6 +578,36 @@ class VisvarupaClient:
             content_sha256=hashlib.sha256(raw).hexdigest(),
             retrieved_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
             latency_ms=latency_ms,
+        )
+
+    # --- catalogue resources (read-only metadata) -------------------------------------
+
+    def supports_resources(self) -> bool:
+        self._require_ready()
+        return "resources" in self.server_capabilities
+
+    async def read_resource(self, uri: str) -> ResourceContent:
+        """Read an allowlisted catalogue resource (``visvarupa://canon``, ``.../text/<slug>``)."""
+        self._require_ready()
+        if not ALLOWED_RESOURCE_URI.match(uri):
+            raise ResourceNotAllowed(f"Resource {uri!r} is not an allowlisted catalogue resource")
+        if not self.supports_resources():
+            raise McpProtocolError("Server does not advertise the resources capability")
+        result, _, raw, _ = await self._request("resources/read", {"uri": uri})
+        contents = result.get("contents")
+        if not isinstance(contents, list) or not contents or not isinstance(contents[0], dict):
+            raise McpProtocolError("resources/read returned no contents")
+        first = contents[0]
+        text = first.get("text")
+        if first.get("uri") != uri or not isinstance(text, str):
+            raise McpProtocolError("resources/read returned unexpected content")
+        return ResourceContent(
+            uri=uri,
+            mime_type=str(first.get("mimeType") or ""),
+            text=text,
+            raw_response=raw,
+            content_sha256=hashlib.sha256(raw).hexdigest(),
+            retrieved_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
         )
 
     # --- transport --------------------------------------------------------------------

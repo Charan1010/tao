@@ -29,6 +29,11 @@ previous_topics.
 - research_questions are what the research agent must establish from primary sources.
 - candidate_search_terms are hypotheses (names, concepts, Sanskrit terms) for the search tool, not \
 citations. Do not invent verse numbers.
+- candidate_sources name where the answer is likely to be (a text, its section hierarchy, a figure \
+or concept), using only the selected corpus details. They are hypotheses for the research agent.
+- Prefer the corpora in selected_corpus_details; their coverage is verified. Corpora marked \
+coverage "unknown" may lack metadata: do not assume what they contain. `text_editions` only \
+says where Visvarupa's text and translations come from; they are not research targets.
 - tradition is an editorial label (e.g. the main text), not a factual claim.
 - If the request cannot be supported by the listed corpora, choose the closest supported angle and \
 say so in the angle.
@@ -40,13 +45,19 @@ class PlanningFailed(Exception):
 
 
 def planner_messages(
-    *, question: str | None, catalog: dict[str, Any], target_seconds: int, audience: str
+    *,
+    question: str | None,
+    catalog: dict[str, Any],
+    target_seconds: int,
+    audience: str,
+    corpus_details: list[dict[str, Any]] | None = None,
 ) -> list[Message]:
     request = {
         "question": question,
         "target_seconds": target_seconds,
         "audience": audience,
         "catalog": catalog,
+        "selected_corpus_details": corpus_details or [],
     }
     return [
         {"role": "system", "content": PLANNER_SYSTEM},
@@ -61,6 +72,7 @@ async def plan_episode(
     catalog: dict[str, Any],
     target_seconds: int,
     audience: str = "Curious beginners",
+    corpus_details: list[dict[str, Any]] | None = None,
     usage: Usage | None = None,
 ) -> ResearchPlan:
     """Return a validated plan. One bounded repair attempt on malformed/invalid output."""
@@ -69,6 +81,7 @@ async def plan_episode(
         catalog=catalog,
         target_seconds=target_seconds,
         audience=audience,
+        corpus_details=corpus_details,
     )
     schema = ("research_plan", strict_json_schema(ResearchPlan))
     last_error = "no response"

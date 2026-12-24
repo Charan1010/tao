@@ -143,3 +143,101 @@ def test_base_url_must_be_v1_https():
         AzureOpenAIChat(base_url="http://x/openai/v1/", deployment="d", api_key="k")
     with pytest.raises(ValueError):
         AzureOpenAIChat(base_url="https://x.openai.azure.com/", deployment="d", api_key="k")
+
+
+# --- OpenAI-compatible providers and hard budgets -----------------------------------------
+
+
+def test_ollama_allows_plain_http_only_on_loopback():
+    from backend.providers.azure_llm import ollama_chat
+
+    assert ollama_chat(base_url="http://127.0.0.1:11434/v1/", model="m").provider == "ollama"
+    assert ollama_chat(base_url="http://localhost:11434/v1", model="m").model == "m"
+    for bad in ("http://10.0.0.5:11434/v1/", "http://evil.example/v1/", "ftp://127.0.0.1/v1"):
+        with pytest.raises(ValueError):
+            ollama_chat(base_url=bad, model="m")
+
+
+def test_xai_requires_official_https_host():
+    from backend.providers.azure_llm import xai_chat
+
+    assert xai_chat(base_url="https://api.x.ai/v1", model="m", api_key="k").provider == "xai"
+    with pytest.raises(ValueError):
+        xai_chat(base_url="https://api.x.ai.evil.example/v1", model="m", api_key="k")
+
+
+async def test_non_azure_provider_sends_same_request_shape():
+    from backend.providers.azure_llm import OpenAICompatibleChat
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx2.Response(200, json=completion({"role": "assistant", "content": "{}"}))
+
+    client = AsyncOpenAI(
+        base_url="http://127.0.0.1:11434/v1/",
+        api_key="ollama",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    llm = OpenAICompatibleChat(
+        provider="ollama",
+        base_url="unused",
+        model="qwen2.5:3b",
+        api_key="ollama",
+        client=client,
+        default_max_output_tokens=777,
+    )
+    await llm.complete(
+        [{"role": "user", "content": "x"}], response_schema=("s", {"type": "object"})
+    )
+    body = json.loads(seen[0].content)
+    assert body["model"] == "qwen2.5:3b" and body["max_completion_tokens"] == 777
+    assert body["response_format"]["type"] == "json_schema"
+
+
+async def test_budget_stops_requests_and_tokens():
+    from backend.providers.azure_llm import (
+        BudgetedLanguageModel,
+        LlmBudgetExceeded,
+        LlmResponse,
+        Usage,
+    )
+
+    class Fixed:
+        async def complete(self, messages, **kwargs):
+            return LlmResponse(
+                content="ok", usage=Usage(calls=1, input_tokens=600, output_tokens=0)
+            )
+
+    by_calls = BudgetedLanguageModel(Fixed(), max_calls=2, max_total_tokens=10**6)
+    await by_calls.complete([])
+    await by_calls.complete([])
+    with pytest.raises(LlmBudgetExceeded, match="2 calls"):
+        await by_calls.complete([])
+
+    by_tokens = BudgetedLanguageModel(Fixed(), max_calls=100, max_total_tokens=1000)
+    await by_tokens.complete([])
+    await by_tokens.complete([])  # 1,200 tokens used after this call
+    with pytest.raises(LlmBudgetExceeded, match="token budget"):
+        await by_tokens.complete([])
+
+
+def test_factory_refuses_paid_providers_without_authorization():
+    from backend.core.config import Settings
+    from backend.providers.llm_factory import LlmNotConfigured, build_language_model
+
+    azure = Settings(
+        _env_file=None,
+        azure_openai_base_url=BASE,
+        azure_openai_api_key="k",
+    )
+    with pytest.raises(LlmNotConfigured, match="explicit authorization"):
+        build_language_model(azure)
+    assert build_language_model(azure, authorize_paid=True)._inner.provider == "azure"
+    xai = Settings(_env_file=None, llm_provider="xai", xai_model="m", xai_api_key="k")
+    with pytest.raises(LlmNotConfigured):
+        build_language_model(xai)
+    ollama = Settings(_env_file=None, llm_provider="ollama", ollama_model="qwen2.5:3b")
+    assert build_language_model(ollama)._inner.provider == "ollama"  # free, local
