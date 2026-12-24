@@ -15,10 +15,21 @@ _log_context: contextvars.ContextVar[dict[str, str] | None] = contextvars.Contex
     "log_context", default=None
 )
 
+_SECRET_KEYS = (
+    r"authorization|proxy-authorization|api[-_]?key|x-api-key|ocp-apim-subscription-key"
+    r"|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|password|passwd"
+    r"|secret|account[-_]?key|shared[-_]?access[-_]?signature|sas[-_]?token"
+)
 _REDACTIONS = (
-    (re.compile(r"(?i)(authorization\s*[:=]\s*)(bearer\s+)?[^\s,'\"]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)(api[-_]?key\s*[:=]\s*)[^\s,'\"]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)(ocp-apim-subscription-key\s*[:=]\s*)[^\s,'\"]+"), r"\1[REDACTED]"),
+    # key: value | key=value | 'key': 'value' | "key": "Bearer value" (quoted may contain spaces)
+    (
+        re.compile(
+            rf"(?i)(?P<k>[\"']?\b(?:{_SECRET_KEYS})\b[\"']?\s*[:=]\s*)"
+            r"(?:(?P<q>[\"'])(?:(?!(?P=q)).)*(?P=q)|(?:bearer\s+)?[^\s,;&}\]'\"]+)"
+        ),
+        r"\g<k>'[REDACTED]'",
+    ),
+    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]{8,}=*"), "Bearer [REDACTED]"),
     # SAS tokens and any signed query string
     (re.compile(r"(?i)([?&](sig|se|sv|sp|skoid|sktid|code|token)=)[^&\s'\"]+"), r"\1[REDACTED]"),
 )

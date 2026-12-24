@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from backend.core.config import get_settings
+from backend.core.config import StudioMode, get_settings
 from backend.core.logs import configure_logging, log_context
 from backend.core.models import JobMode
 
@@ -27,6 +27,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_NOT_IMPLEMENTED = 3
+EXIT_CONFIG = 4
 
 
 @dataclass(frozen=True)
@@ -65,13 +66,18 @@ def parse_args(argv: Sequence[str] | None = None) -> RunArgs:
     missing = [k for k in ("episode_id", "mode", "revision", "run_id") if getattr(ns, k) is None]
     if missing:
         parser.error(f"missing required values: {', '.join(missing)}")
-    # Env-var defaults bypass argparse `type=`, so validate again.
-    return RunArgs(
-        episode_id=_uuid(str(ns.episode_id)),
-        mode=JobMode(ns.mode),
-        revision=_revision(str(ns.revision)),
-        run_id=_uuid(str(ns.run_id)),
-    )
+    # Env-var defaults bypass argparse `type=`/`choices`, so validate them here as usage errors.
+    if ns.mode not in {m.value for m in JobMode}:
+        parser.error(f"invalid mode {ns.mode!r} (choose from draft, produce)")
+    try:
+        return RunArgs(
+            episode_id=_uuid(str(ns.episode_id)),
+            mode=JobMode(ns.mode),
+            revision=_revision(str(ns.revision)),
+            run_id=_uuid(str(ns.run_id)),
+        )
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
 
 
 async def job_main(run: RunArgs) -> int:
@@ -91,6 +97,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         episode_id=run.episode_id, revision=run.revision, run_id=run.run_id, mode=run.mode.value
     ):
         log.info("Job execution starting (studio_mode=%s)", settings.studio_mode.value)
+        if settings.studio_mode is StudioMode.LIVE:
+            missing = settings.missing_settings_for(run.mode.value)
+            if missing:
+                log.error("Live %s run is missing settings: %s", run.mode.value, ", ".join(missing))
+                return EXIT_CONFIG
         try:
             return asyncio.run(job_main(run))
         except Exception:

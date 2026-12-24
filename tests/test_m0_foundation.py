@@ -41,10 +41,28 @@ def demo_settings(**overrides) -> Settings:
 def test_demo_mode_starts_without_any_keys():
     settings = demo_settings()
     assert settings.studio_mode == "demo"
-    assert set(settings.missing_live_settings()) == {
-        "AZURE_OPENAI_BASE_URL",
-        "AZURE_FLUX_URL",
+    assert settings.missing_settings_for("draft") == ["AZURE_OPENAI_BASE_URL"]
+
+
+def test_draft_readiness_does_not_need_media_credentials():
+    settings = demo_settings(azure_openai_base_url="https://r.openai.azure.com/openai/v1/")
+    assert settings.missing_settings_for("draft") == []
+    assert set(settings.missing_settings_for("produce")) == {
         "AZURE_SPEECH_REGION",
+        "AZURE_FLUX_URL",
+    }
+
+
+def test_produce_needs_video_provider_only_when_animation_enabled():
+    base = dict(
+        azure_openai_base_url="https://r.openai.azure.com/openai/v1/",
+        azure_speech_region="centralindia",
+        azure_flux_url="https://r.api.cognitive.microsoft.com/providers/blackforestlabs/v1/x",
+    )
+    assert demo_settings(**base).missing_settings_for("produce") == []
+    assert set(demo_settings(**base, enable_animation=True).missing_settings_for("produce")) == {
+        "AZURE_VIDEO_BASE_URL",
+        "AZURE_VIDEO_DEPLOYMENT",
     }
 
 
@@ -63,7 +81,8 @@ def test_health_reports_mode_without_secret_values():
     body = TestClient(create_app(settings)).get("/api/health").json()
     assert body["status"] == "ok"
     assert body["demo"] is True
-    assert body["live_ready"] is False
+    assert body["live_ready"] == {"draft": False, "produce": False}
+    assert "AZURE_FLUX_URL" not in body["live_missing_settings"]["draft"]
     assert "super-secret-key" not in str(body)
 
 
@@ -136,6 +155,30 @@ def test_redact_hides_keys_and_sas():
     assert "abc123" not in out and "SECRETSIG" not in out
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        str({"Authorization": "Bearer eyJhbGciOi.payload.sig", "Accept": "application/json"}),
+        '{"api_key": "k3y-VALUE-123", "model": "gpt"}',
+        "headers={'api-key': 'k3y-VALUE-123'}",
+        "{'client_secret': 'k3y-VALUE-123', 'password': \"hunter2 with space\"}",
+        "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k3y-VALUE-123==;Suffix=x",
+        "sent Authorization: Bearer " + "eyJhbGciOi" + "JSUzI1NiJ9.k3y-VALUE-123",
+    ],
+    ids=["dict-bearer", "json-api-key", "quoted-header", "quoted-secret", "conn-string", "header"],
+)
+def test_redact_structured_credentials(text):
+    out = redact(text)
+    for secret in ("k3y-VALUE-123", "eyJhbGciOi", "hunter2"):
+        assert secret not in out
+    assert "REDACTED" in out
+
+
+def test_redact_keeps_ordinary_text():
+    text = "Retrieved bg:2.47 from Visvarupa in 42 ms; secret sauce is evidence."
+    assert redact(text) == text
+
+
 def test_job_cli_rejects_bad_input():
     assert (
         job.main(
@@ -153,6 +196,42 @@ def test_job_cli_rejects_bad_input():
         == job.EXIT_USAGE
     )
     assert job.main(["--mode", "draft"]) == job.EXIT_USAGE
+
+
+def _set_job_env(monkeypatch, **overrides):
+    values = {
+        "EPISODE_ID": str(uuid.uuid4()),
+        "JOB_MODE": "draft",
+        "REVISION": "1",
+        "RUN_ID": str(uuid.uuid4()),
+    }
+    values.update(overrides)
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"JOB_MODE": "publish"}, {"EPISODE_ID": "EP-001"}, {"REVISION": "zero"}],
+    ids=["bad-mode", "bad-episode", "bad-revision"],
+)
+def test_job_cli_invalid_env_is_usage_error(monkeypatch, overrides):
+    _set_job_env(monkeypatch, **overrides)
+    assert job.main([]) == job.EXIT_USAGE
+
+
+def test_live_job_checks_only_its_mode_settings(monkeypatch):
+    _set_job_env(monkeypatch, JOB_MODE="draft")
+    live = demo_settings(studio_mode="live")
+    monkeypatch.setattr(job, "get_settings", lambda: live)
+    assert job.main([]) == job.EXIT_CONFIG
+    llm_only = demo_settings(
+        studio_mode="live", azure_openai_base_url="https://r.openai.azure.com/openai/v1/"
+    )
+    monkeypatch.setattr(job, "get_settings", lambda: llm_only)
+    assert job.main([]) == job.EXIT_NOT_IMPLEMENTED  # draft not blocked by media settings
+    monkeypatch.setenv("JOB_MODE", "produce")
+    assert job.main([]) == job.EXIT_CONFIG
 
 
 def test_job_cli_reads_env_and_reports_not_implemented(monkeypatch):
