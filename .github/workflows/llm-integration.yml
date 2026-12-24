@@ -1,33 +1,38 @@
 name: LLM integration (manual, paid)
 
-# Never runs on push/PR. Owner starts it by hand when the local network blocks a provider.
-# Requires repository secrets XAI_API_KEY (and the model name as input). Hard budgets apply.
+# Never runs on push/PR. Owner starts it by hand for real-model validation.
+# Requires repository secret GROQ_API_KEY. Hard budgets apply.
 on:
   workflow_dispatch:
     inputs:
       model:
-        description: "xAI model name (e.g. from https://docs.x.ai/docs/models)"
+        description: "Groq model name"
         required: true
+        default: "openai/gpt-oss-20b"
       question:
-        description: "Research question"
-        required: true
-        default: "Can we act without being attached to the results of our actions?"
+        description: "Optional single question override (leave empty to run the default pair)"
+        required: false
+        default: ""
       authorize_paid_calls:
         description: "Type YES to authorize billed model requests"
         required: true
+      fail_on_insufficient:
+        description: "Fail workflow when any run returns insufficient evidence (true/false)"
+        required: true
+        default: "false"
 
 permissions:
   contents: read
 
 jobs:
-  xai-research:
+  groq-research:
     if: ${{ inputs.authorize_paid_calls == 'YES' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
-      LLM_PROVIDER: xai
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-      XAI_MODEL: ${{ inputs.model }}
+      LLM_PROVIDER: groq
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_MODEL: ${{ inputs.model }}
       LLM_MAX_CALLS: "20"
       LLM_MAX_TOTAL_TOKENS: "120000"
       LLM_MAX_OUTPUT_TOKENS: "2000"
@@ -38,8 +43,44 @@ jobs:
           python-version: '3.12'
           enable-cache: true
       - run: uv sync --locked
-      - name: Research with xAI against live Visvarupa MCP
+      - name: Research with Groq against live Visvarupa MCP
         env:
-          QUESTION: ${{ inputs.question }}
-          STUDIO_DATA_DIR: ${{ runner.temp }}/tao
-        run: uv run python scripts/demo_research.py --llm xai --authorize-paid-calls --question "$QUESTION"
+          INPUT_QUESTION: ${{ inputs.question }}
+        run: |
+          mkdir -p runs
+          failures=0
+          run_one() {
+            local question="$1"
+            echo "Running question: $question"
+            if uv run python scripts/demo_research.py --llm groq --authorize-paid-calls --model "${GROQ_MODEL}" --question "$question" --out runs; then
+              echo "PASS: $question"
+            else
+              echo "INSUFFICIENT_OR_FAILED: $question"
+              failures=$((failures + 1))
+            fi
+          }
+          if [ -n "${INPUT_QUESTION}" ]; then
+            run_one "${INPUT_QUESTION}"
+          else
+            run_one "In Katha Upanishad, what is the difference between the good and the pleasant?"
+            run_one "How can we act without attachment to results according to the Bhagavad Gita?"
+          fi
+          echo "failures=${failures}" >> "$GITHUB_OUTPUT"
+        id: groq_runs
+      - name: Upload run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: groq-live-runs-${{ github.run_id }}
+          path: |
+            runs/index.jsonl
+            runs/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Enforce sufficiency gate
+        if: ${{ inputs.fail_on_insufficient == 'true' }}
+        run: |
+          if [ "${{ steps.groq_runs.outputs.failures }}" != "0" ]; then
+            echo "One or more Groq research runs were insufficient or failed."
+            exit 1
+          fi

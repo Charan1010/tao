@@ -13,7 +13,7 @@ change to the original design).
 | M1 — Visvarupa MCP client (live smoke + offline fixtures) | Done, tested |
 | Pre-M2 hardening (review C1–C8) | Done, tested |
 | M2 — LLM adapter, catalog + planner, research agent, receipts, evidence | Done, tested offline + live MCP (scripted model) |
-| M2 follow-up — safety fixes, planner context index, provider-neutral LLM (Azure/Ollama/xAI) | Done; real local model (Ollama) tested against live MCP |
+| M2 follow-up — planner/research redesign, semantic catalog, provider-neutral LLM (Azure/Ollama/Groq/xAI) | Done, tested offline |
 | M3–M9 | Not started. No Azure resources exist; no paid calls have been made. |
 
 ## Prerequisites (Windows PowerShell)
@@ -38,11 +38,11 @@ runs/index.jsonl                                   one line per run: question, p
 runs/artifacts/<episode>/revisions/0001/
   report.md                                        THE WHOLE RUN in one readable file (start here)
   run.json                                         question, provider, model, timings, total LLM usage
-  catalog_snapshot.json                            what the planner saw: overview, corpus selection + reason, details, limits
-  research_plan.json                               planner output: angle, research questions, search terms, corpora
+  catalog_snapshot.json                            compact corpus overview + deterministic keyword hints
+  research_plan.json                               planner output: topic, angle, audience, ordered rqXX objectives
   receipts/R01.json ...                            raw Visvarupa MCP response for every tool call
   attempts/research-01/mcp_receipts_index.json     each tool call: tool, arguments, error flag, latency, hash
-  attempts/research-01/transcript.json             research conversation: model turns, tool calls incl. refused ones, conclusion
+  attempts/research-01/transcript.json             model turns, tool calls, per-question assessments, per-question traces
   attempts/research-01/evidence.json               researcher output: verified evidence, rejections, sufficiency, notes, usage
 ```
 
@@ -58,7 +58,10 @@ uv run python scripts/check_secrets.py # secret scan of tracked files (prints lo
 uv run python scripts/smoke_mcp.py     # live MCP smoke: compatibility + verified bg:2.47 evidence
 uv run python scripts/demo_research.py # context index + planner + research, scripted model, live MCP (free)
 $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
-#   same pipeline with a real local model (free); azure/xai need --authorize-paid-calls
+#   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
+$env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"
+uv run python scripts/demo_research.py --llm groq --authorize-paid-calls --question "..."
+#   paid live run against Visvarupa MCP; artifacts still go to runs/
 uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1
 #   then open http://127.0.0.1:8000/api/health (per-mode live readiness)
 uv run python -m backend.job --episode-id <uuid> --mode draft --revision 1 --run-id <uuid>
@@ -99,3 +102,7 @@ Same conventions as `ai-logistics-assistant`:
 
 `STUDIO_MODE=demo`, animation off, hard budgets in `.env.example`. Never commit `.env`. Nothing
 here provisions Azure resources or calls billed models.
+
+Manual paid CI: run **LLM integration (manual, paid)** from Actions with `authorize_paid_calls=YES`.
+It executes one supplied question or the default two review questions on Groq and uploads `runs/`
+as a workflow artifact.

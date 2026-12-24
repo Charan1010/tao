@@ -89,28 +89,25 @@ This example abbreviates the full corpus/tools. Persist `catalog_snapshot.json` 
 
 ### 2.2 Planner input and output
 
-The planner receives original question exactly, catalog, supported corpora/selector values, optional search summary, channel style and episode history. It must return structured JSON only:
+The planner receives original question exactly, a compact corpus overview, supported selector values, channel style and episode history. It must return structured JSON only:
 
 ```json
 {
   "topic": "Can we act without attachment to the outcome?",
-  "tradition": "Bhagavad Gita",
   "angle": "Differentiate purposeful action and attachment to the result",
   "audience": "Beginners interested in applying philosophy",
   "research_questions": [
-    "What does the text say about action and its fruits?",
-    "Does non-attachment imply inaction?",
-    "What context must be explained to avoid misinterpreting the verse?"
+    {"id": "rq01", "question": "What does the text say about action and its fruits?"},
+    {"id": "rq02", "question": "Does non-attachment imply inaction?"},
+    {"id": "rq03", "question": "What context avoids misinterpreting this teaching?"}
   ],
-  "candidate_search_terms": ["karma", "nishkama karma", "attachment"],
-  "preferred_corpora": ["bhagavad-gita"],
   "target_seconds": 75
 }
 ```
 
-The planner is not doing the final research. Its potential topics, candidate terms and passages are hypotheses. Validate preferred corpora against registry (no Taoism or unsupported source). Tradition here is explicitly an editorial scope label, not an unverified assertion about the text. If a request cannot be supported by Visvarupa, propose a narrower supported angle or set needs_review; never pretend the graph contains a text it doesn't.
+The planner is not doing final research. Its objective list is a hypothesis set. If support is uncertain, preserve the original question and let research investigate it. If clearly unsupported by Visvarupa, state that explicitly instead of substituting a different topic.
 
-If no result for a candidate term, research agent can adjust spelling, query related concepts, or return insufficiency. Search is concept/entity oriented; don't assume full-text semantic search over every verse.
+If no result for a search phrase, research can adjust spelling, query related concepts, or return insufficiency. Search is concept/entity oriented; don't assume full-text semantic search over every verse.
 
 ## 3. Exact MCP data flow
 

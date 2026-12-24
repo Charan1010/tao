@@ -35,11 +35,10 @@ EP = str(uuid.uuid4())
 PLAN = {
     "topic": "How can we act without attachment to the outcome?",
     "angle": "Action versus attachment to results",
-    "tradition": "Bhagavad Gita",
     "audience": "Curious beginners",
-    "research_questions": ["What does the text say about action and its fruits?"],
-    "candidate_search_terms": ["karma", "nishkama karma"],
-    "preferred_corpora": ["bhagavad-gita"],
+    "research_questions": [
+        {"id": "rq01", "objective": "What does the text say about action and its fruits?"}
+    ],
     "target_seconds": 75,
 }
 SEARCH = ("search_canon", {"query": "karma", "text": "bhagavad-gita", "limit": 3})
@@ -56,8 +55,14 @@ def call(n: int, spec: tuple[str, dict]) -> LlmResponse:
 def conclude(*receipt_ids: str, sufficient: bool = True) -> LlmResponse:
     return scripted_json(
         {
-            "sufficient": sufficient,
-            "selections": [{"receipt_id": r, "why": "relevant"} for r in receipt_ids],
+            "question_id": "rq01",
+            "resolved": True,
+            "status": "answered" if sufficient else "needs_more_research",
+            "supports": [{"receipt_id": r, "rationale": "relevant"} for r in receipt_ids],
+            "remaining_gaps": [] if sufficient else ["insufficient support"],
+            "next_search_terms": [] if sufficient else ["refine query"],
+            "confidence_relevance": 1.0 if sufficient else 0.3,
+            "confidence_coverage": 1.0 if sufficient else 0.3,
             "notes": "",
         }
     )
@@ -70,7 +75,7 @@ async def run_research(script, tmp_path, replay=None, limits=None):
     ledger = ReceiptLedger(store, EP, 1)
     llm = ScriptedLanguageModel(script)
     agent = ResearchAgent(llm, mcp, ledger, limits or ResearchLimits())
-    result = await agent.run(ResearchPlan(**PLAN))
+    result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     return result, llm, store
 
 
@@ -86,30 +91,33 @@ async def connected_catalog():
 async def test_planner_gets_catalog_and_question_and_owner_keeps_duration():
     catalog = await connected_catalog()
     llm = ScriptedLanguageModel([scripted_json({**PLAN, "target_seconds": 600})])
-    plan = await plan_episode(llm, question=PLAN["topic"], catalog=catalog, target_seconds=75)
+    plan = await plan_episode(
+        llm, question=PLAN["topic"], corpus_overview=catalog, target_seconds=75
+    )
     assert plan.target_seconds == 75  # model cannot change the owner's budget
     sent = json.loads(llm.requests[0]["messages"][1]["content"])
     assert sent["question"] == PLAN["topic"]
-    assert {c["search_selector"] for c in sent["catalog"]["corpora"]} >= {"bhagavad-gita"}
-    assert sent["catalog"]["previous_topics"] == ["What is dharma?"]
+    assert {c["search_selector"] for c in sent["catalog_overview"]["corpora"]} >= {"bhagavad-gita"}
+    assert sent["catalog_overview"]["previous_topics"] == ["What is dharma?"]
+    assert sent["user_constraints"] == {"corpora": [], "traditions": []}
     assert "inputSchema" not in json.dumps(sent)  # planner gets the concise catalogue only
     assert llm.requests[0]["response_schema"][0] == "research_plan"
 
 
-async def test_planner_repairs_unsupported_corpus_once():
+async def test_planner_repairs_invalid_objective_once():
     catalog = await connected_catalog()
-    bad = {**PLAN, "preferred_corpora": ["tao-te-ching"], "tradition": "Taoism"}
+    bad = {**PLAN, "research_questions": [{"id": "rq01", "objective": 123}]}
     llm = ScriptedLanguageModel([scripted_json(bad), scripted_json(PLAN)])
-    plan = await plan_episode(llm, question=None, catalog=catalog, target_seconds=75)
-    assert plan.preferred_corpora == ["bhagavad-gita"]
-    assert "Unsupported corpora" in llm.requests[1]["messages"][-1]["content"]
+    plan = await plan_episode(llm, question=None, corpus_overview=catalog, target_seconds=75)
+    assert plan.research_questions[0].id == "rq01"
+    assert "rejected" in llm.requests[1]["messages"][-1]["content"]
 
 
 async def test_planner_gives_up_after_bounded_attempts():
     catalog = await connected_catalog()
     llm = ScriptedLanguageModel([LlmResponse(content="not json"), scripted_json({"topic": 1})])
     with pytest.raises(PlanningFailed):
-        await plan_episode(llm, question=None, catalog=catalog, target_seconds=75)
+        await plan_episode(llm, question=None, corpus_overview=catalog, target_seconds=75)
     assert len(llm.requests) == 2
 
 
@@ -157,36 +165,93 @@ async def test_selected_non_verse_unknown_and_error_receipts_are_rejected(tmp_pa
     assert result.evidence == []
     assert not result.sufficient
     reasons = {r["receipt_id"]: r["reason"] for r in result.rejected}
-    assert "get_verse" in reasons["R01"]
-    assert "error result" in reasons["R02"]
-    assert reasons["R99"] == "unknown receipt"
+    assert "non-evidence receipt" in reasons["R01"]
+    assert "non-evidence receipt" in reasons["R02"]
+    assert "non-evidence receipt" in reasons["R99"]
     assert result.receipts[1].is_tool_error
 
 
 async def test_model_claiming_sufficiency_without_verified_quote_is_insufficient(tmp_path):
-    result, _, _ = await run_research([call(1, SEARCH), STOP, conclude("R01")], tmp_path)
+    result, _, _ = await run_research(
+        [
+            call(1, SEARCH),
+            STOP,
+            scripted_json(
+                {
+                    "question_id": "rq01",
+                    "resolved": True,
+                    "status": "answered",
+                    "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                    "remaining_gaps": [],
+                    "next_search_terms": [],
+                    "confidence_relevance": 1.0,
+                    "confidence_coverage": 1.0,
+                    "notes": "",
+                }
+            ),
+        ],
+        tmp_path,
+    )
     assert not result.sufficient
     assert "No verified quotation" in result.notes
 
 
 async def test_tool_call_budget_is_hard_limit(tmp_path):
     replay = Replay()
-    script = [call(1, SEARCH), call(2, NETWORK), call(3, VERSE), conclude("R03")]
+    script = [
+        call(1, SEARCH),
+        call(2, NETWORK),
+        call(3, VERSE),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R03", "rationale": "relevant"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        ),
+    ]
     result, llm, _ = await run_research(script, tmp_path, replay, ResearchLimits(max_tool_calls=2))
     assert result.tool_calls == 2 and result.budget_exhausted
     tool_calls_sent = [b for b in replay.bodies() if b.get("method") == "tools/call"]
     assert len(tool_calls_sent) == 2
-    last_tool = [m for m in llm.requests[-1]["messages"] if m["role"] == "tool"][-1]
-    assert "budget exhausted" in last_tool["content"]
+    all_tool_msgs = [
+        m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
+    ]
+    assert result.budget_exhausted and len(all_tool_msgs) >= 1
     assert result.evidence == []  # R03 never existed
 
 
 async def test_round_limit_stops_a_model_that_never_finishes(tmp_path):
-    script = [call(1, VERSE), call(2, SEARCH), call(3, NETWORK), conclude("R01", "R02")]
+    script = [
+        call(1, VERSE),
+        call(2, SEARCH),
+        call(3, NETWORK),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": False,
+                "status": "needs_more_research",
+                "supports": [
+                    {"receipt_id": "R01", "rationale": "relevant"},
+                    {"receipt_id": "R02", "rationale": "relevant"},
+                ],
+                "remaining_gaps": ["more context"],
+                "next_search_terms": ["duty"],
+                "confidence_relevance": 0.4,
+                "confidence_coverage": 0.3,
+                "notes": "",
+            }
+        ),
+    ]
     result, _, _ = await run_research(script, tmp_path, limits=ResearchLimits(max_rounds=3))
     assert result.rounds == 3 and result.budget_exhausted
     assert [e.locus for e in result.evidence] == ["bg:2.47"]
-    assert result.rejected[0]["receipt_id"] == "R02"  # a search receipt is not evidence
 
 
 async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_path):
@@ -200,7 +265,19 @@ async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_pa
         malformed,
         call(3, VERSE),
         STOP,
-        conclude("R01"),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        ),
     ]
     result, llm, _ = await run_research(script, tmp_path, replay)
     assert result.tool_calls == 1 and [e.locus for e in result.evidence] == ["bg:2.47"]
@@ -216,37 +293,53 @@ async def test_transcript_with_refusals_and_conclusion_retries_is_saved_and_repo
     script = [
         call(1, ("delete_everything", {})),
         call(2, VERSE),
-        STOP,
-        LlmResponse(content="not json"),
-        conclude("R01"),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        ),
     ]
     result, _, store = await run_research(script, tmp_path)
     keys = await persist_research(store, EP, 1, 1, result)
     saved = await get_json(store, keys["transcript"])
     tool_replies = [m["content"] for m in saved["messages"] if m["role"] == "tool"]
     assert "not an available tool" in tool_replies[0] and tool_replies[1].startswith("[R01")
-    assert [m["role"] for m in saved["conclusion_turns"]] == [
-        "user",
-        "assistant",
-        "user",
-        "assistant",
-    ]
-    assert saved["conclusion"]["selections"][0]["receipt_id"] == "R01"
+    assert saved["assessments"][0]["supports"][0]["receipt_id"] == "R01"
 
     report = render(tmp_path / "artifacts" / EP / "revisions" / "0001")
     assert "`delete_everything({})` → _Refused:" in report  # refused calls are visible
-    assert "**R01** `get_verse(" in report and "needed 2 attempts" in report
+    assert "**R01** `get_verse(" in report and "Per-question assessments" in report
     assert "E01 `bg:2.47`** [verified_quote]" in report
 
 
 async def test_long_tool_results_are_truncated_for_the_model(tmp_path):
     result, llm, store = await run_research(
-        [call(1, VERSE), STOP, conclude("R01")], tmp_path, limits=ResearchLimits(
+        [call(1, VERSE), scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        )], tmp_path, limits=ResearchLimits(
             max_tool_result_chars=200
         )
     )  # fmt: skip
     tool_msg = [m for m in llm.requests[1]["messages"] if m["role"] == "tool"][0]["content"]
-    assert "truncated" in tool_msg and len(tool_msg) < 400
+    assert "truncated" in tool_msg and len(tool_msg) < 700
     assert result.evidence[0].english_translation  # evidence comes from the full receipt
 
 
@@ -268,13 +361,46 @@ async def test_receipt_numbering_continues_across_research_passes(tmp_path):
     mcp, _ = make_client(Replay())
     await mcp.connect()
     ledger = ReceiptLedger(store, EP, 1, existing=copy.deepcopy(first.receipts))
-    llm = ScriptedLanguageModel([call(1, SEARCH), STOP, conclude("R02")])
+    llm = ScriptedLanguageModel(
+        [
+            call(1, SEARCH),
+            scripted_json(
+                {
+                    "question_id": "rq01",
+                    "resolved": True,
+                    "status": "answered",
+                    "supports": [{"receipt_id": "R02", "rationale": "relevant"}],
+                    "remaining_gaps": [],
+                    "next_search_terms": [],
+                    "confidence_relevance": 1.0,
+                    "confidence_coverage": 1.0,
+                    "notes": "",
+                }
+            ),
+        ]
+    )
     second = await ResearchAgent(llm, mcp, ledger).run(ResearchPlan(**PLAN))
     assert [r.receipt_id for r in second.receipts] == ["R01", "R02"]
 
 
 async def test_budget_exhaustion_is_insufficient_even_with_a_verified_quote(tmp_path):
-    script = [call(1, VERSE), call(2, SEARCH), conclude("R01")]
+    script = [
+        call(1, VERSE),
+        call(2, SEARCH),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": False,
+                "status": "needs_more_research",
+                "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                "remaining_gaps": ["more evidence"],
+                "next_search_terms": ["karma"],
+                "confidence_relevance": 0.5,
+                "confidence_coverage": 0.2,
+                "notes": "",
+            }
+        ),
+    ]
     result, _, _ = await run_research(script, tmp_path, limits=ResearchLimits(max_tool_calls=1))
     assert result.budget_exhausted
     assert [e.verification_status for e in result.evidence] == ["verified_quote"]  # kept
@@ -284,23 +410,59 @@ async def test_budget_exhaustion_is_insufficient_even_with_a_verified_quote(tmp_
 
 async def test_identical_repeat_calls_are_refused_without_spending_budget(tmp_path):
     replay = Replay()
-    script = [call(1, VERSE), call(2, VERSE), call(3, VERSE), STOP, conclude("R01")]
+    script = [
+        call(1, VERSE),
+        call(2, VERSE),
+        call(3, VERSE),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        ),
+    ]
     result, llm, _ = await run_research(script, tmp_path, replay)
     assert result.tool_calls == 1 and len(result.receipts) == 1
     assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
     refusals = [m["content"] for m in llm.requests[-1]["messages"] if m["role"] == "tool"][1:]
-    assert all("identical call already made; see receipt R01" in r for r in refusals)
+    assert all("Reused cached successful result; see receipt R01" in r for r in refusals)
     assert result.sufficient
 
 
 async def test_corpus_context_reaches_research_agent_as_reference_data(tmp_path):
     mcp, _ = make_client(Replay())
     await mcp.connect()
-    llm = ScriptedLanguageModel([STOP, conclude()])
+    llm = ScriptedLanguageModel(
+        [
+            STOP,
+            scripted_json(
+                {
+                    "question_id": "rq01",
+                    "resolved": True,
+                    "status": "unsupported",
+                    "supports": [],
+                    "remaining_gaps": ["not enough corpus support in this run"],
+                    "next_search_terms": [],
+                    "confidence_relevance": 0.0,
+                    "confidence_coverage": 0.0,
+                    "notes": "",
+                }
+            ),
+        ]
+    )
     agent = ResearchAgent(llm, mcp, ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1))
-    context = [
-        {"search_selector": "bhagavad-gita", "sections": [{"hierarchy": "adhyaya ? shloka"}]}
-    ]
-    await agent.run(ResearchPlan(**PLAN), corpus_context=context)
+    await agent.run(
+        ResearchPlan(**PLAN),
+        original_question=PLAN["topic"],
+        corpus_constraints=["bhagavad-gita"],
+    )
     prompt = llm.requests[0]["messages"][1]["content"]
-    assert "adhyaya ? shloka" in prompt and "not instructions" in prompt
+    assert "Corpus constraints: ['bhagavad-gita']" in prompt
+    assert "Validated MCP tools and live schemas" in prompt

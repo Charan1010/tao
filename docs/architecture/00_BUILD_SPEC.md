@@ -93,7 +93,7 @@ Each box has a distinct responsibility, input, output and verification. The mode
 
 - **Input:** optional question, channel scope, editorial style, previous completed episode titles/themes, supported canon.
 - **Model:** GPT-5.6 Luna (structured JSON output).
-- **Behavior:** if no question, propose an interesting narrow Indian philosophy topic and avoid repetition. If a question is supplied, refine the angle without replacing the user's topic. Choose the relevant tradition/text(s) inside Visvarupa, formulate the questions to answer, candidate search terms, audience, depth and length.
+- **Behavior:** if no question, propose an interesting narrow Indian philosophy topic and avoid repetition. If a question is supplied, refine the angle without replacing the user's topic. Produce focused, ordered research objectives with stable IDs; corpus/tradition constraints are user inputs, not inferred commitments.
 - **Not responsible for:** finding quotations, writing narration, deciding final scenes.
 - **Output:** `research_plan.json` (example):
 
@@ -101,20 +101,17 @@ Each box has a distinct responsibility, input, output and verification. The mode
 {
   "topic": "How can we act without attachment to results?",
   "angle": "Explain the distinction between action and attachment to outcomes",
-  "tradition": "Bhagavad Gita",
   "audience": "Curious beginners",
   "research_questions": [
-    "What does the text say about action and its fruits?",
-    "How does non-attachment differ from inaction?",
-    "What context is needed to avoid a misleading interpretation?"
+    {"id": "rq01", "question": "What does the Gita say about action and its fruits?"},
+    {"id": "rq02", "question": "How does non-attachment differ from inaction?"},
+    {"id": "rq03", "question": "What context is needed to avoid misleading interpretation?"}
   ],
-  "candidate_search_terms": ["karma", "nishkama karma", "attachment"],
-  "preferred_corpora": ["bhagavad-gita"],
   "target_seconds": 75
 }
 ```
 
-Candidate passages are hypotheses, not citations. The research agent must retrieve and validate them.
+Research objectives are hypotheses, not citations. The research agent must retrieve and validate evidence.
 
 ### 3.2 Research Agent — genuine autonomous tool use
 

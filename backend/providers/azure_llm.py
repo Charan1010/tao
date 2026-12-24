@@ -253,6 +253,7 @@ def ollama_chat(*, base_url: str, model: str, **kwargs: Any) -> OpenAICompatible
 
 
 XAI_HOST = "api.x.ai"
+GROQ_HOST = "api.groq.com"
 
 
 def xai_chat(*, base_url: str, model: str, api_key: str, **kwargs: Any) -> OpenAICompatibleChat:
@@ -262,6 +263,16 @@ def xai_chat(*, base_url: str, model: str, api_key: str, **kwargs: Any) -> OpenA
         raise ValueError(f"XAI_BASE_URL must be https://{XAI_HOST}/v1")
     return OpenAICompatibleChat(
         provider="xai", base_url=base_url, model=model, api_key=api_key, **kwargs
+    )
+
+
+def groq_chat(*, base_url: str, model: str, api_key: str, **kwargs: Any) -> OpenAICompatibleChat:
+    """Groq via its OpenAI-compatible API (paid; owner-authorized only)."""
+    url = urlsplit(base_url)
+    if url.scheme != "https" or url.hostname != GROQ_HOST:
+        raise ValueError(f"GROQ_BASE_URL must be https://{GROQ_HOST}/openai/v1")
+    return OpenAICompatibleChat(
+        provider="groq", base_url=base_url, model=model, api_key=api_key, **kwargs
     )
 
 

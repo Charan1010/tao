@@ -7,11 +7,12 @@ from backend.providers.azure_llm import (
     AzureOpenAIChat,
     BudgetedLanguageModel,
     LanguageModel,
+    groq_chat,
     ollama_chat,
     xai_chat,
 )
 
-PAID_PROVIDERS = frozenset({LlmProvider.AZURE, LlmProvider.XAI})
+PAID_PROVIDERS = frozenset({LlmProvider.AZURE, LlmProvider.GROQ, LlmProvider.XAI})
 
 
 class LlmNotConfigured(RuntimeError):
@@ -40,6 +41,15 @@ def build_language_model(
             model=settings.ollama_model,
             default_max_output_tokens=settings.llm_max_output_tokens,
             timeout_seconds=600.0,
+        )
+    elif provider is LlmProvider.GROQ:
+        if not (settings.groq_model and settings.groq_api_key):
+            raise LlmNotConfigured("Set GROQ_MODEL and GROQ_API_KEY")
+        inner = groq_chat(
+            base_url=settings.groq_base_url,
+            model=settings.groq_model,
+            api_key=settings.groq_api_key.get_secret_value(),
+            default_max_output_tokens=settings.llm_max_output_tokens,
         )
     elif provider is LlmProvider.XAI:
         if not (settings.xai_model and settings.xai_api_key):

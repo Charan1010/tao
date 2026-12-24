@@ -29,6 +29,7 @@ class StorageKind(StrEnum):
 class LlmProvider(StrEnum):
     AZURE = "azure"  # production default
     OLLAMA = "ollama"  # local development
+    GROQ = "groq"  # optional, paid, owner-authorized live validation
     XAI = "xai"  # optional, paid, owner-authorized
 
 
@@ -64,6 +65,9 @@ class Settings(BaseSettings):
     llm_provider: LlmProvider = LlmProvider.AZURE
     ollama_base_url: str = "http://127.0.0.1:11434/v1/"
     ollama_model: str | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str | None = None
+    groq_api_key: SecretStr | None = None
     xai_base_url: str = "https://api.x.ai/v1"
     xai_model: str | None = None
     xai_api_key: SecretStr | None = None
@@ -110,6 +114,8 @@ class Settings(BaseSettings):
         "azure_flux_api_key",
         "azure_speech_key",
         "ollama_model",
+        "groq_model",
+        "groq_api_key",
         "xai_model",
         "xai_api_key",
         mode="before",
@@ -139,6 +145,8 @@ class Settings(BaseSettings):
     def _llm_requirements(self) -> dict[str, object]:
         if self.llm_provider is LlmProvider.OLLAMA:
             return {"OLLAMA_MODEL": self.ollama_model}
+        if self.llm_provider is LlmProvider.GROQ:
+            return {"GROQ_MODEL": self.groq_model, "GROQ_API_KEY": self.groq_api_key}
         if self.llm_provider is LlmProvider.XAI:
             return {"XAI_MODEL": self.xai_model, "XAI_API_KEY": self.xai_api_key}
         return {"AZURE_OPENAI_BASE_URL": self.azure_openai_base_url}

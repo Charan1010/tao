@@ -1,6 +1,6 @@
 {
-  "registry_version": "2026-12-24",
-  "description": "Reviewed static index of the Visvarupa Sacred Texts. Used to map search selectors to catalogue resources, to give deterministic topic hints, and as the fallback when the server's catalogue resources are unavailable (coverage is then reported as unknown). Live counts and structure always come from the server.",
+  "registry_version": "2026-12-25",
+  "description": "Reviewed static semantic index for the Visvarupa Sacred Texts. It supplements live graph coverage with compact planner/research guidance (themes, aliases, example question types). Live counts and chapter hierarchy still come only from MCP resources.",
   "verified_against": "https://visvarupa.pages.dev/api/mcp resources visvarupa://canon and visvarupa://text/* on 2026-12-24",
   "corpora": {
     "vedas": {
@@ -8,63 +8,335 @@
       "tradition": "Vedic śruti (Saṃhitā)",
       "text_id": "veda",
       "resource_slug": "vedas",
-      "keywords": ["veda", "vedas", "vedic", "rigveda", "rig veda", "rgveda", "atharvaveda", "atharva", "yajurveda", "yajur", "samhita", "agni", "indra", "soma", "rta"]
+      "description": "Early Vedic hymns/mantras and ritual-poetic cosmology across Ṛg, Yajur and Atharva corpora.",
+      "themes": [
+        "cosmic order (ṛta)",
+        "invocation and hymn",
+        "sacrifice and ritual",
+        "deity symbolism"
+      ],
+      "example_question_types": [
+        "Vedic view of cosmic order",
+        "symbolism of Agni/Indra/Soma",
+        "hymnic framing of duty and worship"
+      ],
+      "aliases": [
+        "Vedas",
+        "Vedic hymns",
+        "Saṃhitā",
+        "Samhita",
+        "Ṛgveda",
+        "Rigveda",
+        "Yajurveda",
+        "Atharvaveda"
+      ],
+      "keywords": [
+        "veda",
+        "vedas",
+        "vedic",
+        "rigveda",
+        "rgveda",
+        "atharvaveda",
+        "yajurveda",
+        "agni",
+        "indra",
+        "soma",
+        "rta",
+        "ṛta"
+      ]
     },
     "upan": {
       "title": "Principal Upanishads",
       "tradition": "Vedānta śruti (Upaniṣad)",
       "text_id": "upan",
       "resource_slug": "upanishads",
-      "keywords": ["upanishad", "upanishads", "upanisad", "brahman", "atman", "katha", "nachiketa", "naciketas", "isha", "kena", "mandukya", "chandogya", "brihadaranyaka", "taittiriya", "shvetashvatara", "shreyas", "preyas", "tat tvam asi"]
+      "description": "Thirteen principal Upaniṣads on Self, liberation, metaphysics and the good versus the merely pleasant.",
+      "themes": [
+        "ātman and brahman",
+        "liberation (mokṣa)",
+        "śreyas and preyas",
+        "self-knowledge"
+      ],
+      "example_question_types": [
+        "good versus pleasant (śreyas/preyas)",
+        "what is the Self?",
+        "paths to liberation"
+      ],
+      "aliases": [
+        "Upaniṣad",
+        "Upanishad",
+        "Upanishads",
+        "Vedanta śruti",
+        "Katha Upanishad",
+        "Kaṭha Upaniṣad",
+        "Naciketas",
+        "Nachiketa"
+      ],
+      "keywords": [
+        "upanishad",
+        "upanishads",
+        "upanisad",
+        "brahman",
+        "atman",
+        "ātman",
+        "katha",
+        "nachiketa",
+        "naciketas",
+        "shreyas",
+        "śreyas",
+        "preyas",
+        "tat tvam asi"
+      ]
     },
     "bhagavad-gita": {
       "title": "Bhagavad Gita",
       "tradition": "Itihāsa-embedded text (within the Mahābhārata)",
       "text_id": "gita",
       "resource_slug": "bhagavad-gita",
-      "keywords": ["gita", "bhagavad", "bhagavad gita", "krishna", "arjuna", "nishkama", "karma yoga", "bhakti yoga", "jnana yoga", "kurukshetra", "detachment", "attachment", "svadharma", "duty", "fruits of action", "outcome"]
+      "description": "Dialogic teaching on action, duty, devotion, knowledge and equanimity under ethical pressure.",
+      "themes": [
+        "karma-yoga",
+        "duty (svadharma)",
+        "fruits/results of action",
+        "equanimity (samatva)"
+      ],
+      "example_question_types": [
+        "acting without attachment to results",
+        "duty versus withdrawal",
+        "karma yoga and equanimity"
+      ],
+      "aliases": [
+        "Gita",
+        "Bhagavad Gītā",
+        "Bhagavad Gita",
+        "Kṛṣṇa-Arjuna dialogue",
+        "karma yoga",
+        "niṣkāma karma",
+        "nishkama karma"
+      ],
+      "keywords": [
+        "gita",
+        "bhagavad gita",
+        "krishna",
+        "arjuna",
+        "nishkama",
+        "niṣkāma",
+        "karma yoga",
+        "equanimity",
+        "samatva",
+        "detachment",
+        "attachment",
+        "result",
+        "results",
+        "outcome",
+        "outcomes",
+        "fruits of action",
+        "svadharma",
+        "duty"
+      ]
     },
     "mbh": {
       "title": "Mahabharata",
       "tradition": "Itihāsa (epic)",
       "text_id": "mbh",
       "resource_slug": "mahabharata",
-      "keywords": ["mahabharata", "bhishma", "pandava", "pandavas", "kaurava", "karna", "draupadi", "yudhishthira", "duryodhana", "vidura", "kunti", "dharma dilemma"]
+      "description": "Epic-scale dharma conflict, political ethics, vows, kinship and consequence chains.",
+      "themes": [
+        "dharma conflict",
+        "vows and consequences",
+        "kingship and justice",
+        "war ethics"
+      ],
+      "example_question_types": [
+        "ethical dilemmas and competing duties",
+        "character arcs and karmic consequences",
+        "lineage and statecraft lessons"
+      ],
+      "aliases": [
+        "Mahābhārata",
+        "Mahabharata",
+        "Bharata epic",
+        "Kurukshetra epic"
+      ],
+      "keywords": [
+        "mahabharata",
+        "bhishma",
+        "pandava",
+        "kaurava",
+        "karna",
+        "draupadi",
+        "yudhishthira",
+        "dharma dilemma"
+      ]
     },
     "ramayana": {
       "title": "Valmiki Ramayana",
       "tradition": "Itihāsa (epic)",
       "text_id": "ram",
       "resource_slug": "ramayana",
-      "keywords": ["ramayana", "valmiki", "rama", "sita", "hanuman", "ravana", "lakshmana", "dasharatha", "bharata", "ayodhya", "lanka"]
+      "description": "Epic narrative of duty, exile, kingship, devotion and righteous conduct around Rāma and Sītā.",
+      "themes": [
+        "duty and exile",
+        "ideal conduct",
+        "devotion and loyalty",
+        "kingship and justice"
+      ],
+      "example_question_types": [
+        "why key exile decisions happened",
+        "ethical models in family/state roles",
+        "Hanuman and service as devotion"
+      ],
+      "aliases": [
+        "Rāmāyaṇa",
+        "Ramayana",
+        "Vālmīki Rāmāyaṇa",
+        "Valmiki Ramayana"
+      ],
+      "keywords": [
+        "ramayana",
+        "rama",
+        "sita",
+        "hanuman",
+        "ravana",
+        "lakshmana",
+        "ayodhya",
+        "lanka"
+      ]
     },
     "trika": {
       "title": "Kashmir Shaivism (Trika)",
       "tradition": "Kashmir Śaivism (Trika)",
       "text_id": "trika",
       "resource_slug": "kashmiri-shaivism",
-      "keywords": ["kashmir shaivism", "kashmiri shaivism", "trika", "shaivism", "pratyabhijna", "spanda", "shiva sutras", "abhinavagupta", "vasugupta", "recognition"]
+      "description": "Non-dual Śaiva traditions on recognition (pratyabhijñā), awareness and dynamic consciousness.",
+      "themes": [
+        "recognition (pratyabhijñā)",
+        "spanda and awareness",
+        "non-dual śaiva metaphysics",
+        "embodied liberation"
+      ],
+      "example_question_types": [
+        "what recognition means in Trika",
+        "awareness and agency",
+        "Śiva-Śakti metaphysical framing"
+      ],
+      "aliases": [
+        "Trika",
+        "Kashmir Shaivism",
+        "Kashmiri Shaivism",
+        "Pratyabhijñā",
+        "Pratyabhijna"
+      ],
+      "keywords": [
+        "kashmir shaivism",
+        "trika",
+        "pratyabhijna",
+        "spanda",
+        "abhinavagupta",
+        "vasugupta",
+        "recognition"
+      ]
     },
     "ashta": {
       "title": "Ashtavakra Gita",
       "tradition": "Advaita (non-dual) dialogue",
       "text_id": "ashta",
       "resource_slug": "ashtavakra-gita",
-      "keywords": ["ashtavakra", "astavakra", "janaka", "witness", "non-duality", "nonduality"]
+      "description": "Radical non-dual dialogue (Aṣṭāvakra–Janaka) centered on witness-consciousness and freedom.",
+      "themes": [
+        "witness consciousness",
+        "immediate non-duality",
+        "inner freedom",
+        "detachment from identity"
+      ],
+      "example_question_types": [
+        "who is the witness?",
+        "detachment and freedom",
+        "non-dual practical insight"
+      ],
+      "aliases": [
+        "Aṣṭāvakra Gītā",
+        "Ashtavakra Gita",
+        "Astavakra Gita",
+        "Janaka dialogue"
+      ],
+      "keywords": [
+        "ashtavakra",
+        "astavakra",
+        "janaka",
+        "witness",
+        "non-duality",
+        "nonduality"
+      ]
     },
     "devi": {
       "title": "Devi Mahatmya",
       "tradition": "Śākta (Purāṇic)",
       "text_id": "devi",
       "resource_slug": "devi-mahatmya",
-      "keywords": ["devi", "devi mahatmya", "durga", "chandi", "shakti", "goddess", "mahishasura", "markandeya"]
+      "description": "Śākta scripture narrating divine feminine power, protection and cosmic order restoration.",
+      "themes": [
+        "divine feminine power",
+        "protection and victory",
+        "Śakti theology",
+        "devotional invocation"
+      ],
+      "example_question_types": [
+        "roles of Devī forms",
+        "Śakti and cosmic balance",
+        "devotional meanings in battle episodes"
+      ],
+      "aliases": [
+        "Devī Māhātmya",
+        "Devi Mahatmya",
+        "Caṇḍī",
+        "Chandi",
+        "Durga Saptashati"
+      ],
+      "keywords": [
+        "devi",
+        "devi mahatmya",
+        "durga",
+        "chandi",
+        "shakti",
+        "goddess",
+        "mahishasura"
+      ]
     },
     "yoga": {
       "title": "Yoga Sutras",
       "tradition": "Yoga darśana (Patañjali)",
       "text_id": "yoga",
       "resource_slug": "yoga-sutras",
-      "keywords": ["yoga sutra", "yoga sutras", "patanjali", "chitta", "citta", "vritti", "samadhi", "kleshas", "klesha", "ashtanga", "meditation"]
+      "description": "Systematic aphorisms on citta-vṛtti-nirodha, practice, discipline and liberation in Yoga philosophy.",
+      "themes": [
+        "citta-vṛtti-nirodha",
+        "practice and discipline",
+        "samādhi",
+        "kleshas and transformation"
+      ],
+      "example_question_types": [
+        "meaning of yoga in sutra framing",
+        "practice pathways (aṣṭāṅga)",
+        "mind fluctuations and stilling"
+      ],
+      "aliases": [
+        "Yoga Sūtras",
+        "Yoga Sutras",
+        "Pātañjala Yoga",
+        "Patanjali"
+      ],
+      "keywords": [
+        "yoga sutra",
+        "yoga sutras",
+        "patanjali",
+        "chitta",
+        "citta",
+        "vritti",
+        "samadhi",
+        "klesha",
+        "ashtanga"
+      ]
     }
   }
 }

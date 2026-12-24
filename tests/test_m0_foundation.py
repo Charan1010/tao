@@ -118,16 +118,16 @@ def test_every_status_has_transition_entry():
     assert set(ALLOWED_TRANSITIONS) == set(S)
 
 
-def test_research_plan_rejects_unsupported_corpus():
-    with pytest.raises(ValidationError, match="Unsupported corpora"):
+def test_research_plan_rejects_duplicate_question_ids():
+    with pytest.raises(ValidationError, match="unique"):
         ResearchPlan(
             topic="Wu wei",
             angle="Taoist action",
-            tradition="Taoism",
             audience="beginners",
-            research_questions=["?"],
-            candidate_search_terms=["wu wei"],
-            preferred_corpora=["tao-te-ching"],
+            research_questions=[
+                {"id": "rq01", "objective": "first objective"},
+                {"id": "rq01", "objective": "duplicate id"},
+            ],
             target_seconds=75,
         )
 
@@ -276,10 +276,15 @@ def test_llm_provider_readiness_is_provider_specific():
         "XAI_MODEL",
         "XAI_API_KEY",
     }
+    assert set(demo_settings(llm_provider="groq").missing_settings_for("draft")) == {
+        "GROQ_MODEL",
+        "GROQ_API_KEY",
+    }
 
 
-def test_research_plan_schema_constrains_corpora_to_enum():
+def test_research_plan_schema_uses_structured_objectives():
     from backend.providers.azure_llm import strict_json_schema
 
-    items = strict_json_schema(ResearchPlan)["properties"]["preferred_corpora"]["items"]
-    assert "bhagavad-gita" in items["enum"] and "tao-te-ching" not in items["enum"]
+    schema = strict_json_schema(ResearchPlan)
+    questions = schema["properties"]["research_questions"]["items"]["properties"]
+    assert set(questions) == {"id", "objective"}
