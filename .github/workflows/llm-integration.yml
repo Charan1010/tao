@@ -1,0 +1,45 @@
+name: LLM integration (manual, paid)
+
+# Never runs on push/PR. Owner starts it by hand when the local network blocks a provider.
+# Requires repository secrets XAI_API_KEY (and the model name as input). Hard budgets apply.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "xAI model name (e.g. from https://docs.x.ai/docs/models)"
+        required: true
+      question:
+        description: "Research question"
+        required: true
+        default: "Can we act without being attached to the results of our actions?"
+      authorize_paid_calls:
+        description: "Type YES to authorize billed model requests"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  xai-research:
+    if: ${{ inputs.authorize_paid_calls == 'YES' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LLM_PROVIDER: xai
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      XAI_MODEL: ${{ inputs.model }}
+      LLM_MAX_CALLS: "20"
+      LLM_MAX_TOTAL_TOKENS: "120000"
+      LLM_MAX_OUTPUT_TOKENS: "2000"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Research with xAI against live Visvarupa MCP
+        env:
+          QUESTION: ${{ inputs.question }}
+          STUDIO_DATA_DIR: ${{ runner.temp }}/tao
+        run: uv run python scripts/demo_research.py --llm xai --authorize-paid-calls --question "$QUESTION"

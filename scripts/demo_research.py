@@ -1,10 +1,16 @@
-"""Run planner + research agent end-to-end and write receipts/evidence to local storage.
+"""Run context index -> planner -> research end-to-end against the LIVE Visvarupa MCP server.
 
-uv run python scripts/demo_research.py
-    Scripted (offline) model + LIVE free read-only Visvarupa MCP. No paid calls.
+    uv run python scripts/demo_research.py
+        Scripted offline model (deterministic, free).
 
-uv run python scripts/demo_research.py --llm azure --authorize-paid-calls --question "..."
-    Real Azure OpenAI deployment (billed). Requires STUDIO_MODE=live and AZURE_OPENAI_* settings.
+    uv run python scripts/demo_research.py --llm ollama --question "..."
+        Local Ollama model (free). Needs OLLAMA_MODEL (or --model) and a running Ollama.
+
+    uv run python scripts/demo_research.py --llm azure|xai --authorize-paid-calls --question "..."
+        Billed providers. Hard LLM_MAX_CALLS / LLM_MAX_TOTAL_TOKENS budgets apply.
+
+Writes the snapshot, plan, receipts and evidence under STUDIO_DATA_DIR and prints the tools the
+model actually chose, the receipts, verified quotations, timings and token usage.
 """
 
 from __future__ import annotations
@@ -14,13 +20,18 @@ import asyncio
 import json
 import re
 import sys
+import time
 import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.agents.catalog import build_catalog  # noqa: E402
+from backend.agents.catalog import (  # noqa: E402
+    CatalogBuilder,
+    build_context_index,
+    persist_context_index,
+)
 from backend.agents.planner import plan_episode  # noqa: E402
 from backend.agents.researcher import (  # noqa: E402
     ReceiptLedger,
@@ -28,15 +39,17 @@ from backend.agents.researcher import (  # noqa: E402
     ResearchLimits,
     persist_research,
 )
-from backend.core.config import StudioMode, get_settings  # noqa: E402
+from backend.core.config import LlmProvider, get_settings  # noqa: E402
 from backend.providers.azure_llm import (  # noqa: E402
-    AzureOpenAIChat,
+    BudgetedLanguageModel,
     LanguageModel,
     LlmResponse,
     ScriptedLanguageModel,
+    Usage,
     scripted_json,
     scripted_tool_call,
 )
+from backend.providers.llm_factory import build_language_model  # noqa: E402
 from backend.providers.visvarupa_mcp import VisvarupaClient  # noqa: E402
 from backend.storage.interface import put_json, revision_key  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
@@ -52,25 +65,26 @@ DEMO_PLAN = {
         "Does non-attachment mean inaction?",
     ],
     "candidate_search_terms": ["karma", "nishkama karma"],
+    "candidate_sources": ["Bhagavad Gita, Sankhya Yoga (adhyaya 2)", "niṣkāma karma"],
     "preferred_corpora": ["bhagavad-gita"],
     "target_seconds": 75,
 }
 
 
-def _receipt_for(messages: list[dict], tool: str) -> list[str]:
-    ids = []
-    for m in messages:
-        if m.get("role") == "tool":
-            match = re.match(rf"\[(R\d+) · {tool} ", m.get("content", ""))
-            if match:
-                ids.append(match.group(1))
-    return ids
+def _receipts_for(messages: list[dict], tool: str) -> list[str]:
+    pattern = re.compile(rf"\[(R\d+) · {tool} ")
+    return [
+        m.group(1)
+        for msg in messages
+        if msg.get("role") == "tool" and (m := pattern.match(msg.get("content", "")))
+    ]
 
 
 def scripted_model() -> ScriptedLanguageModel:
-    """Offline stand-in that behaves like a careful researcher on the demo question."""
+    """Deterministic stand-in for CI/demo: a careful researcher on the demo question."""
     return ScriptedLanguageModel(
         [
+            scripted_json({"search_selectors": ["bhagavad-gita"], "reason": "Gita topic"}),
             scripted_json(DEMO_PLAN),
             scripted_tool_call(
                 "call_1", "search_canon", {"query": "karma", "text": "bhagavad-gita", "limit": 5}
@@ -86,7 +100,7 @@ def scripted_model() -> ScriptedLanguageModel:
                     "sufficient": True,
                     "selections": [
                         {"receipt_id": rid, "why": "Primary verse on action and its fruits."}
-                        for rid in _receipt_for(messages, "get_verse")
+                        for rid in _receipts_for(messages, "get_verse")
                     ],
                     "notes": "Scripted demo model; not an editorial judgement.",
                 }
@@ -95,47 +109,86 @@ def scripted_model() -> ScriptedLanguageModel:
     )
 
 
-def azure_model() -> LanguageModel:
+def make_model(kind: str, model: str | None, authorize_paid: bool) -> LanguageModel:
     settings = get_settings()
-    missing = settings.missing_settings_for("draft")
-    if settings.studio_mode is not StudioMode.LIVE or missing or not settings.azure_openai_api_key:
-        raise SystemExit(
-            "Azure model needs STUDIO_MODE=live, AZURE_OPENAI_BASE_URL, AZURE_OPENAI_DEPLOYMENT "
-            f"and AZURE_OPENAI_API_KEY (missing: {missing or ['AZURE_OPENAI_API_KEY']})."
+    if kind == "scripted":
+        return BudgetedLanguageModel(
+            scripted_model(),
+            max_calls=settings.llm_max_calls,
+            max_total_tokens=settings.llm_max_total_tokens,
         )
-    return AzureOpenAIChat(
-        base_url=settings.azure_openai_base_url or "",
-        deployment=settings.azure_openai_deployment,
-        api_key=settings.azure_openai_api_key.get_secret_value(),
-    )
+    if model:
+        field = {"ollama": "ollama_model", "xai": "xai_model", "azure": "azure_openai_deployment"}
+        settings = settings.model_copy(update={field[kind]: model})
+    return build_language_model(settings, provider=LlmProvider(kind), authorize_paid=authorize_paid)
 
 
-async def run(question: str | None, llm_kind: str) -> int:
+async def run(question: str | None, kind: str, model: str | None, authorize_paid: bool) -> int:
     settings = get_settings()
-    llm = scripted_model() if llm_kind == "scripted" else azure_model()
+    llm = make_model(kind, model, authorize_paid)
     store = LocalArtifactStore(settings.studio_data_dir)
     episode_id, revision = str(uuid.uuid4()), 1
+    timings: dict[str, float] = {}
+    usage = {"context": Usage(), "planner": Usage()}
 
     async with VisvarupaClient(settings.visvarupa_mcp_url) as mcp:
-        catalog = build_catalog(mcp, previous_topics=[])
-        await put_json(store, revision_key(episode_id, revision, "catalog_snapshot.json"), catalog)
-        await put_json(
-            store, revision_key(episode_id, revision, "tool_schemas.json"),
-            mcp.function_definitions(),
-        )  # fmt: skip
-        plan = await plan_episode(llm, question=question, catalog=catalog, target_seconds=75)
+        t0 = time.perf_counter()
+        builder = CatalogBuilder(mcp)
+        index = await build_context_index(
+            builder, llm, question=question, previous_topics=[], usage=usage["context"]
+        )
+        await persist_context_index(store, episode_id, revision, builder, index)
+        timings["context_index"] = time.perf_counter() - t0
+
+        t0 = time.perf_counter()
+        plan = await plan_episode(
+            llm,
+            question=question,
+            catalog=index.overview,
+            target_seconds=75,
+            corpus_details=index.details,
+            usage=usage["planner"],
+        )
         await put_json(
             store, revision_key(episode_id, revision, "research_plan.json"), plan.model_dump()
         )
+        timings["planner"] = time.perf_counter() - t0
+
+        t0 = time.perf_counter()
         limits = ResearchLimits(
             max_rounds=settings.max_research_rounds, max_tool_calls=settings.max_research_calls
         )
         ledger = ReceiptLedger(store, episode_id, revision)
-        result = await ResearchAgent(llm, mcp, ledger, limits).run(plan)
+        # Research gets the verified details of the corpora the plan actually chose.
+        details = [d for d in index.details if d["search_selector"] in plan.preferred_corpora]
+        extra = [c for c in plan.preferred_corpora if c not in index.selection.selected]
+        if extra:
+            details += await builder.corpus_details(extra)
+        result = await ResearchAgent(llm, mcp, ledger, limits).run(plan, corpus_context=details)
         keys = await persist_research(store, episode_id, revision, 1, result)
+        timings["research"] = time.perf_counter() - t0
 
-    print(f"episode {episode_id} (model: {llm_kind})")
-    print(f"plan: {plan.topic!r} -> corpora {plan.preferred_corpora}")
+    model_name = getattr(getattr(llm, "_inner", llm), "model", "scripted")
+    print(f"episode {episode_id}  provider={kind}  model={model_name}")
+    print(
+        f"context index {index.version}: overview from "
+        f"{index.document['provenance']['overview_source']}, "
+        f"selected {index.selection.selected} (hints {index.selection.keyword_hints}, "
+        f"model {index.selection.model_choice}, rejected {index.selection.rejected})"
+    )
+    for d in index.details:
+        sections = "; ".join(
+            f"{s['locus_prefix']}: {s['hierarchy']}" for s in d.get("sections", [])
+        )
+        print(
+            f"  {d['search_selector']}: coverage={d['coverage']} sections=[{sections}] "
+            f"counts={d.get('counts')}"
+        )
+    print(
+        f"plan: {plan.topic!r}\n  angle: {plan.angle}\n  corpora: {plan.preferred_corpora}"
+        f"\n  questions: {plan.research_questions}\n  search terms: {plan.candidate_search_terms}"
+        f"\n  candidate sources: {plan.candidate_sources}"
+    )
     print(
         f"research: {result.rounds} rounds, {result.tool_calls} MCP calls, "
         f"budget exhausted={result.budget_exhausted}, sufficient={result.sufficient}"
@@ -143,13 +196,22 @@ async def run(question: str | None, llm_kind: str) -> int:
     for r in result.receipts:
         print(
             f"  {r.receipt_id} {r.tool_name}({json.dumps(r.arguments, ensure_ascii=False)})"
-            f" error={r.is_tool_error} sha256={r.content_sha256[:12]}"
+            f" error={r.is_tool_error} {r.latency_ms} ms sha256={r.content_sha256[:12]}"
         )
     for e in result.evidence:
-        quote = (e.english_translation or e.original_text or "")[:70]
+        quote = (e.english_translation or e.original_text or "")[:90]
         print(f"  {e.evidence_id} {e.locus} [{e.verification_status}] {e.translator}: {quote}…")
     for rej in result.rejected:
-        print(f"  REJECTED {rej['receipt_id']}: {rej['reason']}")
+        print(f"  REJECTED {rej['receipt_id']}: {rej['reason'][:120]}")
+    print(f"  notes: {result.notes[:300]}")
+    total = Usage()
+    for part in (usage["context"], usage["planner"], result.usage):
+        total.add(part)
+    print("timings: " + ", ".join(f"{k} {v:.1f}s" for k, v in timings.items()))
+    print(
+        f"llm usage: {total.calls} calls, {total.input_tokens} input + "
+        f"{total.output_tokens} output tokens"
+    )
     print(f"artifacts: {settings.studio_data_dir / 'artifacts' / episode_id}")
     print(f"  {keys['evidence']}")
     return 0 if result.sufficient else 1
@@ -158,16 +220,17 @@ async def run(question: str | None, llm_kind: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--question", default=DEMO_QUESTION)
-    parser.add_argument("--llm", choices=["scripted", "azure"], default="scripted")
+    parser.add_argument("--llm", choices=["scripted", "ollama", "azure", "xai"], default="scripted")
+    parser.add_argument("--model", help="override the provider's model/deployment name")
     parser.add_argument("--authorize-paid-calls", action="store_true")
     ns = parser.parse_args()
-    if ns.llm == "azure" and not ns.authorize_paid_calls:
-        parser.error("--llm azure makes billed model calls; add --authorize-paid-calls")
+    if ns.llm in {"azure", "xai"} and not ns.authorize_paid_calls:
+        parser.error(f"--llm {ns.llm} makes billed model calls; add --authorize-paid-calls")
     if ns.llm == "scripted" and ns.question != DEMO_QUESTION:
-        parser.error("the scripted model only knows the demo question; use --llm azure")
+        parser.error("the scripted model only knows the demo question")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    return asyncio.run(run(ns.question, ns.llm))
+    return asyncio.run(run(ns.question, ns.llm, ns.model, ns.authorize_paid_calls))
 
 
 if __name__ == "__main__":
