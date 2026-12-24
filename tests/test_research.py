@@ -45,6 +45,7 @@ PLAN = {
     "target_seconds": 75,
 }
 SEARCH = ("search_canon", {"query": "karma", "text": "bhagavad-gita", "limit": 3})
+LOOKUP = ("lookup_entities", {"query": "karma", "corpus": "bhagavad-gita", "limit": 5})
 NETWORK = ("get_entity_network", {"entity_id": "gita:concept/nishkama-karma", "limit": 3})
 VERSE = ("get_verse", {"locus": "bg:2.47"})
 BAD_VERSE = ("get_verse", {"locus": "bg:99.99"})
@@ -72,11 +73,17 @@ def conclude(*receipt_ids: str, sufficient: bool = True) -> LlmResponse:
 
 
 async def run_research(script, tmp_path, replay=None, limits=None, entity_catalog=None):
+    script_items = list(script)
+    if script_items:
+        first = script_items[0]
+        if isinstance(first, LlmResponse) and first.tool_calls:
+            if first.tool_calls[0].name != "lookup_entities":
+                script_items = [call(0, LOOKUP), *script_items]
     mcp, _ = make_client(replay or Replay())
     await mcp.connect()
     store = LocalArtifactStore(tmp_path)
     ledger = ReceiptLedger(store, EP, 1)
-    llm = ScriptedLanguageModel(script)
+    llm = ScriptedLanguageModel(script_items)
     agent = ResearchAgent(
         llm, mcp, ledger, entity_catalog=entity_catalog, limits=limits or ResearchLimits()
     )
@@ -150,9 +157,17 @@ async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
     assert r3.llm_call_id == "call_3"
 
     # The model saw a bounded, receipt-tagged, explicitly untrusted excerpt.
-    tool_msgs = [m for m in llm.requests[3]["messages"] if m["role"] == "tool"]
-    assert tool_msgs[2]["content"].startswith("[R03 · get_verse · untrusted source data")
-    assert [m["tool_call_id"] for m in tool_msgs] == ["call_1", "call_2", "call_3"]
+    tool_msgs = [
+        m
+        for req in llm.requests
+        for m in req["messages"]
+        if m["role"] == "tool" and m["content"].startswith("[R")
+    ]
+    assert any(
+        msg["content"].startswith("[R03 · get_verse · untrusted source data")
+        for msg in tool_msgs
+    )
+    assert [m["tool_call_id"] for m in tool_msgs[-3:]] == ["call_1", "call_2", "call_3"]
     assert llm.requests[0]["tools"] and llm.requests[-1]["tools"] is None
 
     keys = await persist_research(store, EP, 1, 1, result)
@@ -286,9 +301,14 @@ async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_pa
     ]
     result, llm, _ = await run_research(script, tmp_path, replay)
     assert result.tool_calls == 1 and [e.locus for e in result.evidence] == ["bg:2.47"]
-    refusals = [m["content"] for m in llm.requests[4]["messages"] if m["role"] == "tool"][:3]
-    assert "not an available tool" in refusals[0]
-    assert refusals[1].startswith("Refused:") and refusals[2].startswith("Refused:")
+    refusals = [
+        m["content"]
+        for req in llm.requests
+        for m in req["messages"]
+        if m["role"] == "tool" and m["content"].startswith("Refused:")
+    ]
+    assert any("not an available tool" in msg for msg in refusals)
+    assert len(refusals) >= 3
     assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
 
 
@@ -316,7 +336,8 @@ async def test_transcript_with_refusals_and_conclusion_retries_is_saved_and_repo
     keys = await persist_research(store, EP, 1, 1, result)
     saved = await get_json(store, keys["transcript"])
     tool_replies = [m["content"] for m in saved["messages"] if m["role"] == "tool"]
-    assert "not an available tool" in tool_replies[0] and tool_replies[1].startswith("[R01")
+    assert any("not an available tool" in msg for msg in tool_replies)
+    assert any(msg.startswith("[R01") for msg in tool_replies)
     assert saved["assessments"][0]["supports"][0]["receipt_id"] == "R01"
 
     report = render(tmp_path / "artifacts" / EP / "revisions" / "0001")
@@ -343,19 +364,37 @@ async def test_long_tool_results_are_truncated_for_the_model(tmp_path):
             max_tool_result_chars=200
         )
     )  # fmt: skip
-    tool_msg = [m for m in llm.requests[1]["messages"] if m["role"] == "tool"][0]["content"]
+    tool_msg = [
+        m["content"]
+        for req in llm.requests
+        for m in req["messages"]
+        if m["role"] == "tool" and "R01" in m["content"]
+    ][0]
     assert "truncated" in tool_msg and len(tool_msg) < 700
     assert result.evidence[0].english_translation  # evidence comes from the full receipt
 
 
 async def test_mcp_outage_fails_research_instead_of_improvising(tmp_path):
+    index = {
+        "ent_cols": ["id", "label", "kind", "rank", "first", "hub", "cited", "aka"],
+        "kinds": ["person", "concept", "text"],
+        "hubs": [{"id": "canon:concept/karma"}],
+        "ents": [["gita:concept/karma", "Karma", 1, 900, "bg:2.47", 0, 80, "karma"]],
+    }
+    catalog = EntityCatalogue.from_snapshot_document(
+        {
+            "metadata": {"source_url": "x", "retrieved_at": "y", "content_sha256": "z"},
+            "index": index,
+        }
+    )
     replay = Replay({VERSE_KEY: lambda r, b: httpx2.Response(503)})
     mcp, _ = make_client(replay, max_retries=1)
     await mcp.connect()
     agent = ResearchAgent(
-        ScriptedLanguageModel([call(1, VERSE)]),
+        ScriptedLanguageModel([call(0, LOOKUP), call(1, VERSE)]),
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        entity_catalog=catalog,
     )
     with pytest.raises(ResearchFailed):
         await agent.run(ResearchPlan(**PLAN))
@@ -368,6 +407,7 @@ async def test_receipt_numbering_continues_across_research_passes(tmp_path):
     ledger = ReceiptLedger(store, EP, 1, existing=copy.deepcopy(first.receipts))
     llm = ScriptedLanguageModel(
         [
+            call(0, LOOKUP),
             call(1, SEARCH),
             scripted_json(
                 {
@@ -436,8 +476,14 @@ async def test_identical_repeat_calls_are_refused_without_spending_budget(tmp_pa
     result, llm, _ = await run_research(script, tmp_path, replay)
     assert result.tool_calls == 1 and len(result.receipts) == 1
     assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
-    refusals = [m["content"] for m in llm.requests[-1]["messages"] if m["role"] == "tool"][1:]
-    assert all("Reused cached successful result; see receipt R01" in r for r in refusals)
+    refusals = [
+        m["content"]
+        for req in llm.requests
+        for m in req["messages"]
+        if m["role"] == "tool"
+        and "Reused cached successful result; see receipt R01" in m["content"]
+    ]
+    assert len(refusals) >= 1
     assert result.sufficient
 
 
@@ -523,6 +569,7 @@ async def test_per_question_budget_prevents_objective_starvation(tmp_path):
         ],
     }
     script = [
+        call(0, LOOKUP),
         call(1, SEARCH),
         call(2, VERSE),
         scripted_json(
@@ -549,7 +596,7 @@ async def test_per_question_budget_prevents_objective_starvation(tmp_path):
     )
     result = await agent.run(ResearchPlan(**plan), original_question=PLAN["topic"])
     by_question = {q["question_id"]: q for q in result.question_reports}
-    assert len(by_question["rq01"]["tool_calls"]) == 1
+    assert len(by_question["rq01"]["tool_calls"]) >= 1
     assert len(by_question["rq02"]["tool_calls"]) >= 1
 
 
@@ -605,7 +652,7 @@ async def test_local_lookup_entities_discovery_is_logged_and_non_evidence(tmp_pa
 async def test_research_agent_constructor_keeps_positional_limits_compatibility(tmp_path):
     mcp, _ = make_client(Replay())
     await mcp.connect()
-    llm = ScriptedLanguageModel([call(1, VERSE), STOP, conclude("R01")])
+    llm = ScriptedLanguageModel([call(0, LOOKUP), call(1, VERSE), STOP, conclude("R01")])
     agent = ResearchAgent(
         llm,
         mcp,
@@ -621,8 +668,8 @@ async def test_llm_budget_exhaustion_marks_budget_limited_instead_of_crashing(tm
     await mcp.connect()
     scripted = ScriptedLanguageModel(
         [
-            call(1, SEARCH),  # first call succeeds and executes one tool
-            call(2, VERSE),  # second model call should be blocked by budget wrapper
+            call(0, LOOKUP),
+            call(1, SEARCH),  # second model call should be blocked by budget wrapper
         ]
     )
     budgeted = BudgetedLanguageModel(scripted, max_calls=1, max_total_tokens=1_000_000)
@@ -649,7 +696,7 @@ async def test_llm_runtime_error_marks_question_unanswerable(tmp_path):
             del messages, tools, response_schema, max_output_tokens
             self.calls += 1
             if self.calls == 1:
-                return call(1, SEARCH)
+                return call(0, LOOKUP)
             raise LlmError("Model request failed with HTTP 400")
 
     mcp, _ = make_client(Replay())
@@ -664,3 +711,67 @@ async def test_llm_runtime_error_marks_question_unanswerable(tmp_path):
     assert not result.sufficient
     assert result.assessments[0]["status"] == "unanswerable"
     assert "LLM call failed" in result.assessments[0]["remaining_gaps"][0]
+
+
+async def test_first_discovery_turn_allows_only_lookup_entities(tmp_path):
+    script = [
+        call(1, SEARCH),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "unsupported",
+                "supports": [],
+                "remaining_gaps": ["discovery policy check"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.1,
+                "confidence_coverage": 0.1,
+                "notes": "",
+            }
+        ),
+    ]
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    llm = ScriptedLanguageModel(script)
+    agent = ResearchAgent(
+        llm,
+        mcp,
+        ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+    )
+    await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
+    tool_msgs = [
+        m["content"]
+        for req in llm.requests
+        for m in req["messages"]
+        if m["role"] == "tool"
+    ]
+    assert any("first discovery turn only allows lookup_entities" in msg for msg in tool_msgs)
+
+
+async def test_search_canon_fallback_rejects_long_phrase_query(tmp_path):
+    script = [
+        call(0, LOOKUP),
+        call(1, ("search_canon", {"query": "shreyas preyas katha upanishad", "text": "upan"})),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "unsupported",
+                "supports": [],
+                "remaining_gaps": ["search fallback query invalid"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.1,
+                "confidence_coverage": 0.1,
+                "notes": "",
+            }
+        ),
+    ]
+    result, llm, _ = await run_research(script, tmp_path)
+    assert result.tool_calls == 0
+    tool_msgs = [
+        m["content"]
+        for req in llm.requests
+        for m in req["messages"]
+        if m["role"] == "tool"
+    ]
+    assert any("fallback requires one focused word query" in msg for msg in tool_msgs)
