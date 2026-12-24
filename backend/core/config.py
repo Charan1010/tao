@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-APP_NAME = "visvarupa-studio"
+APP_NAME = "tao"
 APP_VERSION = "0.1.0"
 DEFAULT_MCP_URL = "https://visvarupa.pages.dev/api/mcp"
 
@@ -34,7 +34,7 @@ class ExecutorKind(StrEnum):
 def default_data_dir() -> Path:
     # Kept outside the (OneDrive-synced) workspace by default; see 06_REVIEW_AND_CHANGELOG.md B8.
     if sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
-        return Path(os.environ["LOCALAPPDATA"]) / "VisvarupaStudio"
+        return Path(os.environ["LOCALAPPDATA"]) / "Tao"
     return Path.home() / ".local" / "share" / APP_NAME
 
 

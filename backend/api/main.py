@@ -11,7 +11,7 @@ from backend.core.logs import configure_logging
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
-    app = FastAPI(title="Visvarupa Studio", version=APP_VERSION, docs_url="/api/docs")
+    app = FastAPI(title="Tao", version=APP_VERSION, docs_url="/api/docs")
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:

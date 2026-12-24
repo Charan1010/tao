@@ -23,7 +23,7 @@ Probed live on 24 Dec 2026 with raw JSON-RPC and with the official SDK.
 | A1 | `tools/call` results for `get_verse`, `search_canon` and `get_entity_network` include **`structuredContent`** (typed JSON) alongside the Markdown `content[0].text`. 02 §4.2 said the tested result "uses Markdown text". | Evidence extraction is **deterministic from `structuredContent`** (no LLM extraction, no Markdown scraping). Markdown text is used only as bounded LLM context. See B3. |
 | A2 | Tools advertise **no `outputSchema`**, so `structuredContent` shape is unofficial and may change. | Parse with tolerant Pydantic models; if a required field (locus, text, licence, alignment) is missing, the evidence is *unverifiable* and the run surfaces it — never fall back to scraping. |
 | A3 | Server **does not enforce `additionalProperties: false`** — `get_verse({"locus":"bg:2.47","bogus":1})` succeeded. | Client-side JSON Schema validation is the **only** guard. Mandatory before every call (already required by 02 §4.1; now known to be load-bearing). |
-| A4 | Requests with the default `Python-urllib` User-Agent get **HTTP 403** (Cloudflare). | Always send an explicit `User-Agent: visvarupa-studio/<version>`. |
+| A4 | Requests with the default `Python-urllib` User-Agent get **HTTP 403** (Cloudflare). | Always send an explicit `User-Agent: tao/<version>`. |
 | A5 | Tool-level errors: HTTP 200, `result.isError: true`, `structuredContent: {"error": "...", "hints": ["bg:1.1", ...]}`. Unknown tool: JSON-RPC error `-32602` with the valid tool list. | Tool errors are returned to the model as a tool result (it may correct a locus) and count against the call budget. `-32602` should be impossible because of the allowlist; treat as a protocol error. |
 | A6 | `initialize` → protocol `2025-11-25`; server supports `2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05`. No `Mcp-Session-Id` header (stateless). `notifications/initialized` → HTTP 202, empty body. Responses are `application/json` (SSE parsing still supported). | Matches 00 §4 / 02 §4. |
 | A7 | All six tools carry annotations `readOnlyHint: true, destructiveHint: false, idempotentHint: true`. | Allowlist check additionally **refuses any tool whose `readOnlyHint` is not `true`** (defence in depth). |
@@ -119,7 +119,7 @@ The allowed-transition table lives in code (`backend/core/state.py`) and is unit
 
 ### B8. Local data location (new setting `STUDIO_DATA_DIR`)
 
-This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock files (breaking atomic `os.replace`) and would sync gigabytes of WAV/PNG/MP4 scratch. Local state/artifacts therefore default to `%LOCALAPPDATA%\VisvarupaStudio` on Windows (`~/.local/share/visvarupa-studio` elsewhere), overridable with `STUDIO_DATA_DIR`. Atomic local writes retry briefly on `PermissionError`.
+This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock files (breaking atomic `os.replace`) and would sync gigabytes of WAV/PNG/MP4 scratch. Local state/artifacts therefore default to `%LOCALAPPDATA%\Tao` on Windows (`~/.local/share/tao` elsewhere), overridable with `STUDIO_DATA_DIR`. Atomic local writes retry briefly on `PermissionError`.
 
 ### B9. Runtime pins
 
@@ -130,10 +130,17 @@ This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock
 
 ### B11. Source control and CI/CD (mirrors ai-logistics-assistant)
 
-- GitHub repo `Charan1010/visvarupa-studio` (private), `main` + `feature/*` / `hotfix/*`, Conventional Commits, PR per milestone, merge commits.
+- GitHub repo `Charan1010/tao` (private), `main` + `feature/*` / `hotfix/*`, Conventional Commits, PR per milestone, merge commits.
 - CI on push/PR: uv-locked install, ruff lint + format check, secret scan, offline pytest; live MCP smoke as a non-blocking job.
-- **Registry is Azure Container Registry, not GHCR** (00 §5, 05 §3). The logistics project published to GHCR; this project does not. CD (M8) will: build once → run container smoke tests → push `<acr>.azurecr.io/visvarupa-studio:<git-sha>` → update the Container App and Job to the same digest. GitHub authenticates to Azure via OIDC workload-identity federation with `AcrPush` scoped to the registry only; Container App/Job pull with managed identity (`AcrPull`), ACR admin user disabled.
+- **Registry is Azure Container Registry, not GHCR** (00 §5, 05 §3). The logistics project published to GHCR; this project does not. CD (M8) will: build once → run container smoke tests → push `<acr>.azurecr.io/tao:<git-sha>` → update the Container App and Job to the same digest. GitHub authenticates to Azure via OIDC workload-identity federation with `AcrPush` scoped to the registry only; Container App/Job pull with managed identity (`AcrPull`), ACR admin user disabled.
 - No automatic deployment of infrastructure: Bicep `what-if` in CI, `deploy` only via manually-approved GitHub environment.
+
+### B12. Project name: **Tao** (owner decision, 24 Dec 2026)
+
+The product is named **Tao** (repo `Charan1010/tao`, package/User-Agent/image `tao`, local data `%LOCALAPPDATA%\Tao`) so it is not branded with the name of the third-party Visvarupa knowledge graph. Naming rule:
+- **Our product** = Tao, everywhere (UI, API title, docs, repo, container image, Azure resource names).
+- **The external service** keeps its own name wherever we *refer to* it: `VisvarupaClient`, `visvarupa_mcp.py`, `VISVARUPA_MCP_URL`, and source credits. Visvarupa's data is CC BY 4.0, so episode packages must still say "Source: Viśvarūpa" with a link — attribution is required, not optional.
+- The name does not change scope: content stays Indian philosophy only; "No Taoism" in 00 still applies.
 
 ### B10. Environment notes (not architecture)
 
@@ -151,3 +158,4 @@ This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock
 | 2026-12-24 | M0 | `pyproject.toml`/`uv.lock`, `.env.example`, `.gitignore`, `backend/core/{config,logs,models,state}.py`, `backend/api/main.py` (`GET /api/health`), `backend/job.py` (validated CLI; workflows exit code 3 until M2+). Added settings `STUDIO_DATA_DIR`, `MAX_RESEARCH_ROUNDS`, `MCP_TIMEOUT_SECONDS`, `MCP_MAX_RETRIES`. Approval contract field `draft_manifest_sha256` (B6). Tests: `tests/test_m0_foundation.py`. |
 | 2026-12-24 | M1 | `backend/providers/visvarupa_mcp.py` (B1/B2), pinned `backend/providers/visvarupa_tools.json`, `scripts/smoke_mcp.py`, replay fixtures `tests/fixtures/mcp/live_capture.json`, `tests/test_mcp.py` (allowlist, schema, SSE, retries, malformed responses, drift). Live smoke: PASS, protocol 2025-11-25, get_verse(bg:2.47) ≈30–200 ms, byte-identical responses across runs. |
 | 2026-12-24 | Repo | Git repository, CI workflow, PR template, `.gitattributes`; source-control/CI/CD conventions in B11 (ACR, not GHCR). |
+| 2026-12-24 | Rename | Product renamed to **Tao** (B12); external Visvarupa service references and attributions unchanged. |

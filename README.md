@@ -1,4 +1,4 @@
-# Visvarupa Studio
+# Tao
 
 Personal AI video studio for evidence-grounded Indian-philosophy explainers. Architecture and
 build contract: [docs/architecture/README.md](docs/architecture/README.md) (read
@@ -26,7 +26,7 @@ uv sync                      # creates .venv with Python 3.12 and installs depen
 Copy-Item .env.example .env  # optional; demo mode needs no values
 ```
 
-Local state and artifacts default to `%LOCALAPPDATA%\VisvarupaStudio` (outside OneDrive);
+Local state and artifacts default to `%LOCALAPPDATA%\Tao` (outside OneDrive);
 override with `STUDIO_DATA_DIR`.
 
 ## Commands
