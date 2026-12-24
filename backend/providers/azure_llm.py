@@ -17,6 +17,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import openai
 from openai import AsyncOpenAI
@@ -122,27 +123,32 @@ def strict_json_schema(model: type[BaseModel]) -> dict[str, Any]:
     return resolve(schema)
 
 
-class AzureOpenAIChat:
-    """GPT-5.6 Luna (or any configured deployment) through the Azure OpenAI v1 endpoint.
+class OpenAICompatibleChat:
+    """Chat Completions client for any OpenAI-compatible endpoint (Azure v1, Ollama, xAI).
 
-    Unverified against a live deployment until the owner configures one (06 D1).
+    Provider-specific endpoint/auth/model rules live in the factories below; the request,
+    tool-call parsing and retry policy are shared so every provider runs the same agents.
     """
 
     def __init__(
         self,
         *,
+        provider: str,
         base_url: str,
-        deployment: str,
+        model: str,
         api_key: str | Callable[[], Awaitable[str]],
-        timeout_seconds: float = 120.0,
+        strict_schema: bool = True,
         reasoning_effort: str | None = None,
+        default_max_output_tokens: int | None = None,
+        timeout_seconds: float = 120.0,
         client: AsyncOpenAI | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        if not base_url.startswith("https://") or not base_url.rstrip("/").endswith("/openai/v1"):
-            raise ValueError("AZURE_OPENAI_BASE_URL must be https://RESOURCE.../openai/v1/")
-        self._deployment = deployment
+        self.provider = provider
+        self.model = model
+        self._strict = strict_schema
         self._reasoning_effort = reasoning_effort
+        self._default_max_output = default_max_output_tokens
         self._sleep = sleep
         self._client = client or AsyncOpenAI(
             base_url=base_url, api_key=api_key, timeout=timeout_seconds, max_retries=0
@@ -156,17 +162,18 @@ class AzureOpenAIChat:
         response_schema: tuple[str, dict[str, Any]] | None = None,
         max_output_tokens: int | None = None,
     ) -> LlmResponse:
-        kwargs: dict[str, Any] = {"model": self._deployment, "messages": list(messages)}
+        kwargs: dict[str, Any] = {"model": self.model, "messages": list(messages)}
         if tools:
             kwargs["tools"] = list(tools)
         if response_schema:
             name, schema = response_schema
             kwargs["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {"name": name, "schema": schema, "strict": True},
+                "json_schema": {"name": name, "schema": schema, "strict": self._strict},
             }
-        if max_output_tokens:
-            kwargs["max_completion_tokens"] = max_output_tokens
+        limit = max_output_tokens or self._default_max_output
+        if limit:
+            kwargs["max_completion_tokens"] = limit
         if self._reasoning_effort:
             kwargs["reasoning_effort"] = self._reasoning_effort
 
@@ -206,6 +213,92 @@ class AzureOpenAIChat:
             usage=usage,
             finish_reason=choice.finish_reason,
         )
+
+
+class AzureOpenAIChat(OpenAICompatibleChat):
+    """GPT-5.6 Luna (or any configured deployment) through the Azure OpenAI v1 endpoint.
+
+    Unverified against a live deployment until the owner configures one (06 D1).
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        deployment: str,
+        api_key: str | Callable[[], Awaitable[str]],
+        **kwargs: Any,
+    ) -> None:
+        if not base_url.startswith("https://") or not base_url.rstrip("/").endswith("/openai/v1"):
+            raise ValueError("AZURE_OPENAI_BASE_URL must be https://RESOURCE.../openai/v1/")
+        super().__init__(
+            provider="azure", base_url=base_url, model=deployment, api_key=api_key, **kwargs
+        )
+
+
+_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+def ollama_chat(*, base_url: str, model: str, **kwargs: Any) -> OpenAICompatibleChat:
+    """Local Ollama (OpenAI-compatible /v1). Plain HTTP is allowed only for loopback hosts."""
+    url = urlsplit(base_url)
+    if url.scheme not in {"http", "https"} or not url.path.rstrip("/").endswith("/v1"):
+        raise ValueError("OLLAMA_BASE_URL must look like http://127.0.0.1:11434/v1/")
+    if url.scheme == "http" and (url.hostname or "") not in _LOOPBACK:
+        raise ValueError("Plain-HTTP Ollama is only allowed on localhost")
+    # Ollama ignores the key, but the OpenAI client requires one.
+    return OpenAICompatibleChat(
+        provider="ollama", base_url=base_url, model=model, api_key="ollama", **kwargs
+    )
+
+
+XAI_HOST = "api.x.ai"
+
+
+def xai_chat(*, base_url: str, model: str, api_key: str, **kwargs: Any) -> OpenAICompatibleChat:
+    """xAI Grok via its OpenAI-compatible API (paid; owner-authorized only)."""
+    url = urlsplit(base_url)
+    if url.scheme != "https" or url.hostname != XAI_HOST:
+        raise ValueError(f"XAI_BASE_URL must be https://{XAI_HOST}/v1")
+    return OpenAICompatibleChat(
+        provider="xai", base_url=base_url, model=model, api_key=api_key, **kwargs
+    )
+
+
+class LlmBudgetExceeded(LlmError):
+    """A hard per-run request or token budget was reached."""
+
+
+class BudgetedLanguageModel:
+    """Hard per-run limits on model requests and total tokens, for any provider."""
+
+    def __init__(self, inner: LanguageModel, *, max_calls: int, max_total_tokens: int) -> None:
+        self._inner = inner
+        self._max_calls = max_calls
+        self._max_tokens = max_total_tokens
+        self.usage = Usage()
+
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[dict[str, Any]] | None = None,
+        response_schema: tuple[str, dict[str, Any]] | None = None,
+        max_output_tokens: int | None = None,
+    ) -> LlmResponse:
+        if self.usage.calls >= self._max_calls:
+            raise LlmBudgetExceeded(f"LLM request budget of {self._max_calls} calls reached")
+        used = self.usage.input_tokens + self.usage.output_tokens
+        if used >= self._max_tokens:
+            raise LlmBudgetExceeded(f"LLM token budget of {self._max_tokens} reached")
+        response = await self._inner.complete(
+            messages,
+            tools=tools,
+            response_schema=response_schema,
+            max_output_tokens=max_output_tokens,
+        )
+        self.usage.add(response.usage)
+        return response
 
 
 def _retry_after(value: str | None) -> float | None:

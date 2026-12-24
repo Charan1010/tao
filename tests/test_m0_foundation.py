@@ -240,3 +240,46 @@ def test_job_cli_reads_env_and_reports_not_implemented(monkeypatch):
     monkeypatch.setenv("REVISION", "1")
     monkeypatch.setenv("RUN_ID", str(uuid.uuid4()))
     assert job.main([]) == job.EXIT_NOT_IMPLEMENTED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "AZURE_OPENAI_API_KEY=k3y-VALUE-123",
+        "AZURE_SPEECH_KEY: k3y-VALUE-123",
+        "{'AZURE_CLIENT_SECRET': 'k3y-VALUE-123'}",
+        "Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=k3y-VALUE-123",
+        "Ocp-Apim-Subscription-Key: k3y-VALUE-123",
+        '{"primaryKey": "k3y-VALUE-123", "secondary_key": "k3y-VALUE-123"}',
+        "XAI_API_KEY=k3y-VALUE-123",
+    ],
+)
+def test_redact_azure_specific_credential_names(text):
+    assert "k3y-VALUE-123" not in redact(text)
+
+
+def test_redact_keeps_token_counts():
+    text = "usage input_tokens=120 output_tokens=30 SharedAccessKeyName=Root"
+    assert redact(text) == text
+
+
+def test_llm_provider_readiness_is_provider_specific():
+    ollama = demo_settings(llm_provider="ollama")
+    assert ollama.missing_settings_for("draft") == ["OLLAMA_MODEL"]
+    assert (
+        demo_settings(llm_provider="ollama", ollama_model="qwen2.5:3b").missing_settings_for(
+            "draft"
+        )
+        == []
+    )
+    assert set(demo_settings(llm_provider="xai").missing_settings_for("draft")) == {
+        "XAI_MODEL",
+        "XAI_API_KEY",
+    }
+
+
+def test_research_plan_schema_constrains_corpora_to_enum():
+    from backend.providers.azure_llm import strict_json_schema
+
+    items = strict_json_schema(ResearchPlan)["properties"]["preferred_corpora"]["items"]
+    assert "bhagavad-gita" in items["enum"] and "tao-te-ching" not in items["enum"]
