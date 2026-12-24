@@ -22,6 +22,7 @@ from backend.agents.researcher import (
 )
 from backend.core.models import ResearchPlan
 from backend.providers.azure_llm import (
+    BudgetedLanguageModel,
     LlmResponse,
     ScriptedLanguageModel,
     ToolCall,
@@ -612,3 +613,25 @@ async def test_research_agent_constructor_keeps_positional_limits_compatibility(
     )
     result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     assert result.tool_calls == 1
+
+
+async def test_llm_budget_exhaustion_marks_budget_limited_instead_of_crashing(tmp_path):
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    scripted = ScriptedLanguageModel(
+        [
+            call(1, SEARCH),  # first call succeeds and executes one tool
+            call(2, VERSE),  # second model call should be blocked by budget wrapper
+        ]
+    )
+    budgeted = BudgetedLanguageModel(scripted, max_calls=1, max_total_tokens=1_000_000)
+    agent = ResearchAgent(
+        budgeted,
+        mcp,
+        ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        ResearchLimits(max_rounds=20, max_tool_calls=20),
+    )
+    result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
+    assert result.budget_exhausted
+    assert not result.sufficient
+    assert result.assessments[0]["status"] == "budget_limited"

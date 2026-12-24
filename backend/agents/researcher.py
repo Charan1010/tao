@@ -24,6 +24,7 @@ from backend.agents.evidence import EvidenceRejected, evidence_from_verse, verif
 from backend.core.models import RECEIPT_ID, EvidenceRecord, ResearchPlan, ToolReceipt
 from backend.providers.azure_llm import (
     LanguageModel,
+    LlmBudgetExceeded,
     LlmResponse,
     Message,
     ToolCall,
@@ -460,7 +461,20 @@ class ResearchAgent:
         schema = ("question_assessment", strict_json_schema(QuestionAssessment))
         convo = [*messages, {"role": "user", "content": ASSESS_PROMPT}]
         for _ in range(2):
-            response = await self._complete(convo, response_schema=schema)
+            try:
+                response = await self._complete(convo, response_schema=schema)
+            except LlmBudgetExceeded:
+                return QuestionAssessment(
+                    question_id=question_id,
+                    resolved=True,
+                    status="budget_limited",
+                    supports=[],
+                    remaining_gaps=["LLM request budget exhausted during assessment"],
+                    next_search_terms=[],
+                    confidence_relevance=0.0,
+                    confidence_coverage=0.0,
+                    notes="[harness] LLM request budget exhausted",
+                )
             try:
                 data = QuestionAssessment.model_validate_json(response.content or "")
             except ValidationError as exc:
@@ -597,7 +611,21 @@ class ResearchAgent:
                 active_messages = q_messages
                 if len(q_messages) > 20:
                     active_messages = [q_messages[0], q_messages[1], *q_messages[-18:]]
-                response = await self._complete(active_messages, tools=tools)
+                try:
+                    response = await self._complete(active_messages, tools=tools)
+                except LlmBudgetExceeded:
+                    budget_exhausted = True
+                    q_assessment = q_assessment.model_copy(
+                        update={
+                            "resolved": True,
+                            "status": "budget_limited",
+                            "remaining_gaps": [
+                                "LLM request budget exhausted before objective completion"
+                            ],
+                            "notes": "[harness] LLM request budget exhausted",
+                        }
+                    )
+                    break
                 q_messages.append(response.assistant_message())
                 if not response.tool_calls:
                     try:
