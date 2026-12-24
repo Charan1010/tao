@@ -11,7 +11,9 @@ change to the original design).
 |---|---|
 | M0 — skeleton, config, typed contracts, logging, health API, job CLI | Done, tested |
 | M1 — Visvarupa MCP client (live smoke + offline fixtures) | Done, tested |
-| M2–M9 | Not started. No Azure resources exist; no paid calls have been made. |
+| Pre-M2 hardening (review C1–C8) | Done, tested |
+| M2 — LLM adapter, catalog + planner, research agent, receipts, evidence | Done, tested offline + live MCP (scripted model) |
+| M3–M9 | Not started. No Azure resources exist; no paid calls have been made. |
 
 ## Prerequisites (Windows PowerShell)
 
@@ -37,10 +39,11 @@ uv run pytest -m live                  # free, read-only test against the public
 uv run ruff check .                    # lint
 uv run python scripts/check_secrets.py # secret scan of tracked files (prints locations only)
 uv run python scripts/smoke_mcp.py     # live MCP smoke: compatibility + verified bg:2.47 evidence
+uv run python scripts/demo_research.py # planner + research with a scripted model on live MCP (free)
 uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1
 #   then open http://127.0.0.1:8000/api/health (per-mode live readiness)
 uv run python -m backend.job --episode-id <uuid> --mode draft --revision 1 --run-id <uuid>
-#   exit codes: 2 usage, 3 workflow not implemented yet (M2–M6), 4 live settings missing for mode
+#   exit codes: 2 usage, 3 workflow not implemented yet (job wiring arrives in M3), 4 live settings missing for mode
 ```
 
 ### Maintaining the MCP contract
