@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     mcp_max_retries: int = Field(default=3, ge=0, le=6)
 
     azure_openai_base_url: str | None = None
-    azure_openai_deployment: str = "gpt-5.6-luna"
+    azure_openai_deployment: str = "gpt-4.1-mini"
     azure_openai_api_key: SecretStr | None = None
 
     llm_provider: LlmProvider = LlmProvider.AZURE

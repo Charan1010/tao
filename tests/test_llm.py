@@ -143,6 +143,12 @@ def test_base_url_must_be_v1_https():
         AzureOpenAIChat(base_url="http://x/openai/v1/", deployment="d", api_key="k")
     with pytest.raises(ValueError):
         AzureOpenAIChat(base_url="https://x.openai.azure.com/", deployment="d", api_key="k")
+    assert (
+        AzureOpenAIChat(
+            base_url="https://x.openai.azure.com/openai/v1/responses", deployment="d", api_key="k"
+        ).provider
+        == "azure"
+    )
 
 
 # --- OpenAI-compatible providers and hard budgets -----------------------------------------

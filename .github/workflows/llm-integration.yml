@@ -1,18 +1,18 @@
 name: LLM integration (manual, paid)
 
 # Never runs on push/PR. Owner starts it by hand for real-model validation.
-# Requires repository secret GROQ_API_KEY. Hard budgets apply.
+# Requires provider secret(s) and (for Azure) AZURE_OPENAI_BASE_URL variable.
 on:
   workflow_dispatch:
     inputs:
       provider:
         description: "LLM provider"
         required: true
-        default: "groq"
+        default: "azure"
       model:
         description: "Model name for selected provider"
         required: true
-        default: "openai/gpt-oss-20b"
+        default: "gpt-4.1-mini"
       question:
         description: "Optional single question override (leave empty to run the default pair)"
         required: false
@@ -35,6 +35,9 @@ jobs:
     timeout-minutes: 45
     env:
       LLM_PROVIDER: ${{ inputs.provider }}
+      AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_DEPLOYMENT: ${{ inputs.model }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_MODEL: ${{ inputs.model }}
@@ -55,8 +58,8 @@ jobs:
           PROVIDER: ${{ inputs.provider }}
         run: |
           mkdir -p runs
-          if [ "${PROVIDER}" != "groq" ] && [ "${PROVIDER}" != "gemini" ]; then
-            echo "Unsupported provider: ${PROVIDER} (use groq or gemini)"
+          if [ "${PROVIDER}" != "azure" ] && [ "${PROVIDER}" != "groq" ] && [ "${PROVIDER}" != "gemini" ]; then
+            echo "Unsupported provider: ${PROVIDER} (use azure, groq, or gemini)"
             exit 1
           fi
           failures=0

@@ -17,7 +17,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import openai
 from openai import AsyncOpenAI
@@ -229,10 +229,11 @@ class AzureOpenAIChat(OpenAICompatibleChat):
         api_key: str | Callable[[], Awaitable[str]],
         **kwargs: Any,
     ) -> None:
-        if not base_url.startswith("https://") or not base_url.rstrip("/").endswith("/openai/v1"):
+        normalized = _normalize_azure_openai_v1_base_url(base_url)
+        if not normalized:
             raise ValueError("AZURE_OPENAI_BASE_URL must be https://RESOURCE.../openai/v1/")
         super().__init__(
-            provider="azure", base_url=base_url, model=deployment, api_key=api_key, **kwargs
+            provider="azure", base_url=normalized, model=deployment, api_key=api_key, **kwargs
         )
 
 
@@ -334,6 +335,19 @@ def _retry_after(value: str | None) -> float | None:
         return min(max(float(value), 0.0), MAX_RETRY_AFTER_SECONDS) if value else None
     except ValueError:
         return None
+
+
+def _normalize_azure_openai_v1_base_url(value: str) -> str | None:
+    """Accept Azure base URLs ending in /openai/v1 or /openai/v1/responses."""
+    parsed = urlsplit(value.strip())
+    if parsed.scheme != "https" or not parsed.netloc:
+        return None
+    path = parsed.path.rstrip("/")
+    if path.endswith("/openai/v1/responses"):
+        path = path[: -len("/responses")]
+    if not path.endswith("/openai/v1"):
+        return None
+    return urlunsplit((parsed.scheme, parsed.netloc, path + "/", "", ""))
 
 
 Responder = Callable[[list[Message], list[dict[str, Any]] | None], LlmResponse]
