@@ -119,6 +119,8 @@ The allowed-transition table lives in code (`backend/core/state.py`) and is unit
 
 This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock files (breaking atomic `os.replace`) and would sync gigabytes of WAV/PNG/MP4 scratch. Local state/artifacts therefore default to `%LOCALAPPDATA%\Tao` on Windows (`~/.local/share/tao` elsewhere), overridable with `STUDIO_DATA_DIR`. Atomic local writes retry briefly on `PermissionError`.
 
+**Exception (owner request, 24 Dec 2026):** test/demo runs (`scripts/demo_research.py`) write their small JSON outputs to `runs/` inside the project (git-ignored; `--out` overrides), with a per-run `report.txt` and an append-only `runs/index.jsonl`, so the owner can inspect plans, receipts and evidence directly. Create-only hard-link writes were verified on the OneDrive path. Large media (M4+) still goes to `STUDIO_DATA_DIR`.
+
 ### B9. Runtime pins
 
 - Python **3.12** (available locally via uv; Azure SDKs support it). Dependency management with **uv** (`pyproject.toml` + `uv.lock`).
@@ -214,3 +216,4 @@ Conclusion: the harness is provider-neutral and its safety boundaries held again
 | 2026-12-24 | Pre-M2 | Review fixes C1–C8: MCP readiness guard, streaming size cap, per-mode readiness, tracked-file secret scanner, structured redaction, receipt-verified evidence (`backend/agents/evidence.py`), job env validation, targeted schema compatibility. Tests: 42 → 95 offline (+ live). |
 | 2026-12-24 | M2 | `backend/providers/azure_llm.py` (D1–D2, scripted model), `backend/agents/{catalog,planner,researcher}.py` (D3–D6), `backend/storage/{interface,local}.py` (D7), `scripts/demo_research.py` (D8); dependency `openai`. Tests: 95 → 129 offline (`test_llm`, `test_storage_local`, `test_research`). |
 | 2026-12-24 | M2 follow-up | E1–E9: budget ⇒ insufficient, MCP client cleanup + LLM-safe schemas, Azure credential redaction, planner context index from Visvarupa MCP resources (`catalog_snapshot.json`), enum-constrained corpora, provider-neutral LLM (Azure/Ollama/xAI) with hard budgets, duplicate-call guard, manual xAI workflow. Tests: 129 → 170 offline. Two real Ollama runs against live MCP (results in §E). |
+| 2026-12-24 | M2 follow-up | Demo/test run outputs now go to project `runs/` (git-ignored) with `report.txt` and `runs/index.jsonl` (B8 exception); previous runs copied there. |

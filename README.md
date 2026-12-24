@@ -30,7 +30,19 @@ Copy-Item .env.example .env  # optional; demo mode needs no values
 ```
 
 Local state and artifacts default to `%LOCALAPPDATA%\Tao` (outside OneDrive);
-override with `STUDIO_DATA_DIR`.
+override with `STUDIO_DATA_DIR`. Test/demo runs (`scripts/demo_research.py`) instead write to
+`runs/` in this folder (git-ignored), so you can inspect them directly:
+
+```
+runs/index.jsonl                                   one line per run: question, provider, model, result
+runs/artifacts/<episode>/revisions/0001/
+  report.txt                                       the console report of the run
+  catalog_snapshot.json                            what the planner saw: overview, corpus selection + reason, details, limits
+  research_plan.json                               planner output: angle, research questions, search terms, corpora
+  receipts/R01.json ...                            raw Visvarupa MCP response for every tool call
+  attempts/research-01/mcp_receipts_index.json     each tool call: tool, arguments, error flag, latency, hash
+  attempts/research-01/evidence.json               researcher output: verified evidence, rejections, sufficiency, notes, usage
+```
 
 ## Commands
 

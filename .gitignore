@@ -19,6 +19,7 @@ frontend/dist/
 
 # Local data, scratch and media outputs
 .data/
+runs/
 *.log
 *.wav
 *.mp4

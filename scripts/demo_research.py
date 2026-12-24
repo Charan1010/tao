@@ -9,8 +9,9 @@
     uv run python scripts/demo_research.py --llm azure|xai --authorize-paid-calls --question "..."
         Billed providers. Hard LLM_MAX_CALLS / LLM_MAX_TOTAL_TOKENS budgets apply.
 
-Writes the snapshot, plan, receipts and evidence under STUDIO_DATA_DIR and prints the tools the
-model actually chose, the receipts, verified quotations, timings and token usage.
+Writes the snapshot, plan, receipts, evidence and a report.txt of this output to
+runs/artifacts/<episode>/revisions/0001/ inside the project (git-ignored; --out to change), and
+appends one line per run to runs/index.jsonl.
 """
 
 from __future__ import annotations
@@ -22,9 +23,11 @@ import re
 import sys
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_OUT = ROOT / "runs"
 sys.path.insert(0, str(ROOT))
 
 from backend.agents.catalog import (  # noqa: E402
@@ -123,10 +126,12 @@ def make_model(kind: str, model: str | None, authorize_paid: bool) -> LanguageMo
     return build_language_model(settings, provider=LlmProvider(kind), authorize_paid=authorize_paid)
 
 
-async def run(question: str | None, kind: str, model: str | None, authorize_paid: bool) -> int:
+async def run(
+    question: str | None, kind: str, model: str | None, authorize_paid: bool, out_dir: Path
+) -> int:
     settings = get_settings()
     llm = make_model(kind, model, authorize_paid)
-    store = LocalArtifactStore(settings.studio_data_dir)
+    store = LocalArtifactStore(out_dir)
     episode_id, revision = str(uuid.uuid4()), 1
     timings: dict[str, float] = {}
     usage = {"context": Usage(), "planner": Usage()}
@@ -168,9 +173,15 @@ async def run(question: str | None, kind: str, model: str | None, authorize_paid
         keys = await persist_research(store, episode_id, revision, 1, result)
         timings["research"] = time.perf_counter() - t0
 
+    lines: list[str] = []
+
+    def say(text: str) -> None:
+        print(text)
+        lines.append(text)
+
     model_name = getattr(getattr(llm, "_inner", llm), "model", "scripted")
-    print(f"episode {episode_id}  provider={kind}  model={model_name}")
-    print(
+    say(f"episode {episode_id}  provider={kind}  model={model_name}")
+    say(
         f"context index {index.version}: overview from "
         f"{index.document['provenance']['overview_source']}, "
         f"selected {index.selection.selected} (hints {index.selection.keyword_hints}, "
@@ -180,40 +191,58 @@ async def run(question: str | None, kind: str, model: str | None, authorize_paid
         sections = "; ".join(
             f"{s['locus_prefix']}: {s['hierarchy']}" for s in d.get("sections", [])
         )
-        print(
+        say(
             f"  {d['search_selector']}: coverage={d['coverage']} sections=[{sections}] "
             f"counts={d.get('counts')}"
         )
-    print(
+    say(
         f"plan: {plan.topic!r}\n  angle: {plan.angle}\n  corpora: {plan.preferred_corpora}"
         f"\n  questions: {plan.research_questions}\n  search terms: {plan.candidate_search_terms}"
         f"\n  candidate sources: {plan.candidate_sources}"
     )
-    print(
+    say(
         f"research: {result.rounds} rounds, {result.tool_calls} MCP calls, "
         f"budget exhausted={result.budget_exhausted}, sufficient={result.sufficient}"
     )
     for r in result.receipts:
-        print(
+        say(
             f"  {r.receipt_id} {r.tool_name}({json.dumps(r.arguments, ensure_ascii=False)})"
             f" error={r.is_tool_error} {r.latency_ms} ms sha256={r.content_sha256[:12]}"
         )
     for e in result.evidence:
         quote = (e.english_translation or e.original_text or "")[:90]
-        print(f"  {e.evidence_id} {e.locus} [{e.verification_status}] {e.translator}: {quote}…")
+        say(f"  {e.evidence_id} {e.locus} [{e.verification_status}] {e.translator}: {quote}…")
     for rej in result.rejected:
-        print(f"  REJECTED {rej['receipt_id']}: {rej['reason'][:120]}")
-    print(f"  notes: {result.notes[:300]}")
+        say(f"  REJECTED {rej['receipt_id']}: {rej['reason'][:120]}")
+    say(f"  notes: {result.notes[:300]}")
     total = Usage()
     for part in (usage["context"], usage["planner"], result.usage):
         total.add(part)
-    print("timings: " + ", ".join(f"{k} {v:.1f}s" for k, v in timings.items()))
-    print(
+    say("timings: " + ", ".join(f"{k} {v:.1f}s" for k, v in timings.items()))
+    say(
         f"llm usage: {total.calls} calls, {total.input_tokens} input + "
         f"{total.output_tokens} output tokens"
     )
-    print(f"artifacts: {settings.studio_data_dir / 'artifacts' / episode_id}")
-    print(f"  {keys['evidence']}")
+    run_dir = out_dir / "artifacts" / episode_id / "revisions" / f"{revision:04d}"
+    say(f"artifacts: {run_dir}")
+    say(f"  {keys['evidence']}")
+    await store.put_bytes(
+        revision_key(episode_id, revision, "report.txt"),
+        ("\n".join(lines) + "\n").encode(),
+        content_type="text/plain; charset=utf-8",
+    )
+    entry = {
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "episode_id": episode_id,
+        "question": question,
+        "provider": kind,
+        "model": model_name,
+        "sufficient": result.sufficient,
+        "evidence": [e.locus for e in result.evidence],
+        "path": run_dir.relative_to(out_dir).as_posix(),
+    }
+    with (out_dir / "index.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return 0 if result.sufficient else 1
 
 
@@ -223,6 +252,12 @@ def main() -> int:
     parser.add_argument("--llm", choices=["scripted", "ollama", "azure", "xai"], default="scripted")
     parser.add_argument("--model", help="override the provider's model/deployment name")
     parser.add_argument("--authorize-paid-calls", action="store_true")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUT,
+        help=f"where run outputs go (default: {DEFAULT_OUT.relative_to(ROOT)}/, git-ignored)",
+    )
     ns = parser.parse_args()
     if ns.llm in {"azure", "xai"} and not ns.authorize_paid_calls:
         parser.error(f"--llm {ns.llm} makes billed model calls; add --authorize-paid-calls")
@@ -230,7 +265,9 @@ def main() -> int:
         parser.error("the scripted model only knows the demo question")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    return asyncio.run(run(ns.question, ns.llm, ns.model, ns.authorize_paid_calls))
+    out_dir = ns.out.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return asyncio.run(run(ns.question, ns.llm, ns.model, ns.authorize_paid_calls, out_dir))
 
 
 if __name__ == "__main__":
