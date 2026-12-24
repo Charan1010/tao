@@ -11,6 +11,7 @@ import httpx2
 import pytest
 
 from backend.agents.catalog import build_catalog
+from backend.agents.entity_catalogue import EntityCatalogue
 from backend.agents.planner import PlanningFailed, plan_episode
 from backend.agents.researcher import (
     ReceiptLedger,
@@ -68,13 +69,15 @@ def conclude(*receipt_ids: str, sufficient: bool = True) -> LlmResponse:
     )
 
 
-async def run_research(script, tmp_path, replay=None, limits=None):
+async def run_research(script, tmp_path, replay=None, limits=None, entity_catalog=None):
     mcp, _ = make_client(replay or Replay())
     await mcp.connect()
     store = LocalArtifactStore(tmp_path)
     ledger = ReceiptLedger(store, EP, 1)
     llm = ScriptedLanguageModel(script)
-    agent = ResearchAgent(llm, mcp, ledger, limits or ResearchLimits())
+    agent = ResearchAgent(
+        llm, mcp, ledger, entity_catalog=entity_catalog, limits=limits or ResearchLimits()
+    )
     result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     return result, llm, store
 
@@ -465,4 +468,133 @@ async def test_corpus_context_reaches_research_agent_as_reference_data(tmp_path)
     )
     prompt = llm.requests[0]["messages"][1]["content"]
     assert "Corpus constraints: ['bhagavad-gita']" in prompt
-    assert "Validated MCP tools and live schemas" in prompt
+    assert "Validated MCP tool guidance" in prompt
+
+
+async def test_empty_search_limit_variation_is_refused_as_low_value_repeat(tmp_path):
+    empty_key = 'tools/call:search_canon:{"limit": 5, "query": "not-in-corpus", "text": "upan"}'
+    replay = Replay(
+        {
+            empty_key: lambda _r, body: httpx2.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "content": [{"type": "text", "text": "No matches."}],
+                        "structuredContent": {"query": "not-in-corpus", "results": [], "count": 0},
+                        "isError": False,
+                    },
+                },
+            )
+        }
+    )
+    script = [
+        call(1, ("search_canon", {"query": "not-in-corpus", "text": "upan", "limit": 5})),
+        call(2, ("search_canon", {"query": "not-in-corpus", "text": "upan", "limit": 10})),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "unsupported",
+                "supports": [],
+                "remaining_gaps": ["no corpus evidence"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.1,
+                "confidence_coverage": 0.1,
+                "notes": "",
+            }
+        ),
+    ]
+    result, llm, _ = await run_research(script, tmp_path, replay)
+    assert result.tool_calls == 1
+    tool_messages = [m["content"] for m in llm.requests[-1]["messages"] if m["role"] == "tool"]
+    assert any("repeated empty discovery signature" in msg for msg in tool_messages)
+
+
+async def test_per_question_budget_prevents_objective_starvation(tmp_path):
+    plan = {
+        **PLAN,
+        "research_questions": [
+            {"id": "rq01", "objective": "First objective"},
+            {"id": "rq02", "objective": "Second objective"},
+        ],
+    }
+    script = [
+        call(1, SEARCH),
+        call(2, VERSE),
+        scripted_json(
+            {
+                "question_id": "rq02",
+                "resolved": True,
+                "status": "unsupported",
+                "supports": [],
+                "remaining_gaps": ["no support found"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.1,
+                "confidence_coverage": 0.1,
+                "notes": "",
+            }
+        ),
+    ]
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    agent = ResearchAgent(
+        ScriptedLanguageModel(script),
+        mcp,
+        ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        limits=ResearchLimits(max_rounds=20, max_tool_calls=20, per_question_max_tool_calls=1),
+    )
+    result = await agent.run(ResearchPlan(**plan), original_question=PLAN["topic"])
+    by_question = {q["question_id"]: q for q in result.question_reports}
+    assert len(by_question["rq01"]["tool_calls"]) == 1
+    assert len(by_question["rq02"]["tool_calls"]) >= 1
+
+
+async def test_local_lookup_entities_discovery_is_logged_and_non_evidence(tmp_path):
+    index = {
+        "ent_cols": ["id", "label", "kind", "rank", "first", "hub", "cited", "aka"],
+        "kinds": ["person", "concept", "text"],
+        "hubs": [{"id": "canon:concept/shreyas"}],
+        "ents": [
+            [
+                "upan:concept/shreyas",
+                "Śreyas",
+                1,
+                980,
+                "up:katha.1.2.1",
+                0,
+                12,
+                "shreyas",
+            ]
+        ],
+    }
+    catalog = EntityCatalogue.from_snapshot_document(
+        {
+            "metadata": {"source_url": "x", "retrieved_at": "y", "content_sha256": "z"},
+            "index": index,
+        }
+    )
+    script = [
+        call(1, ("lookup_entities", {"query": "shreyas", "corpus": "upan", "limit": 5})),
+        call(2, VERSE),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "relevant"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        ),
+    ]
+    result, _, _ = await run_research(script, tmp_path, entity_catalog=catalog)
+    [report] = result.question_reports
+    assert report["lookup_queries"] == ["shreyas"]
+    assert report["tool_calls"][0]["tool"] == "lookup_entities"
+    assert report["tool_calls"][0]["receipt_id"] is None
+    assert any(c["type"] == "concept_or_hub" for c in report["candidates"])
