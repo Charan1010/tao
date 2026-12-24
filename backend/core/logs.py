@@ -19,6 +19,11 @@ _SECRET_KEYS = (
     r"authorization|proxy-authorization|api[-_]?key|x-api-key|ocp-apim-subscription-key"
     r"|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|password|passwd"
     r"|secret|account[-_]?key|shared[-_]?access[-_]?signature|sas[-_]?token"
+    # Azure-specific names: SharedAccessKey (Service Bus/Event Hubs/IoT), primary/secondary keys,
+    # subscription keys, connection strings, and env-style names such as AZURE_SPEECH_KEY,
+    # AZURE_OPENAI_API_KEY or AZURE_CLIENT_SECRET (any `<prefix>_KEY/_SECRET/_TOKEN/_PASSWORD`).
+    r"|shared[-_]?access[-_]?key|(?:primary|secondary)[-_]?key|subscription[-_]?key"
+    r"|connection[-_]?string|[a-z0-9]+(?:_[a-z0-9]+)*_(?:key|secret|token|password)"
 )
 _REDACTIONS = (
     # key: value | key=value | 'key': 'value' | "key": "Bearer value" (quoted may contain spaces)
