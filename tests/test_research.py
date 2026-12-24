@@ -23,6 +23,7 @@ from backend.agents.researcher import (
 from backend.core.models import ResearchPlan
 from backend.providers.azure_llm import (
     BudgetedLanguageModel,
+    LlmError,
     LlmResponse,
     ScriptedLanguageModel,
     ToolCall,
@@ -635,3 +636,31 @@ async def test_llm_budget_exhaustion_marks_budget_limited_instead_of_crashing(tm
     assert result.budget_exhausted
     assert not result.sufficient
     assert result.assessments[0]["status"] == "budget_limited"
+
+
+async def test_llm_runtime_error_marks_question_unanswerable(tmp_path):
+    class FlakyModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(
+            self, messages, *, tools=None, response_schema=None, max_output_tokens=None
+        ):
+            del messages, tools, response_schema, max_output_tokens
+            self.calls += 1
+            if self.calls == 1:
+                return call(1, SEARCH)
+            raise LlmError("Model request failed with HTTP 400")
+
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    agent = ResearchAgent(
+        FlakyModel(),
+        mcp,
+        ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        ResearchLimits(max_rounds=20, max_tool_calls=20),
+    )
+    result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
+    assert not result.sufficient
+    assert result.assessments[0]["status"] == "unanswerable"
+    assert "LLM call failed" in result.assessments[0]["remaining_gaps"][0]

@@ -25,6 +25,7 @@ from backend.core.models import RECEIPT_ID, EvidenceRecord, ResearchPlan, ToolRe
 from backend.providers.azure_llm import (
     LanguageModel,
     LlmBudgetExceeded,
+    LlmError,
     LlmResponse,
     Message,
     ToolCall,
@@ -475,6 +476,18 @@ class ResearchAgent:
                     confidence_coverage=0.0,
                     notes="[harness] LLM request budget exhausted",
                 )
+            except LlmError as exc:
+                return QuestionAssessment(
+                    question_id=question_id,
+                    resolved=True,
+                    status="unanswerable",
+                    supports=[],
+                    remaining_gaps=[f"LLM call failed during assessment: {exc}"],
+                    next_search_terms=[],
+                    confidence_relevance=0.0,
+                    confidence_coverage=0.0,
+                    notes="[harness] LLM assessment call failed",
+                )
             try:
                 data = QuestionAssessment.model_validate_json(response.content or "")
             except ValidationError as exc:
@@ -608,11 +621,8 @@ class ResearchAgent:
                 and question_calls_used < question_tool_budget
             ):
                 rounds += 1
-                active_messages = q_messages
-                if len(q_messages) > 20:
-                    active_messages = [q_messages[0], q_messages[1], *q_messages[-18:]]
                 try:
-                    response = await self._complete(active_messages, tools=tools)
+                    response = await self._complete(q_messages, tools=tools)
                 except LlmBudgetExceeded:
                     budget_exhausted = True
                     q_assessment = q_assessment.model_copy(
@@ -623,6 +633,17 @@ class ResearchAgent:
                                 "LLM request budget exhausted before objective completion"
                             ],
                             "notes": "[harness] LLM request budget exhausted",
+                        }
+                    )
+                    break
+                except LlmError as exc:
+                    budget_exhausted = True
+                    q_assessment = q_assessment.model_copy(
+                        update={
+                            "resolved": True,
+                            "status": "unanswerable",
+                            "remaining_gaps": [f"LLM call failed: {exc}"],
+                            "notes": "[harness] LLM runtime call failed",
                         }
                     )
                     break
