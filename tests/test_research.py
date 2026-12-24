@@ -598,3 +598,17 @@ async def test_local_lookup_entities_discovery_is_logged_and_non_evidence(tmp_pa
     assert report["tool_calls"][0]["tool"] == "lookup_entities"
     assert report["tool_calls"][0]["receipt_id"] is None
     assert any(c["type"] == "concept_or_hub" for c in report["candidates"])
+
+
+async def test_research_agent_constructor_keeps_positional_limits_compatibility(tmp_path):
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    llm = ScriptedLanguageModel([call(1, VERSE), STOP, conclude("R01")])
+    agent = ResearchAgent(
+        llm,
+        mcp,
+        ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        ResearchLimits(max_tool_calls=1),
+    )
+    result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
+    assert result.tool_calls == 1

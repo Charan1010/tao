@@ -308,8 +308,8 @@ class ResearchAgent:
         llm: LanguageModel,
         mcp: VisvarupaClient,
         ledger: ReceiptLedger,
-        entity_catalog: EntityCatalogue | None = None,
         limits: ResearchLimits = ResearchLimits(),
+        entity_catalog: EntityCatalogue | None = None,
     ) -> None:
         self._llm = llm
         self._mcp = mcp
