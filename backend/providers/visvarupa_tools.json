@@ -1,0 +1,185 @@
+{
+  "captured_at": "2026-12-24T10:21:58+00:00",
+  "endpoint": "https://visvarupa.pages.dev/api/mcp",
+  "protocol_version": "2025-11-25",
+  "note": "Reviewed snapshot. Re-pin only after a human reviews the diff (06 B2).",
+  "tools": [
+    {
+      "name": "compare_concept",
+      "title": "Compare a concept across texts",
+      "description": "Resolve a shared cross-text hub (Māyā, Śakti, Dharma, Ātman, Puruṣa, Yoga, Brahman, Janaka, Śiva, Indra, …) and show how each Sacred Text that attests it names it: the entity in that text, the verse it is anchored to (with its Sanskrit where redistributable), its strongest verse-cited ties there, doctrinal bridges, verification status and curated notes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept": {
+            "type": "string",
+            "description": "A concept, figure or place name, or a hub id like \"canon:concept/maya\""
+          }
+        },
+        "required": [
+          "concept"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Compare a concept across texts",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "find_sutra_path",
+      "title": "Find the thread (sūtra) between two",
+      "description": "The shortest verse-cited path joining any two figures, places or concepts across all Sacred Texts (e.g. Bhīṣma → Naciketas, Arjuna → Śiva). Dijkstra over the compiled graph with a hub penalty, so the path prefers specific ties over \"both stand near the most famous name\". Every hop returns its predicate, the verse locus it stands on and whether it crosses texts (via a cross-text hub or a parallel verse).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Start: a name, entity id, hub id (canon:…) or verse locus"
+          },
+          "to": {
+            "type": "string",
+            "description": "End: a name, entity id, hub id (canon:…) or verse locus"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Find the thread between two",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_entity_network",
+      "title": "Entity network",
+      "description": "Profile and verse-cited network of one entity (figure, place, concept, event…): its first cited verse, its strongest connections with the exact verse each stands on, its cross-text hub (the same figure in other Sacred Texts), and homonym notes that keep different figures of one name apart (the Vedic Sītā, the Furrow, is not the Rāmāyaṇa's Sītā). Accepts an entity id from search_canon (mbh:person/bhishma) or a name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "description": "Entity id such as \"mbh:person/bhishma\" or \"ram:person/sita\", or a name (\"Bhishma\")"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 40,
+            "default": 15,
+            "description": "Maximum connections (default 15)"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Entity network",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_verse",
+      "title": "Get a verse",
+      "description": "One verse by its address (corpus:path), e.g. bg:2.19, ys:1.2, mbh:6.24.47, vr:2.64.53, up:katha.1.2.19, rv:1.164.20, dm:1.1, ag:1.1, ks:ss.1.1. Returns the exact Sanskrit (Devanāgarī + IAST) where the source may be redistributed, the Indian public-domain English where one exists (Ganguli, Dutt, Vivekananda; verse- or section-aligned, as labelled), the speaker and narrative frame, every entity linked to the verse, cross-text parallels, karma-chain hops standing on it, and the canonical reader link. Unknown or out-of-range addresses return a clear error.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "locus": {
+            "type": "string",
+            "description": "Verse address corpus:path ending in a verse number, e.g. \"bg:2.19\""
+          }
+        },
+        "required": [
+          "locus"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get a verse",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_canon",
+      "title": "Search the Sacred Texts",
+      "description": "Search all Sacred Texts of Viśvarūpa (Mahābhārata, Rāmāyaṇa, Vedas, Upaniṣads, Bhagavad Gītā, Kashmir Śaivism, Aṣṭāvakra Gītā, Devī Māhātmya, Yoga Sūtras) for entities, cross-text hubs, named episodes and karma chains. Matching is diacritic- and spelling-insensitive (krishna → Kṛṣṇa, bhishma → Bhīṣma, sakti → Śakti; Devanāgarī also works). Returns ids to pass to the other tools, each with its first cited verse and a canonical link.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "A name, epithet, concept, episode or chain words, e.g. \"Bhishma\", \"maya\", \"Karna curse\", \"शक्ति\""
+          },
+          "text": {
+            "type": "string",
+            "description": "Optional: limit to one Sacred Text by id, slug or name (mbh, ramayana, bhagavad-gita, upan, vedas, trika, ashta, devi, yoga)"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Optional: person, place, concept, event, group, object, practice, story, … or hub / episode / chain"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10,
+            "description": "Maximum results (default 10)"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Search the Sacred Texts",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "trace_karma_chain",
+      "title": "Trace a karma chain",
+      "description": "Find a Karma Chain (curses, boons, vows, dharma conflicts and what they set in motion) by id (mbh:chain-001) or by words in it (\"Karna curse\", \"Amba\", \"Dasharatha boon\") and return every step and hop in order, each hop with its causal mark (explicit / implied), review status, verse locus and quotation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query_or_id": {
+            "type": "string",
+            "description": "A chain id (\"mbh:chain-001\", \"ram:chain-012\") or words from the chain"
+          }
+        },
+        "required": [
+          "query_or_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Trace a karma chain",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

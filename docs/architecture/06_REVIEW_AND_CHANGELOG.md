@@ -1,0 +1,145 @@
+# 06 — Architecture review and change log
+
+**Purpose:** record every change, correction or clarification made to the architecture in files 00–05 during implementation. If an item is not listed here, files 00–05 apply unchanged. Read this file last; where it conflicts with 00–05, this file wins.
+
+## Review verdict (24 Dec 2026)
+
+All of 00–05 were reviewed before coding. **The architecture is sound and is adopted as-is.** No component, resource, model, storage choice or workflow was redesigned. The changes below are:
+
+- **Verified-fact updates** from live, free, read-only probes of the Visvarupa MCP endpoint (no Azure, no paid calls).
+- **Consistency fixes** where the baseline (00) and the detailed contracts (01–05) disagreed — the README already says the detailed contracts win; these entries name the winner explicitly so nobody has to guess.
+- **Small gap-fills** (missing state transitions, a hash definition, Windows-specific process handling) needed to implement the existing design.
+
+Still **unverified** (to be checked at their milestones, per the spec): GPT-5.6 Luna deployment/parameters (M2), Azure Speech SDK on Linux + Entra auth (M4), FLUX.2 Pro request/response shape (M4), MiniMax fal route (M6), Container Apps Jobs start API version/template schema (M8).
+
+---
+
+## A. Verified facts about the Visvarupa MCP server
+
+Probed live on 24 Dec 2026 with raw JSON-RPC and with the official SDK.
+
+| # | Finding | Effect on design |
+|---|---|---|
+| A1 | `tools/call` results for `get_verse`, `search_canon` and `get_entity_network` include **`structuredContent`** (typed JSON) alongside the Markdown `content[0].text`. 02 §4.2 said the tested result "uses Markdown text". | Evidence extraction is **deterministic from `structuredContent`** (no LLM extraction, no Markdown scraping). Markdown text is used only as bounded LLM context. See B3. |
+| A2 | Tools advertise **no `outputSchema`**, so `structuredContent` shape is unofficial and may change. | Parse with tolerant Pydantic models; if a required field (locus, text, licence, alignment) is missing, the evidence is *unverifiable* and the run surfaces it — never fall back to scraping. |
+| A3 | Server **does not enforce `additionalProperties: false`** — `get_verse({"locus":"bg:2.47","bogus":1})` succeeded. | Client-side JSON Schema validation is the **only** guard. Mandatory before every call (already required by 02 §4.1; now known to be load-bearing). |
+| A4 | Requests with the default `Python-urllib` User-Agent get **HTTP 403** (Cloudflare). | Always send an explicit `User-Agent: visvarupa-studio/<version>`. |
+| A5 | Tool-level errors: HTTP 200, `result.isError: true`, `structuredContent: {"error": "...", "hints": ["bg:1.1", ...]}`. Unknown tool: JSON-RPC error `-32602` with the valid tool list. | Tool errors are returned to the model as a tool result (it may correct a locus) and count against the call budget. `-32602` should be impossible because of the allowlist; treat as a protocol error. |
+| A6 | `initialize` → protocol `2025-11-25`; server supports `2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05`. No `Mcp-Session-Id` header (stateless). `notifications/initialized` → HTTP 202, empty body. Responses are `application/json` (SSE parsing still supported). | Matches 00 §4 / 02 §4. |
+| A7 | All six tools carry annotations `readOnlyHint: true, destructiveHint: false, idempotentHint: true`. | Allowlist check additionally **refuses any tool whose `readOnlyHint` is not `true`** (defence in depth). |
+| A8 | `get_verse` fields: `sanskrit.{devanagari, iast, source, licence}`, `english.{text, alignment, translator, licence, source, source_title, kind, status}`, `english_section.{translator, alignment:"section", excerpt, via}`. Spelling is **`licence`**. `english.status` was `"auto"` for bg:2.47. | Map `english` → evidence translation fields; **never** map `english_section` to `english_translation` (00 §3.2 rule). Persist `english.status` as `translation_status` and show it to the human reviewer. |
+| A9 | Three distinct identifier namespaces: search selector (`bhagavad-gita`), entity-id prefix (`gita:concept/karma`), verse-locus prefix (`bg:2.47`). Server-advertised locus prefixes: `bg, ys, mbh, vr, up, rv, dm, ag, ks`. | The static corpus registry stores selector + title only. Loci are valid **only** if backed by a `get_verse` receipt — never by a regex of known prefixes. |
+| A10 | Official `mcp` SDK is now **2.4.1** with breaking API changes vs 1.x (`streamablehttp_client` → `streamable_http_client`, snake_case result fields, `httpx2`). 2.4.1 was verified working against the server. | See B1. |
+
+## B. Decisions and corrections
+
+### B1. MCP client implementation: thin in-house JSON-RPC client (02 §4.2 allowed either option)
+
+Chosen: a small async JSON-RPC Streamable-HTTP client on `httpx` (`backend/providers/visvarupa_mcp.py`). Reasons: (1) the SDK just made breaking changes (A10); (2) we must store and hash the **exact raw response bytes** as receipts; (3) the spec requires bounded retries on 429/5xx that the SDK does not provide; (4) the server is stateless and JSON-only, so the protocol surface is small. The client still handles SSE responses, protocol negotiation, the `MCP-Protocol-Version` header and an optional session header. `mcp==2.4.1` is a verified fallback if we ever need it.
+
+### B2. Pinned tool definitions (prompt-injection hardening of 02 §4.3)
+
+Tool names/descriptions/schemas from `tools/list` are third-party text that would be sent to the LLM. We commit a **pinned, reviewed snapshot** (`backend/providers/visvarupa_tools.json`). On connect, the live `tools/list` is compared to the pin for the allowlisted tools:
+- input schema changed, a tool missing, or `readOnlyHint` changed → **fail closed** (`SchemaDriftError`); research stops with a clear message, a human reviews and re-pins;
+- description-only change → warning logged; the **pinned** description is what the LLM sees.
+
+The server's `initialize.instructions` text is stored in the catalog snapshot for reference but is **never** used as a system/developer prompt.
+
+### B3. Evidence extraction source (refines 00 §3.2 / 02 §6)
+
+`evidence.json` records are built by Python from the `structuredContent` of a `get_verse` receipt. The LLM only *selects* which receipt/locus supports which claim; it cannot supply quote text, translator, licence or URL.
+
+### B4. Canonical contracts where 00 and 01–05 differ
+
+| Topic | 00 (superseded) | Canonical |
+|---|---|---|
+| Blob layout | `episodes/{id}/revisions/{revision}/…`, single `mcp_receipts.json` | 04 §3: container `episodes`, `{episode_id}/revisions/{0001}/…`, `receipts/R01.json` + `mcp_receipts_index.json` |
+| Artifact route | `GET /api/episodes/{id}/artifacts/{name}` | 05 §1: `GET /api/episodes/{id}/revisions/{rev}/artifacts/{kind}` |
+| Storyboard `motion` | string (`"slow_zoom"`) | 03 §3: object `{"type": "slow_zoom_in", "start_zoom": 1.0, "end_zoom": 1.08}` |
+| FFmpeg invocation | `subprocess.run([...], check=True)` | 01 §4.1: `asyncio.create_subprocess_exec` in the job (argument arrays, no shell) |
+| State machine | 00 §6.2 | 04 §5 plus the additions in B5 |
+
+### B5. State machine gap-fills (04 §5)
+
+04 §5 had dead ends. Added transitions (everything else unchanged):
+
+- `needs_review → draft_requested` (regenerate) — previously `needs_review` had no exit.
+- `failed → draft_requested` (regenerate) and `failed → starting_draft | starting_production` (explicit `/retry` from a safe checkpoint, same revision).
+- `starting_draft | starting_production → failed` (ARM definitively rejected the start).
+- `scripting | reviewing | verifying → failed` (errors can occur in every active state, not only the three listed).
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft_requested
+  draft_requested --> starting_draft
+  starting_draft --> researching
+  starting_draft --> start_unknown: ambiguous ARM result
+  starting_draft --> failed: start rejected
+  researching --> scripting
+  scripting --> reviewing
+  reviewing --> researching: insufficient evidence
+  reviewing --> scripting: revise
+  reviewing --> awaiting_approval: pass
+  reviewing --> needs_review: limit reached
+  needs_review --> draft_requested: regenerate
+  awaiting_approval --> production_requested: approve current revision
+  awaiting_approval --> draft_requested: regenerate
+  production_requested --> starting_production
+  starting_production --> producing
+  starting_production --> start_unknown: ambiguous ARM result
+  starting_production --> failed: start rejected
+  producing --> rendering
+  rendering --> verifying
+  verifying --> complete: bundle manifest valid
+  researching --> failed
+  scripting --> failed
+  reviewing --> failed
+  producing --> failed
+  rendering --> failed
+  verifying --> failed
+  start_unknown --> failed: confirmed no run
+  start_unknown --> researching: reconciled draft
+  start_unknown --> producing: reconciled production
+  failed --> draft_requested: regenerate
+  failed --> starting_draft: retry draft checkpoint
+  failed --> starting_production: retry production checkpoint
+```
+
+The allowed-transition table lives in code (`backend/core/state.py`) and is unit-tested.
+
+### B6. Approval hash definition (unifies 04 §2.4 and 05 §1)
+
+05 approved only `script_sha256`; 04 requires binding to the evidence and config too. Resolution: the draft job writes `draft_manifest.json` listing the SHA-256 of `research_plan.json`, `evidence.json`, `script.json`, `review.json` and the channel-config hash. The approval request carries **`draft_manifest_sha256`** (replaces `script_sha256`). All hashes are over the **exact stored bytes** — never over re-serialized JSON.
+
+### B7. Windows local executor (refines 01 §6)
+
+- `LocalJobStarter` spawns the job with `subprocess.Popen([abs_venv_python, "-m", "backend.job", ...])` (returns immediately), not `asyncio.create_subprocess_exec`: uvicorn on Windows may run a `SelectorEventLoop`, which cannot spawn asyncio subprocesses.
+- Use `creationflags=CREATE_NEW_PROCESS_GROUP` so Ctrl+C / reload of the API console does not kill a running local job; job stdout/stderr go to a per-run log file.
+- Inside the job (`asyncio.run`, Proactor loop on Windows) FFmpeg uses `asyncio.create_subprocess_exec` as specified.
+
+### B8. Local data location (new setting `STUDIO_DATA_DIR`)
+
+This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock files (breaking atomic `os.replace`) and would sync gigabytes of WAV/PNG/MP4 scratch. Local state/artifacts therefore default to `%LOCALAPPDATA%\VisvarupaStudio` on Windows (`~/.local/share/visvarupa-studio` elsewhere), overridable with `STUDIO_DATA_DIR`. Atomic local writes retry briefly on `PermissionError`.
+
+### B9. Runtime pins
+
+- Python **3.12** (available locally via uv; Azure SDKs support it). Dependency management with **uv** (`pyproject.toml` + `uv.lock`).
+- HTTP client: **`httpx2`** (Pydantic-maintained successor to `httpx`; Starlette and the MCP SDK have both moved to it, and Starlette's TestClient warns on plain `httpx`).
+- Docker base (M8): `python:3.12-slim-bookworm` + FFmpeg + fonts; Azure Speech SDK Linux prerequisites (`libssl3`, `ca-certificates`, `libasound2`) to be verified at M4.
+- Speech with Entra ID requires a custom-subdomain resource and an `aad#<resourceId>#<token>` authorization token — verify at M4; key via Container Apps secret reference is the fallback.
+
+### B10. Environment notes (not architecture)
+
+- FFmpeg/ffprobe are **not installed** on this machine; required from M5 (`winget install Gyan.FFmpeg`).
+- `npm` PowerShell shim is blocked by execution policy; use `npm.cmd`.
+- 00 §1 states this is a personal project that must not use employer resources. This workspace is on a corporate OneDrive path; the owner should confirm that is acceptable or move the repository to personal storage.
+
+---
+
+## C. Change log
+
+| Date | Milestone | Change |
+|---|---|---|
+| 2026-12-24 | Review | Sections A and B recorded. README table links this file. |
+| 2026-12-24 | M0 | `pyproject.toml`/`uv.lock`, `.env.example`, `.gitignore`, `backend/core/{config,logs,models,state}.py`, `backend/api/main.py` (`GET /api/health`), `backend/job.py` (validated CLI; workflows exit code 3 until M2+). Added settings `STUDIO_DATA_DIR`, `MAX_RESEARCH_ROUNDS`, `MCP_TIMEOUT_SECONDS`, `MCP_MAX_RETRIES`. Approval contract field `draft_manifest_sha256` (B6). Tests: `tests/test_m0_foundation.py`. |
+| 2026-12-24 | M1 | `backend/providers/visvarupa_mcp.py` (B1/B2), pinned `backend/providers/visvarupa_tools.json`, `scripts/smoke_mcp.py`, replay fixtures `tests/fixtures/mcp/live_capture.json`, `tests/test_mcp.py` (allowlist, schema, SSE, retries, malformed responses, drift). Live smoke: PASS, protocol 2025-11-25, get_verse(bg:2.47) ≈30–200 ms, byte-identical responses across runs. |

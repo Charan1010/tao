@@ -1,0 +1,102 @@
+"""Job entrypoint: one execution = one mode (01 §2).
+
+    python -m backend.job --episode-id <uuid> --mode draft|produce --revision 1 --run-id <uuid>
+
+Values come from CLI args, falling back to EPISODE_ID / JOB_MODE / REVISION / RUN_ID env vars
+(set per execution by the Azure job start override).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import os
+import sys
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from backend.core.config import get_settings
+from backend.core.logs import configure_logging, log_context
+from backend.core.models import JobMode
+
+log = logging.getLogger("backend.job")
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2
+EXIT_NOT_IMPLEMENTED = 3
+
+
+@dataclass(frozen=True)
+class RunArgs:
+    episode_id: str
+    mode: JobMode
+    revision: int
+    run_id: str
+
+
+def _uuid(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a UUID: {value!r}") from exc
+
+
+def _revision(value: str) -> int:
+    try:
+        rev = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if not 1 <= rev <= 9999:
+        raise argparse.ArgumentTypeError("revision must be 1..9999")
+    return rev
+
+
+def parse_args(argv: Sequence[str] | None = None) -> RunArgs:
+    env = os.environ
+    parser = argparse.ArgumentParser(prog="python -m backend.job")
+    parser.add_argument("--episode-id", type=_uuid, default=env.get("EPISODE_ID"))
+    parser.add_argument("--mode", choices=[m.value for m in JobMode], default=env.get("JOB_MODE"))
+    parser.add_argument("--revision", type=_revision, default=env.get("REVISION"))
+    parser.add_argument("--run-id", type=_uuid, default=env.get("RUN_ID"))
+    ns = parser.parse_args(argv)
+    missing = [k for k in ("episode_id", "mode", "revision", "run_id") if getattr(ns, k) is None]
+    if missing:
+        parser.error(f"missing required values: {', '.join(missing)}")
+    # Env-var defaults bypass argparse `type=`, so validate again.
+    return RunArgs(
+        episode_id=_uuid(str(ns.episode_id)),
+        mode=JobMode(ns.mode),
+        revision=_revision(str(ns.revision)),
+        run_id=_uuid(str(ns.run_id)),
+    )
+
+
+async def job_main(run: RunArgs) -> int:
+    # Draft (M2–M3) and produce (M4–M6) workflows are not implemented yet.
+    log.error("Job mode %s is not implemented yet", run.mode.value)
+    return EXIT_NOT_IMPLEMENTED
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    try:
+        run = parse_args(argv)
+    except SystemExit as exc:
+        return EXIT_USAGE if exc.code else EXIT_OK
+    with log_context(
+        episode_id=run.episode_id, revision=run.revision, run_id=run.run_id, mode=run.mode.value
+    ):
+        log.info("Job execution starting (studio_mode=%s)", settings.studio_mode.value)
+        try:
+            return asyncio.run(job_main(run))
+        except Exception:
+            log.exception("Job execution failed")
+            return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

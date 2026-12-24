@@ -1,0 +1,35 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# Local data, scratch and media outputs
+.data/
+*.log
+*.wav
+*.mp4
+!tests/fixtures/**/*.wav
+!tests/fixtures/**/*.mp4
+
+# Infra / editors
+infra/*.parameters.json
+!infra/*.parameters.example.json
+.vscode/*
+!.vscode/extensions.json
+!.vscode/tasks.json
+.DS_Store
+Thumbs.db
