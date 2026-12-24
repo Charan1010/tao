@@ -62,27 +62,47 @@ class EpisodeStatus(StrEnum):
 
 
 class ResearchPlan(StrictModel):
-    topic: str = Field(min_length=3, max_length=300)
-    angle: str = Field(min_length=3, max_length=500)
-    tradition: str = Field(min_length=2, max_length=100)
-    audience: str = Field(min_length=2, max_length=200)
-    research_questions: list[str] = Field(min_length=1, max_length=8)
-    candidate_search_terms: list[str] = Field(min_length=1, max_length=12)
-    # Hypotheses about where the answer lies (sections, figures, concepts) ? never citations.
-    candidate_sources: list[str] = Field(default_factory=list, max_length=8)
-    # The enum reaches the structured-output schema, so constrained decoding can only emit valid
-    # selectors; the validator below still rejects anything else (06 F5).
-    preferred_corpora: list[
-        Annotated[str, Field(json_schema_extra={"enum": list(SUPPORTED_CORPORA)})]
-    ] = Field(min_length=1, max_length=4)
-    target_seconds: int = Field(ge=15, le=600)
+    class ResearchQuestion(StrictModel):
+        id: str = Field(
+            pattern=r"^rq\d{2}$",
+            description="Stable objective id, ordered by sequence (rq01, rq02, ...).",
+        )
+        objective: str = Field(
+            min_length=8,
+            max_length=400,
+            description="One distinct research objective that helps answer the topic.",
+        )
 
-    @field_validator("preferred_corpora")
+    topic: str = Field(
+        min_length=3,
+        max_length=300,
+        description="Original user question/topic, preserved faithfully.",
+    )
+    angle: str = Field(
+        min_length=3,
+        max_length=500,
+        description="Specific perspective for this episode without changing the user intent.",
+    )
+    audience: str = Field(
+        min_length=2,
+        max_length=200,
+        description="Target audience profile for downstream scriptwriting.",
+    )
+    target_seconds: int = Field(
+        ge=15, le=600, description="Target episode duration in seconds (owner-controlled budget)."
+    )
+    research_questions: list[ResearchQuestion] = Field(
+        min_length=1,
+        max_length=8,
+        description="Ordered, distinct research objectives with stable IDs.",
+    )
+
+    @field_validator("research_questions")
     @classmethod
-    def _supported_corpora_only(cls, value: list[str]) -> list[str]:
-        unknown = [c for c in value if c not in SUPPORTED_CORPORA]
-        if unknown:
-            raise ValueError(f"Unsupported corpora: {unknown}")
+    def _unique_question_ids(cls, value: list[ResearchQuestion]) -> list[ResearchQuestion]:
+        ids = [q.id for q in value]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Research question IDs must be unique")
         return value
 
 
@@ -252,9 +272,21 @@ class CreateEpisodeRequest(StrictModel):
     question: str | None = Field(default=None, max_length=500)
     target_seconds: int = Field(default=75, ge=15, le=600)
     channel_profile: str = Field(default="default-in-philosophy", pattern=r"^[a-z0-9-]{1,64}$")
+    corpus_constraints: list[
+        Annotated[str, Field(json_schema_extra={"enum": list(SUPPORTED_CORPORA)})]
+    ] = Field(default_factory=list, max_length=9)
+    tradition_constraints: list[str] = Field(default_factory=list, max_length=6)
     allow_animation: bool = False
     max_animated_scenes: int = Field(default=0, ge=0, le=4)
     idempotency_key: str | None = Field(default=None, max_length=64)
+
+    @field_validator("corpus_constraints")
+    @classmethod
+    def _supported_constraints_only(cls, value: list[str]) -> list[str]:
+        unknown = [c for c in value if c not in SUPPORTED_CORPORA]
+        if unknown:
+            raise ValueError(f"Unsupported corpus constraints: {unknown}")
+        return value
 
 
 class EpisodeLaunchResponse(BaseModel):

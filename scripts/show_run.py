@@ -153,29 +153,12 @@ def render(rev: Path, entry: dict[str, Any] | None = None) -> str:
                 f"| `{c.get('search_selector')}` | {c.get('title')} | {c.get('tradition', '')} | "
                 f"{c.get('verses', '?')} | {c.get('coverage')} |"
             )
-        sel = snapshot.get("selection", {})
         out += [
             "",
-            "**Corpus selection (step 2):**",
+            "**Keyword hints (Python, reviewed aliases/themes):**",
             "",
-            f"- Keyword hints (Python, reviewed keywords): {sel.get('keyword_hints')}",
-            f"- Model choice: {sel.get('model_choice')}",
-            f"- Rejected (not real corpus IDs): {sel.get('rejected')}",
-            f"- **Selected: {sel.get('selected')}**",
-            f"- Model's reason: {sel.get('reason', '')}",
-            "",
-            "**On-demand details fetched for the selected corpora:**",
-            "",
+            f"- {snapshot.get('keyword_hints', [])}",
         ]
-        for d in snapshot.get("details", []):
-            sections = "; ".join(
-                f"`{s.get('locus_prefix')}` {s.get('name')} ({s.get('hierarchy')})"
-                for s in d.get("sections", [])
-            )
-            out.append(
-                f"- `{d.get('search_selector')}` coverage={d.get('coverage')}, "
-                f"counts={d.get('counts')}, sections: {sections or 'unknown'}"
-            )
         if snapshot.get("warnings"):
             out += ["", f"Warnings: {snapshot['warnings']}"]
         out.append("")
@@ -188,14 +171,12 @@ def render(rev: Path, entry: dict[str, Any] | None = None) -> str:
         out += [
             f"- **Topic:** {plan.get('topic')}",
             f"- **Angle:** {plan.get('angle')}",
-            f"- **Tradition:** {plan.get('tradition')}",
             f"- **Audience:** {plan.get('audience')} · target {plan.get('target_seconds')} s",
-            f"- **Preferred corpora:** {plan.get('preferred_corpora')}",
-            "- **Research questions:**",
-            *[f"  {i}. {q}" for i, q in enumerate(plan.get("research_questions", []), 1)],
-            f"- **Search terms:** {plan.get('candidate_search_terms')}",
-            "- **Candidate sources:**",
-            *[f"  - {s}" for s in plan.get("candidate_sources", [])],
+            "- **Research objectives:**",
+            *[
+                f"  {q.get('id', f'rq{i:02d}')}: {q.get('objective', q)}"
+                for i, q in enumerate(plan.get("research_questions", []), 1)
+            ],
             "",
         ]
 
@@ -258,6 +239,20 @@ def _render_attempt(rev: Path, attempt: Path) -> list[str]:
         out.append("_None._")
     for rej in evidence.get("rejected_selections", []):
         out.append(f"- {rej['receipt_id']}: {rej['reason']}")
+    reports = transcript.get("question_reports") if transcript else None
+    if reports:
+        out += ["", "**Per-question trace:**", ""]
+        for r in reports:
+            out.append(f"- {r.get('question_id')}: {r.get('objective')}")
+            out.append(f"  - search_terms: {r.get('search_terms', [])}")
+            for tc in r.get("tool_calls", []):
+                args = json.dumps(tc.get("arguments", {}), ensure_ascii=False)
+                out.append(
+                    f"  - {tc.get('receipt_id')} {tc.get('tool')}({args}) "
+                    f"error={tc.get('is_error')} candidates={tc.get('candidate_types', [])}"
+                )
+            for rej in r.get("rejected_references", []):
+                out.append(f"  - rejected tool {rej.get('tool', '?')}: {rej.get('reason', '')}")
     out.append("")
     return out
 
@@ -302,18 +297,20 @@ def _render_transcript(
             else:
                 reply = results.get(call["id"], "")
                 out += [f"- `{fn['name']}({fn['arguments']})` → _{_cut(reply, 300)}_", ""]
-    conclusion = transcript.get("conclusion") or {}
-    if conclusion:
-        replies = [m for m in transcript.get("conclusion_turns", []) if m["role"] == "assistant"]
-        out += ["### Model's conclusion", ""]
-        if len(replies) > 1:
-            out.append(f"- needed {len(replies)} attempts to produce a valid conclusion")
-        out.append(f"- sufficient (model's claim): {conclusion.get('sufficient')}")
-        for s in conclusion.get("selections", []):
-            out.append(f"- selected {s['receipt_id']}: {s.get('why', '')}")
-        if not conclusion.get("selections") and replies:
-            out += ["- the model's raw replies:", ""]
-            out += [_fence(_cut(m.get("content"), 1500)) for m in replies]
+    assessments = transcript.get("assessments") or []
+    if assessments:
+        out += ["### Per-question assessments", ""]
+        for a in assessments:
+            out.append(
+                f"- {a.get('question_id')}: status={a.get('status')}, "
+                f"resolved={a.get('resolved')}, "
+                f"relevance={a.get('confidence_relevance')}, "
+                f"coverage={a.get('confidence_coverage')}"
+            )
+            for s in a.get("supports", []):
+                out.append(f"  - support {s.get('receipt_id')}: {s.get('rationale', '')}")
+            for gap in a.get("remaining_gaps", []):
+                out.append(f"  - gap: {gap}")
         out.append("")
     return out
 

@@ -6,7 +6,8 @@
     uv run python scripts/demo_research.py --llm ollama --question "..."
         Local Ollama model (free). Needs OLLAMA_MODEL (or --model) and a running Ollama.
 
-    uv run python scripts/demo_research.py --llm azure|xai --authorize-paid-calls --question "..."
+    uv run python scripts/demo_research.py --llm azure|groq|xai \
+        --authorize-paid-calls --question "..."
         Billed providers. Hard LLM_MAX_CALLS / LLM_MAX_TOTAL_TOKENS budgets apply.
 
 Writes the snapshot, plan, receipts, evidence, research transcript, run.json and one readable
@@ -63,16 +64,12 @@ DEMO_QUESTION = "How can we act without attachment to the outcome?"
 DEMO_PLAN = {
     "topic": DEMO_QUESTION,
     "angle": "Distinguish committed action from attachment to its results",
-    "tradition": "Bhagavad Gita",
     "audience": "Curious beginners",
-    "research_questions": [
-        "What does the Gita say about action and its fruits?",
-        "Does non-attachment mean inaction?",
-    ],
-    "candidate_search_terms": ["karma", "nishkama karma"],
-    "candidate_sources": ["Bhagavad Gita, Sankhya Yoga (adhyaya 2)", "niṣkāma karma"],
-    "preferred_corpora": ["bhagavad-gita"],
     "target_seconds": 75,
+    "research_questions": [
+        {"id": "rq01", "objective": "What does the Gita say about action and its fruits?"},
+        {"id": "rq02", "objective": "Does non-attachment mean inaction?"},
+    ],
 }
 
 
@@ -89,7 +86,6 @@ def scripted_model() -> ScriptedLanguageModel:
     """Deterministic stand-in for CI/demo: a careful researcher on the demo question."""
     return ScriptedLanguageModel(
         [
-            scripted_json({"search_selectors": ["bhagavad-gita"], "reason": "Gita topic"}),
             scripted_json(DEMO_PLAN),
             scripted_tool_call(
                 "call_1", "search_canon", {"query": "karma", "text": "bhagavad-gita", "limit": 5}
@@ -99,14 +95,36 @@ def scripted_model() -> ScriptedLanguageModel:
             ),
             scripted_tool_call("call_3", "get_verse", {"locus": "bg:2.47"}),
             scripted_tool_call("call_4", "get_verse", {"locus": "bg:2.48"}),
+            lambda messages, _tools: scripted_json(
+                {
+                    "question_id": "rq01",
+                    "resolved": True,
+                    "status": "answered",
+                    "supports": [
+                        {"receipt_id": rid, "rationale": "Primary verse on action and its fruits."}
+                        for rid in _receipts_for(messages, "get_verse")
+                    ],
+                    "remaining_gaps": [],
+                    "next_search_terms": [],
+                    "confidence_relevance": 1.0,
+                    "confidence_coverage": 0.9,
+                    "notes": "Scripted demo model; not an editorial judgement.",
+                }
+            ),
             LlmResponse(content="Research complete.", finish_reason="stop"),
             lambda messages, _tools: scripted_json(
                 {
-                    "sufficient": True,
-                    "selections": [
-                        {"receipt_id": rid, "why": "Primary verse on action and its fruits."}
+                    "question_id": "rq02",
+                    "resolved": True,
+                    "status": "answered",
+                    "supports": [
+                        {"receipt_id": rid, "rationale": "Primary verse on action and its fruits."}
                         for rid in _receipts_for(messages, "get_verse")
                     ],
+                    "remaining_gaps": [],
+                    "next_search_terms": [],
+                    "confidence_relevance": 1.0,
+                    "confidence_coverage": 0.9,
                     "notes": "Scripted demo model; not an editorial judgement.",
                 }
             ),
@@ -123,7 +141,12 @@ def make_model(kind: str, model: str | None, authorize_paid: bool) -> LanguageMo
             max_total_tokens=settings.llm_max_total_tokens,
         )
     if model:
-        field = {"ollama": "ollama_model", "xai": "xai_model", "azure": "azure_openai_deployment"}
+        field = {
+            "ollama": "ollama_model",
+            "groq": "groq_model",
+            "xai": "xai_model",
+            "azure": "azure_openai_deployment",
+        }
         settings = settings.model_copy(update={field[kind]: model})
     return build_language_model(settings, provider=LlmProvider(kind), authorize_paid=authorize_paid)
 
@@ -152,9 +175,8 @@ async def run(
         plan = await plan_episode(
             llm,
             question=question,
-            catalog=index.overview,
+            corpus_overview=index.overview,
             target_seconds=75,
-            corpus_details=index.details,
             usage=usage["planner"],
         )
         await put_json(
@@ -167,12 +189,7 @@ async def run(
             max_rounds=settings.max_research_rounds, max_tool_calls=settings.max_research_calls
         )
         ledger = ReceiptLedger(store, episode_id, revision)
-        # Research gets the verified details of the corpora the plan actually chose.
-        details = [d for d in index.details if d["search_selector"] in plan.preferred_corpora]
-        extra = [c for c in plan.preferred_corpora if c not in index.selection.selected]
-        if extra:
-            details += await builder.corpus_details(extra)
-        result = await ResearchAgent(llm, mcp, ledger, limits).run(plan, corpus_context=details)
+        result = await ResearchAgent(llm, mcp, ledger, limits).run(plan, original_question=question)
         keys = await persist_research(store, episode_id, revision, 1, result)
         timings["research"] = time.perf_counter() - t0
 
@@ -181,21 +198,11 @@ async def run(
     print(
         f"context index {index.version}: overview from "
         f"{index.document['provenance']['overview_source']}, "
-        f"selected {index.selection.selected} (hints {index.selection.keyword_hints}, "
-        f"model {index.selection.model_choice}, rejected {index.selection.rejected})"
+        f"keyword hints {index.keyword_hints}"
     )
-    for d in index.details:
-        sections = "; ".join(
-            f"{s['locus_prefix']}: {s['hierarchy']}" for s in d.get("sections", [])
-        )
-        print(
-            f"  {d['search_selector']}: coverage={d['coverage']} sections=[{sections}] "
-            f"counts={d.get('counts')}"
-        )
     print(
-        f"plan: {plan.topic!r}\n  angle: {plan.angle}\n  corpora: {plan.preferred_corpora}"
-        f"\n  questions: {plan.research_questions}\n  search terms: {plan.candidate_search_terms}"
-        f"\n  candidate sources: {plan.candidate_sources}"
+        f"plan: {plan.topic!r}\n  angle: {plan.angle}"
+        f"\n  objectives: {[f'{q.id}: {q.objective}' for q in plan.research_questions]}"
     )
     print(
         f"research: {result.rounds} rounds, {result.tool_calls} MCP calls, "
@@ -255,7 +262,9 @@ async def run(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--question", default=DEMO_QUESTION)
-    parser.add_argument("--llm", choices=["scripted", "ollama", "azure", "xai"], default="scripted")
+    parser.add_argument(
+        "--llm", choices=["scripted", "ollama", "azure", "groq", "xai"], default="scripted"
+    )
     parser.add_argument("--model", help="override the provider's model/deployment name")
     parser.add_argument("--authorize-paid-calls", action="store_true")
     parser.add_argument(
@@ -265,7 +274,7 @@ def main() -> int:
         help=f"where run outputs go (default: {DEFAULT_OUT.relative_to(ROOT)}/, git-ignored)",
     )
     ns = parser.parse_args()
-    if ns.llm in {"azure", "xai"} and not ns.authorize_paid_calls:
+    if ns.llm in {"azure", "groq", "xai"} and not ns.authorize_paid_calls:
         parser.error(f"--llm {ns.llm} makes billed model calls; add --authorize-paid-calls")
     if ns.llm == "scripted" and ns.question != DEMO_QUESTION:
         parser.error("the scripted model only knows the demo question")

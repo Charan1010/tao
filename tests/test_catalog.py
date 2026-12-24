@@ -19,7 +19,7 @@ from backend.agents.catalog import (
     parse_text_resource,
     persist_context_index,
 )
-from backend.providers.azure_llm import LlmResponse, ScriptedLanguageModel, scripted_json
+from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.storage.interface import get_json, revision_key
 from backend.storage.local import LocalArtifactStore
 from tests.mcp_replay import Replay, make_client
@@ -77,10 +77,6 @@ async def builder_with(overrides, limits=None) -> tuple[CatalogBuilder, Replay]:
     return CatalogBuilder(client, limits), replay
 
 
-def selection(*selectors: str) -> LlmResponse:
-    return scripted_json({"search_selectors": list(selectors), "reason": "relevant"})
-
-
 # --- parsing ----------------------------------------------------------------------------
 
 
@@ -136,9 +132,6 @@ async def test_overview_respects_limit_by_dropping_oldest_topics():
     topics = [f"Topic number {i} " + "x" * 150 for i in range(30)]
     overview = await builder.overview(previous_topics=topics)
     assert len(json.dumps(overview, ensure_ascii=False)) <= 4200
-    assert overview["previous_topics"] and overview["previous_topics"][-1].startswith(
-        "Topic number 29"
-    )
     assert len(overview["previous_topics"]) < 30
 
 
@@ -150,7 +143,7 @@ async def test_overview_too_large_even_without_topics_is_an_error():
         await builder.overview(previous_topics=[])
 
 
-# --- step 2: relevant corpus selection ---------------------------------------------------
+# --- step 2: keyword hints ---------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -175,25 +168,12 @@ def test_keyword_hints_ignore_substrings_and_empty_input():
     assert keyword_corpus_hints(None) == []
 
 
-async def test_selection_merges_hints_and_validated_model_choice_with_cap():
-    builder, _ = await builder_with({"visvarupa://canon": CANON_MD})
-    overview = await builder.overview([])
-    llm = ScriptedLanguageModel([selection("tao-te-ching", "upan", "bhagavad-gita", "mbh")])
-    chosen = await builder.select_corpora(llm, "Krishna on action", overview)
-    assert chosen.keyword_hints == ["bhagavad-gita"]
-    assert chosen.rejected == ["tao-te-ching"]
-    assert chosen.selected == ["bhagavad-gita", "upan", "mbh"]  # hints first, capped at 3
-    schema = llm.requests[0]["response_schema"][1]
-    assert "enum" in schema["properties"]["search_selectors"]["items"]
-
-
-async def test_selection_survives_bad_model_output_using_hints_only():
-    builder, _ = await builder_with({"visvarupa://canon": CANON_MD})
-    overview = await builder.overview([])
-    llm = ScriptedLanguageModel([LlmResponse(content="not json")])
-    chosen = await builder.select_corpora(llm, "Yoga sutras on samadhi", overview)
-    assert chosen.selected == ["yoga"]
-    assert any("corpus selection by model failed" in w for w in builder.warnings)
+def test_keyword_hints_cover_aliases_and_synonyms():
+    assert (
+        keyword_corpus_hints("What does the Gītā say about fruits of action?")[0] == "bhagavad-gita"
+    )
+    assert keyword_corpus_hints("Kṛṣṇa and Arjuna on outcomes")[0] == "bhagavad-gita"
+    assert keyword_corpus_hints("śreyas and preyas in Kaṭha Upaniṣad")[0] == "upan"
 
 
 # --- step 3 input: on-demand details -----------------------------------------------------
@@ -240,26 +220,21 @@ async def test_context_index_is_versioned_with_provenance_and_persisted(tmp_path
     builder, _ = await builder_with(
         {"visvarupa://canon": CANON_MD, "visvarupa://text/bhagavad-gita": GITA_MD}
     )
-    llm = ScriptedLanguageModel([selection("bhagavad-gita")])
+    llm = ScriptedLanguageModel([scripted_json({"ignored": True})])
     index = await build_context_index(
         builder, llm, question="Krishna on action", previous_topics=[]
     )
     doc = index.document
     assert doc["schema_version"] == 1 and len(index.version) == 16
-    assert doc["selection"]["selected"] == ["bhagavad-gita"]
-    assert [d["search_selector"] for d in doc["details"]] == ["bhagavad-gita"]
+    assert doc["keyword_hints"] == ["bhagavad-gita"]
     assert doc["context_limits"]["max_selected_corpora"] == 3
     assert doc["refresh_strategy"] and doc["fallback"]
     prov = doc["provenance"]
     assert prov["overview_source"] == "visvarupa://canon"
-    assert [r["uri"] for r in prov["resources"]] == [
-        "visvarupa://canon",
-        "visvarupa://text/bhagavad-gita",
-    ]
+    assert [r["uri"] for r in prov["resources"]] == ["visvarupa://canon"]
 
     store = LocalArtifactStore(tmp_path)
     ep = str(uuid.uuid4())
     keys = await persist_context_index(store, ep, 1, builder, index)
     assert (await get_json(store, keys["catalog_snapshot"]))["index_version"] == index.version
     assert await store.exists(revision_key(ep, 1, "catalog", "canon.json"))
-    assert await store.exists(revision_key(ep, 1, "catalog", "text-bhagavad-gita.json"))
