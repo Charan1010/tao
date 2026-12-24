@@ -29,19 +29,8 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
 
-      - name: Check for secrets in code
-        run: |
-          set -euo pipefail
-          if grep -rEn --exclude-dir=.venv --exclude-dir=.git --exclude-dir=node_modules \
-               -e 'sk-[A-Za-z0-9]{20,}' \
-               -e 'AccountKey=[A-Za-z0-9+/=]{20,}' \
-               -e '[?&]sig=[A-Za-z0-9%+/=]{20,}' \
-               --include='*.py' --include='*.json' --include='*.yml' --include='*.bicep' \
-               --include='*.ts' --include='*.tsx' .; then
-            echo "Potential secret found"; exit 1
-          fi
-          if git ls-files | grep -E '(^|/)\.env$'; then echo ".env must not be committed"; exit 1; fi
-          echo "No secrets detected"
+      - name: Check for secrets in tracked files (values never printed)
+        run: uv run python scripts/check_secrets.py
 
       - name: Validate .env.example exists
         run: test -f .env.example
