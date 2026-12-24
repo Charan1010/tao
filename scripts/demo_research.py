@@ -144,6 +144,7 @@ def make_model(kind: str, model: str | None, authorize_paid: bool) -> LanguageMo
         field = {
             "ollama": "ollama_model",
             "groq": "groq_model",
+            "gemini": "gemini_model",
             "xai": "xai_model",
             "azure": "azure_openai_deployment",
         }
@@ -263,7 +264,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--question", default=DEMO_QUESTION)
     parser.add_argument(
-        "--llm", choices=["scripted", "ollama", "azure", "groq", "xai"], default="scripted"
+        "--llm",
+        choices=["scripted", "ollama", "azure", "groq", "gemini", "xai"],
+        default="scripted",
     )
     parser.add_argument("--model", help="override the provider's model/deployment name")
     parser.add_argument("--authorize-paid-calls", action="store_true")
@@ -274,7 +277,7 @@ def main() -> int:
         help=f"where run outputs go (default: {DEFAULT_OUT.relative_to(ROOT)}/, git-ignored)",
     )
     ns = parser.parse_args()
-    if ns.llm in {"azure", "groq", "xai"} and not ns.authorize_paid_calls:
+    if ns.llm in {"azure", "groq", "gemini", "xai"} and not ns.authorize_paid_calls:
         parser.error(f"--llm {ns.llm} makes billed model calls; add --authorize-paid-calls")
     if ns.llm == "scripted" and ns.question != DEMO_QUESTION:
         parser.error("the scripted model only knows the demo question")

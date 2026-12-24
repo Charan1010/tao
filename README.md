@@ -61,7 +61,9 @@ $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm oll
 #   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
 $env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"
 uv run python scripts/demo_research.py --llm groq --authorize-paid-calls --question "..."
-#   paid live run against Visvarupa MCP; artifacts still go to runs/
+$env:GEMINI_API_KEY="<secret>"; $env:GEMINI_MODEL="gemini-2.0-flash"
+uv run python scripts/demo_research.py --llm gemini --authorize-paid-calls --question "..."
+#   paid live runs against Visvarupa MCP; artifacts still go to runs/
 uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1
 #   then open http://127.0.0.1:8000/api/health (per-mode live readiness)
 uv run python -m backend.job --episode-id <uuid> --mode draft --revision 1 --run-id <uuid>

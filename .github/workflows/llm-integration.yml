@@ -1,14 +1,18 @@
 name: LLM integration (manual, paid)
 
 # Never runs on push/PR. Owner starts it by hand for real-model validation.
-# Requires repository secret GROQ_API_KEY. Hard budgets apply.
+# Requires provider secret(s) and (for Azure) AZURE_OPENAI_BASE_URL variable.
 on:
   workflow_dispatch:
     inputs:
-      model:
-        description: "Groq model name"
+      provider:
+        description: "LLM provider"
         required: true
-        default: "openai/gpt-oss-20b"
+        default: "azure"
+      model:
+        description: "Model name for selected provider"
+        required: true
+        default: "gpt-4.1-mini"
       question:
         description: "Optional single question override (leave empty to run the default pair)"
         required: false
@@ -25,14 +29,19 @@ permissions:
   contents: read
 
 jobs:
-  groq-research:
+  live-research:
     if: ${{ inputs.authorize_paid_calls == 'YES' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      LLM_PROVIDER: groq
+      LLM_PROVIDER: ${{ inputs.provider }}
+      AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_DEPLOYMENT: ${{ inputs.model }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_MODEL: ${{ inputs.model }}
+      GEMINI_MODEL: ${{ inputs.model }}
       LLM_MAX_CALLS: "20"
       LLM_MAX_TOTAL_TOKENS: "120000"
       LLM_MAX_OUTPUT_TOKENS: "2000"
@@ -43,16 +52,21 @@ jobs:
           python-version: '3.12'
           enable-cache: true
       - run: uv sync --locked
-      - name: Research with Groq against live Visvarupa MCP
+      - name: Research with selected provider against live Visvarupa MCP
         env:
           INPUT_QUESTION: ${{ inputs.question }}
+          PROVIDER: ${{ inputs.provider }}
         run: |
           mkdir -p runs
+          if [ "${PROVIDER}" != "azure" ] && [ "${PROVIDER}" != "groq" ] && [ "${PROVIDER}" != "gemini" ]; then
+            echo "Unsupported provider: ${PROVIDER} (use azure, groq, or gemini)"
+            exit 1
+          fi
           failures=0
           run_one() {
             local question="$1"
             echo "Running question: $question"
-            if uv run python scripts/demo_research.py --llm groq --authorize-paid-calls --model "${GROQ_MODEL}" --question "$question" --out runs; then
+            if uv run python scripts/demo_research.py --llm "${PROVIDER}" --authorize-paid-calls --model "${{ inputs.model }}" --question "$question" --out runs; then
               echo "PASS: $question"
             else
               echo "INSUFFICIENT_OR_FAILED: $question"
@@ -66,12 +80,12 @@ jobs:
             run_one "How can we act without attachment to results according to the Bhagavad Gita?"
           fi
           echo "failures=${failures}" >> "$GITHUB_OUTPUT"
-        id: groq_runs
+        id: live_runs
       - name: Upload run artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: groq-live-runs-${{ github.run_id }}
+          name: ${{ inputs.provider }}-live-runs-${{ github.run_id }}
           path: |
             runs/index.jsonl
             runs/artifacts/**
@@ -80,7 +94,7 @@ jobs:
       - name: Enforce sufficiency gate
         if: ${{ inputs.fail_on_insufficient == 'true' }}
         run: |
-          if [ "${{ steps.groq_runs.outputs.failures }}" != "0" ]; then
-            echo "One or more Groq research runs were insufficient or failed."
+          if [ "${{ steps.live_runs.outputs.failures }}" != "0" ]; then
+            echo "One or more live research runs were insufficient or failed."
             exit 1
           fi
