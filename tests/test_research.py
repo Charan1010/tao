@@ -1,0 +1,244 @@
+"""Planner (catalog-aware, validated) and research agent (bounded tool loop, receipts, evidence)."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import uuid
+
+import httpx2
+import pytest
+
+from backend.agents.catalog import build_catalog
+from backend.agents.planner import PlanningFailed, plan_episode
+from backend.agents.researcher import (
+    ReceiptLedger,
+    ResearchAgent,
+    ResearchFailed,
+    ResearchLimits,
+    persist_research,
+)
+from backend.core.models import ResearchPlan
+from backend.providers.azure_llm import (
+    LlmResponse,
+    ScriptedLanguageModel,
+    ToolCall,
+    scripted_json,
+    scripted_tool_call,
+)
+from backend.storage.interface import get_json, revision_key
+from backend.storage.local import LocalArtifactStore
+from tests.mcp_replay import VERSE_KEY, Replay, make_client
+
+EP = str(uuid.uuid4())
+PLAN = {
+    "topic": "How can we act without attachment to the outcome?",
+    "angle": "Action versus attachment to results",
+    "tradition": "Bhagavad Gita",
+    "audience": "Curious beginners",
+    "research_questions": ["What does the text say about action and its fruits?"],
+    "candidate_search_terms": ["karma", "nishkama karma"],
+    "preferred_corpora": ["bhagavad-gita"],
+    "target_seconds": 75,
+}
+SEARCH = ("search_canon", {"query": "karma", "text": "bhagavad-gita", "limit": 3})
+NETWORK = ("get_entity_network", {"entity_id": "gita:concept/nishkama-karma", "limit": 3})
+VERSE = ("get_verse", {"locus": "bg:2.47"})
+BAD_VERSE = ("get_verse", {"locus": "bg:99.99"})
+STOP = LlmResponse(content="Done.", finish_reason="stop")
+
+
+def call(n: int, spec: tuple[str, dict]) -> LlmResponse:
+    return scripted_tool_call(f"call_{n}", spec[0], spec[1])
+
+
+def conclude(*receipt_ids: str, sufficient: bool = True) -> LlmResponse:
+    return scripted_json(
+        {
+            "sufficient": sufficient,
+            "selections": [{"receipt_id": r, "why": "relevant"} for r in receipt_ids],
+            "notes": "",
+        }
+    )
+
+
+async def run_research(script, tmp_path, replay=None, limits=None):
+    mcp, _ = make_client(replay or Replay())
+    await mcp.connect()
+    store = LocalArtifactStore(tmp_path)
+    ledger = ReceiptLedger(store, EP, 1)
+    llm = ScriptedLanguageModel(script)
+    agent = ResearchAgent(llm, mcp, ledger, limits or ResearchLimits())
+    result = await agent.run(ResearchPlan(**PLAN))
+    return result, llm, store
+
+
+# --- planner ----------------------------------------------------------------------------
+
+
+async def connected_catalog():
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    return build_catalog(mcp, previous_topics=["What is dharma?"])
+
+
+async def test_planner_gets_catalog_and_question_and_owner_keeps_duration():
+    catalog = await connected_catalog()
+    llm = ScriptedLanguageModel([scripted_json({**PLAN, "target_seconds": 600})])
+    plan = await plan_episode(llm, question=PLAN["topic"], catalog=catalog, target_seconds=75)
+    assert plan.target_seconds == 75  # model cannot change the owner's budget
+    sent = json.loads(llm.requests[0]["messages"][1]["content"])
+    assert sent["question"] == PLAN["topic"]
+    assert {c["search_selector"] for c in sent["catalog"]["corpora"]} >= {"bhagavad-gita"}
+    assert sent["catalog"]["previous_topics"] == ["What is dharma?"]
+    assert "inputSchema" not in json.dumps(sent)  # planner gets the concise catalogue only
+    assert llm.requests[0]["response_schema"][0] == "research_plan"
+
+
+async def test_planner_repairs_unsupported_corpus_once():
+    catalog = await connected_catalog()
+    bad = {**PLAN, "preferred_corpora": ["tao-te-ching"], "tradition": "Taoism"}
+    llm = ScriptedLanguageModel([scripted_json(bad), scripted_json(PLAN)])
+    plan = await plan_episode(llm, question=None, catalog=catalog, target_seconds=75)
+    assert plan.preferred_corpora == ["bhagavad-gita"]
+    assert "Unsupported corpora" in llm.requests[1]["messages"][-1]["content"]
+
+
+async def test_planner_gives_up_after_bounded_attempts():
+    catalog = await connected_catalog()
+    llm = ScriptedLanguageModel([LlmResponse(content="not json"), scripted_json({"topic": 1})])
+    with pytest.raises(PlanningFailed):
+        await plan_episode(llm, question=None, catalog=catalog, target_seconds=75)
+    assert len(llm.requests) == 2
+
+
+# --- research agent ---------------------------------------------------------------------
+
+
+async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
+    result, llm, store = await run_research(
+        [call(1, SEARCH), call(2, NETWORK), call(3, VERSE), STOP, conclude("R03")], tmp_path
+    )
+    assert [r.tool_name for r in result.receipts] == [
+        "search_canon",
+        "get_entity_network",
+        "get_verse",
+    ]
+    assert result.sufficient and result.tool_calls == 3 and not result.budget_exhausted
+    [ev] = result.evidence
+    assert (ev.evidence_id, ev.receipt_id, ev.locus) == ("E01", "R03", "bg:2.47")
+    assert ev.verification_status == "verified_quote"
+
+    # Receipts are stored byte-for-byte and hash-checked.
+    r3 = result.receipts[2]
+    raw = await store.get_bytes(r3.result_blob)
+    assert hashlib.sha256(raw).hexdigest() == r3.content_sha256
+    assert r3.llm_call_id == "call_3"
+
+    # The model saw a bounded, receipt-tagged, explicitly untrusted excerpt.
+    tool_msgs = [m for m in llm.requests[3]["messages"] if m["role"] == "tool"]
+    assert tool_msgs[2]["content"].startswith("[R03 · get_verse · untrusted source data")
+    assert [m["tool_call_id"] for m in tool_msgs] == ["call_1", "call_2", "call_3"]
+    assert llm.requests[0]["tools"] and llm.requests[-1]["tools"] is None
+
+    keys = await persist_research(store, EP, 1, 1, result)
+    doc = await get_json(store, keys["evidence"])
+    assert doc["evidence"][0]["locus"] == "bg:2.47" and doc["sufficient"] is True
+    index = await get_json(store, keys["receipts_index"])
+    assert [r["receipt_id"] for r in index["receipts"]] == ["R01", "R02", "R03"]
+    assert keys["evidence"] == revision_key(EP, 1, "attempts", "research-01", "evidence.json")
+
+
+async def test_selected_non_verse_unknown_and_error_receipts_are_rejected(tmp_path):
+    result, _, _ = await run_research(
+        [call(1, SEARCH), call(2, BAD_VERSE), STOP, conclude("R01", "R02", "R99")], tmp_path
+    )
+    assert result.evidence == []
+    assert not result.sufficient
+    reasons = {r["receipt_id"]: r["reason"] for r in result.rejected}
+    assert "get_verse" in reasons["R01"]
+    assert "error result" in reasons["R02"]
+    assert reasons["R99"] == "unknown receipt"
+    assert result.receipts[1].is_tool_error
+
+
+async def test_model_claiming_sufficiency_without_verified_quote_is_insufficient(tmp_path):
+    result, _, _ = await run_research([call(1, SEARCH), STOP, conclude("R01")], tmp_path)
+    assert not result.sufficient
+    assert "No verified quotation" in result.notes
+
+
+async def test_tool_call_budget_is_hard_limit(tmp_path):
+    replay = Replay()
+    script = [call(1, SEARCH), call(2, NETWORK), call(3, VERSE), conclude("R03")]
+    result, llm, _ = await run_research(script, tmp_path, replay, ResearchLimits(max_tool_calls=2))
+    assert result.tool_calls == 2 and result.budget_exhausted
+    tool_calls_sent = [b for b in replay.bodies() if b.get("method") == "tools/call"]
+    assert len(tool_calls_sent) == 2
+    last_tool = [m for m in llm.requests[-1]["messages"] if m["role"] == "tool"][-1]
+    assert "budget exhausted" in last_tool["content"]
+    assert result.evidence == []  # R03 never existed
+
+
+async def test_round_limit_stops_a_model_that_never_finishes(tmp_path):
+    script = [call(n, VERSE) for n in range(1, 4)] + [conclude("R01", "R02")]
+    result, _, _ = await run_research(script, tmp_path, limits=ResearchLimits(max_rounds=3))
+    assert result.rounds == 3 and result.budget_exhausted
+    assert [e.locus for e in result.evidence] == ["bg:2.47"]
+    assert result.rejected == [{"receipt_id": "R02", "reason": "duplicate locus"}]
+
+
+async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_path):
+    replay = Replay()
+    malformed = LlmResponse(
+        content=None, tool_calls=(ToolCall("call_m", "get_verse", "{not json"),)
+    )
+    script = [
+        call(1, ("delete_everything", {})),
+        call(2, ("get_verse", {"locus": "bg:2.47", "url": "https://evil.example"})),
+        malformed,
+        call(3, VERSE),
+        STOP,
+        conclude("R01"),
+    ]
+    result, llm, _ = await run_research(script, tmp_path, replay)
+    assert result.tool_calls == 1 and [e.locus for e in result.evidence] == ["bg:2.47"]
+    refusals = [m["content"] for m in llm.requests[4]["messages"] if m["role"] == "tool"][:3]
+    assert "not an available tool" in refusals[0]
+    assert refusals[1].startswith("Refused:") and refusals[2].startswith("Refused:")
+    assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
+
+
+async def test_long_tool_results_are_truncated_for_the_model(tmp_path):
+    result, llm, store = await run_research(
+        [call(1, VERSE), STOP, conclude("R01")], tmp_path, limits=ResearchLimits(
+            max_tool_result_chars=200
+        )
+    )  # fmt: skip
+    tool_msg = [m for m in llm.requests[1]["messages"] if m["role"] == "tool"][0]["content"]
+    assert "truncated" in tool_msg and len(tool_msg) < 400
+    assert result.evidence[0].english_translation  # evidence comes from the full receipt
+
+
+async def test_mcp_outage_fails_research_instead_of_improvising(tmp_path):
+    replay = Replay({VERSE_KEY: lambda r, b: httpx2.Response(503)})
+    mcp, _ = make_client(replay, max_retries=1)
+    await mcp.connect()
+    agent = ResearchAgent(
+        ScriptedLanguageModel([call(1, VERSE)]),
+        mcp,
+        ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+    )
+    with pytest.raises(ResearchFailed):
+        await agent.run(ResearchPlan(**PLAN))
+
+
+async def test_receipt_numbering_continues_across_research_passes(tmp_path):
+    first, _, store = await run_research([call(1, VERSE), STOP, conclude("R01")], tmp_path)
+    mcp, _ = make_client(Replay())
+    await mcp.connect()
+    ledger = ReceiptLedger(store, EP, 1, existing=copy.deepcopy(first.receipts))
+    llm = ScriptedLanguageModel([call(1, SEARCH), STOP, conclude("R02")])
+    second = await ResearchAgent(llm, mcp, ledger).run(ResearchPlan(**PLAN))
+    assert [r.receipt_id for r in second.receipts] == ["R01", "R02"]
