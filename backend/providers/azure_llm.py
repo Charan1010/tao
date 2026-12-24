@@ -278,9 +278,7 @@ def groq_chat(*, base_url: str, model: str, api_key: str, **kwargs: Any) -> Open
     )
 
 
-def gemini_chat(
-    *, base_url: str, model: str, api_key: str, **kwargs: Any
-) -> OpenAICompatibleChat:
+def gemini_chat(*, base_url: str, model: str, api_key: str, **kwargs: Any) -> OpenAICompatibleChat:
     """Gemini via Google's OpenAI-compatible endpoint (paid; owner-authorized only)."""
     url = urlsplit(base_url)
     if (
