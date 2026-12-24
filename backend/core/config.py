@@ -93,8 +93,8 @@ class Settings(BaseSettings):
     max_animated_scenes: int = Field(default=1, ge=0, le=4)
 
     max_scenes: int = Field(default=8, ge=1, le=40)
-    max_research_rounds: int = Field(default=10, ge=1, le=30)
-    max_research_calls: int = Field(default=16, ge=1, le=60)
+    max_research_rounds: int = Field(default=40, ge=1, le=80)
+    max_research_calls: int = Field(default=40, ge=1, le=120)
     max_revisions: int = Field(default=2, ge=0, le=5)
     max_target_seconds: int = Field(default=90, ge=15, le=600)
 
