@@ -128,6 +128,13 @@ This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock
 - Docker base (M8): `python:3.12-slim-bookworm` + FFmpeg + fonts; Azure Speech SDK Linux prerequisites (`libssl3`, `ca-certificates`, `libasound2`) to be verified at M4.
 - Speech with Entra ID requires a custom-subdomain resource and an `aad#<resourceId>#<token>` authorization token — verify at M4; key via Container Apps secret reference is the fallback.
 
+### B11. Source control and CI/CD (mirrors ai-logistics-assistant)
+
+- GitHub repo `Charan1010/visvarupa-studio` (private), `main` + `feature/*` / `hotfix/*`, Conventional Commits, PR per milestone, merge commits.
+- CI on push/PR: uv-locked install, ruff lint + format check, secret scan, offline pytest; live MCP smoke as a non-blocking job.
+- **Registry is Azure Container Registry, not GHCR** (00 §5, 05 §3). The logistics project published to GHCR; this project does not. CD (M8) will: build once → run container smoke tests → push `<acr>.azurecr.io/visvarupa-studio:<git-sha>` → update the Container App and Job to the same digest. GitHub authenticates to Azure via OIDC workload-identity federation with `AcrPush` scoped to the registry only; Container App/Job pull with managed identity (`AcrPull`), ACR admin user disabled.
+- No automatic deployment of infrastructure: Bicep `what-if` in CI, `deploy` only via manually-approved GitHub environment.
+
 ### B10. Environment notes (not architecture)
 
 - FFmpeg/ffprobe are **not installed** on this machine; required from M5 (`winget install Gyan.FFmpeg`).
@@ -143,3 +150,4 @@ This workspace is inside a OneDrive-synced folder. OneDrive can transiently lock
 | 2026-12-24 | Review | Sections A and B recorded. README table links this file. |
 | 2026-12-24 | M0 | `pyproject.toml`/`uv.lock`, `.env.example`, `.gitignore`, `backend/core/{config,logs,models,state}.py`, `backend/api/main.py` (`GET /api/health`), `backend/job.py` (validated CLI; workflows exit code 3 until M2+). Added settings `STUDIO_DATA_DIR`, `MAX_RESEARCH_ROUNDS`, `MCP_TIMEOUT_SECONDS`, `MCP_MAX_RETRIES`. Approval contract field `draft_manifest_sha256` (B6). Tests: `tests/test_m0_foundation.py`. |
 | 2026-12-24 | M1 | `backend/providers/visvarupa_mcp.py` (B1/B2), pinned `backend/providers/visvarupa_tools.json`, `scripts/smoke_mcp.py`, replay fixtures `tests/fixtures/mcp/live_capture.json`, `tests/test_mcp.py` (allowlist, schema, SSE, retries, malformed responses, drift). Live smoke: PASS, protocol 2025-11-25, get_verse(bg:2.47) ≈30–200 ms, byte-identical responses across runs. |
+| 2026-12-24 | Repo | Git repository, CI workflow, PR template, `.gitattributes`; source-control/CI/CD conventions in B11 (ACR, not GHCR). |
