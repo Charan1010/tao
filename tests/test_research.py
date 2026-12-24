@@ -164,8 +164,7 @@ async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
         if m["role"] == "tool" and m["content"].startswith("[R")
     ]
     assert any(
-        msg["content"].startswith("[R03 · get_verse · untrusted source data")
-        for msg in tool_msgs
+        msg["content"].startswith("[R03 · get_verse · untrusted source data") for msg in tool_msgs
     )
     assert [m["tool_call_id"] for m in tool_msgs[-3:]] == ["call_1", "call_2", "call_3"]
     assert llm.requests[0]["tools"] and llm.requests[-1]["tools"] is None
@@ -740,10 +739,7 @@ async def test_first_discovery_turn_allows_only_lookup_entities(tmp_path):
     )
     await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     tool_msgs = [
-        m["content"]
-        for req in llm.requests
-        for m in req["messages"]
-        if m["role"] == "tool"
+        m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
     ]
     assert any("first discovery turn only allows lookup_entities" in msg for msg in tool_msgs)
 
@@ -769,9 +765,6 @@ async def test_search_canon_fallback_rejects_long_phrase_query(tmp_path):
     result, llm, _ = await run_research(script, tmp_path)
     assert result.tool_calls == 0
     tool_msgs = [
-        m["content"]
-        for req in llm.requests
-        for m in req["messages"]
-        if m["role"] == "tool"
+        m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
     ]
     assert any("fallback requires one focused word query" in msg for msg in tool_msgs)
