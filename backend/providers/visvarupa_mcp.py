@@ -344,6 +344,10 @@ class VisvarupaClient:
     def ready(self) -> bool:
         return self._ready
 
+    @property
+    def endpoint(self) -> str:
+        return self._url
+
     async def __aenter__(self) -> VisvarupaClient:
         try:
             await self.connect()
