@@ -1,0 +1,90 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main, 'feature/**', 'hotfix/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv + Python 3.12
+        uses: astral-sh/setup-uv@v10
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install dependencies (locked)
+        run: uv sync --locked
+
+      - name: Lint (ruff)
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Check for secrets in code
+        run: |
+          set -euo pipefail
+          if grep -rEn --exclude-dir=.venv --exclude-dir=.git --exclude-dir=node_modules \
+               -e 'sk-[A-Za-z0-9]{20,}' \
+               -e 'AccountKey=[A-Za-z0-9+/=]{20,}' \
+               -e '[?&]sig=[A-Za-z0-9%+/=]{20,}' \
+               --include='*.py' --include='*.json' --include='*.yml' --include='*.bicep' \
+               --include='*.ts' --include='*.tsx' .; then
+            echo "Potential secret found"; exit 1
+          fi
+          if git ls-files | grep -E '(^|/)\.env$'; then echo ".env must not be committed"; exit 1; fi
+          echo "No secrets detected"
+
+      - name: Validate .env.example exists
+        run: test -f .env.example
+
+      - name: Run offline tests (no network, no keys)
+        run: uv run pytest -v --tb=short
+
+  mcp-smoke:
+    # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.
+    # Informational only: a third-party outage must not block merges.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run python scripts/smoke_mcp.py
+
+  pr-checks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check commit messages (Conventional Commits)
+        run: |
+          bad=$(git log --format=%s --no-merges origin/${{ github.base_ref }}..HEAD | \
+            grep -vE '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore)(\(.+\))?!?: .+' || true)
+          if [ -n "$bad" ]; then
+            echo "Non-conventional commit messages:"; echo "$bad"; exit 1
+          fi
+          echo "Commit messages look good"
+
+      - name: PR size check
+        run: |
+          LINES=$(git diff --shortstat origin/${{ github.base_ref }}...HEAD -- . \
+            ':(exclude)uv.lock' ':(exclude)tests/fixtures/**' | awk '{print $4+$6}')
+          echo "Changed lines (excluding lockfile/fixtures): ${LINES:-0}"
+          if [ "${LINES:-0}" -gt 800 ]; then
+            echo "::warning::Large PR (${LINES} lines). Consider splitting by milestone."
+          fi
