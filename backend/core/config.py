@@ -117,13 +117,23 @@ class Settings(BaseSettings):
             raise ValueError(f"Missing required settings for cloud mode: {', '.join(missing)}")
         return self
 
-    def missing_live_settings(self) -> list[str]:
-        """Settings a live draft/produce run needs. Demo mode needs none."""
-        required = {
-            "AZURE_OPENAI_BASE_URL": self.azure_openai_base_url,
-            "AZURE_FLUX_URL": self.azure_flux_url,
-            "AZURE_SPEECH_REGION": self.azure_speech_region,
-        }
+    def missing_settings_for(self, mode: str) -> list[str]:
+        """Settings a live job of ``mode`` needs (06 C3). Demo mode needs none.
+
+        draft   = LLM + Visvarupa MCP (no media credentials).
+        produce = LLM + Speech + FLUX, plus the video provider only when animation is enabled.
+        """
+        required: dict[str, object] = {"AZURE_OPENAI_BASE_URL": self.azure_openai_base_url}
+        if mode == "draft":
+            required["VISVARUPA_MCP_URL"] = self.visvarupa_mcp_url
+        elif mode == "produce":
+            required["AZURE_SPEECH_REGION"] = self.azure_speech_region
+            required["AZURE_FLUX_URL"] = self.azure_flux_url
+            if self.enable_animation:
+                required["AZURE_VIDEO_BASE_URL"] = self.azure_video_base_url
+                required["AZURE_VIDEO_DEPLOYMENT"] = self.azure_video_deployment
+        else:
+            raise ValueError(f"Unknown job mode {mode!r}")
         return [name for name, value in required.items() if not value]
 
 

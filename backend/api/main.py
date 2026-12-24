@@ -15,7 +15,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
-        missing = settings.missing_live_settings()
+        missing = {mode: settings.missing_settings_for(mode) for mode in ("draft", "produce")}
         return {
             "status": "ok",
             "version": APP_VERSION,
@@ -23,8 +23,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "storage": settings.studio_storage.value,
             "executor": settings.studio_executor.value,
             "demo": settings.studio_mode is StudioMode.DEMO,
-            # Names only, never values.
-            "live_ready": not missing,
+            # Setting names only, never values.
+            "live_ready": {mode: not names for mode, names in missing.items()},
             "live_missing_settings": missing,
         }
 

@@ -35,18 +35,22 @@ override with `STUDIO_DATA_DIR`.
 uv run pytest                          # offline tests (no network, no keys)
 uv run pytest -m live                  # free, read-only test against the public Visvarupa MCP
 uv run ruff check .                    # lint
-uv run python scripts/smoke_mcp.py     # live MCP smoke: initialize, tools/list, get_verse(bg:2.47)
+uv run python scripts/check_secrets.py # secret scan of tracked files (prints locations only)
+uv run python scripts/smoke_mcp.py     # live MCP smoke: compatibility + verified bg:2.47 evidence
 uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1
-#   then open http://127.0.0.1:8000/api/health
+#   then open http://127.0.0.1:8000/api/health (per-mode live readiness)
 uv run python -m backend.job --episode-id <uuid> --mode draft --revision 1 --run-id <uuid>
-#   validates arguments; draft/produce workflows arrive in M2–M6 (exits with code 3 for now)
+#   exit codes: 2 usage, 3 workflow not implemented yet (M2–M6), 4 live settings missing for mode
 ```
 
 ### Maintaining the MCP contract
 
-`backend/providers/visvarupa_tools.json` is a reviewed snapshot of the six read-only tools. If
-the server changes a schema or read-only flag, the client refuses to run (`SchemaDriftError`).
-After reviewing the change:
+`backend/providers/visvarupa_tools.json` is the reviewed baseline for the six read-only tools.
+Harmless server changes (new optional parameters, changed limits or descriptions) are logged and
+allowed; the LLM always sees the reviewed descriptions. If `get_verse` or `search_canon` change
+incompatibly (removed/retyped/newly-required parameters, lost read-only flag), the draft stops
+with `ToolCompatibilityError`; other tools are disabled instead. New server tools are never
+exposed until reviewed. After reviewing a change, re-baseline:
 
 ```powershell
 uv run python scripts/smoke_mcp.py --write-pin --save-fixtures

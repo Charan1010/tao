@@ -39,9 +39,7 @@ Chosen: a small async JSON-RPC Streamable-HTTP client on `httpx` (`backend/provi
 
 ### B2. Pinned tool definitions (prompt-injection hardening of 02 §4.3)
 
-Tool names/descriptions/schemas from `tools/list` are third-party text that would be sent to the LLM. We commit a **pinned, reviewed snapshot** (`backend/providers/visvarupa_tools.json`). On connect, the live `tools/list` is compared to the pin for the allowlisted tools:
-- input schema changed, a tool missing, or `readOnlyHint` changed → **fail closed** (`SchemaDriftError`); research stops with a clear message, a human reviews and re-pins;
-- description-only change → warning logged; the **pinned** description is what the LLM sees.
+Tool names/descriptions/schemas from `tools/list` are third-party text that would be sent to the LLM. We commit a **reviewed snapshot** (`backend/providers/visvarupa_tools.json`) of the six allowlisted tools. **Superseded in part by C8:** schemas are no longer required to match exactly. Live schemas are used after targeted compatibility checks; the reviewed snapshot still supplies the trusted descriptions and the baseline for those checks.
 
 The server's `initialize.instructions` text is stored in the catalog snapshot for reference but is **never** used as a system/developer prompt.
 
@@ -150,7 +148,22 @@ The product is named **Tao** (repo `Charan1010/tao`, package/User-Agent/image `t
 
 ---
 
-## C. Change log
+## C. Pre-M2 hardening (independent review of M0/M1, 24 Dec 2026)
+
+An external review of the merged M0/M1 code asked for eight fixes before M2. None was already handled; all are implemented with regression tests.
+
+| # | Requirement | Implementation |
+|---|---|---|
+| C1 | No tool calls before initialization + discovery + compatibility succeed | `VisvarupaClient.ready`; `connect()` sets it only after all three; failure, reconnect and `close()` reset it. `allowed_tools()`, `validate_call()`, `call_tool()`, `function_definitions()` raise `McpNotReady` otherwise. An owned HTTP client is closed on `close()` and when `async with` fails to connect. |
+| C2 | Enforce 2 MiB while streaming | Requests use `httpx2` streaming; `Content-Length` over the limit is rejected up front and the body is read chunk-by-chunk, aborting as soon as it exceeds `max_response_bytes`. |
+| C3 | Mode-specific readiness | `Settings.missing_settings_for(mode)`: **draft** = LLM + Visvarupa MCP URL; **produce** = LLM + Speech + FLUX, plus `AZURE_VIDEO_BASE_URL`/`AZURE_VIDEO_DEPLOYMENT` only when `ENABLE_ANIMATION=true`. `/api/health` reports `live_ready` and missing setting **names** per mode. A live job checks only its own mode and exits with code 4 if unconfigured. |
+| C4 | Broader secret scan that never prints values | `scripts/check_secrets.py` scans **every git-tracked text file** (code, config, docs, workflows, fixtures) for storage keys, SAS signatures, private keys, OpenAI-style/GitHub tokens, uppercase env-style `*_KEY/SECRET/TOKEN/PASSWORD` assignments, quoted credential fields and bearer tokens, plus tracked `.env` files. Output is `path:line: rule` only. CI runs it instead of the old grep step. |
+| C5 | Redact structured credentials | `redact()` handles `key: value`, `key=value`, and quoted dict/JSON forms (`'Authorization': 'Bearer …'`, `"api_key": "…"`, values with spaces), connection-string `AccountKey=`, standalone `Bearer` tokens and SAS query parameters. |
+| C6 | Verified quotation = original attributable text that matches its receipt | `EvidenceRecord`: `verified_quote` requires quoted text; original text requires source + licence. `backend/agents/evidence.py`: `evidence_from_verse()` builds records only from a successful `get_verse` receipt (hash-checked raw bytes, requested locus = returned locus, trusted `https://visvarupa.pages.dev/` URL, verse-aligned translation with translator + licence; section-aligned text never used). Unattributed text is dropped (→ `verified_locus_only`). `verify_evidence()` re-derives the record from the receipt and rejects any differing source field; only `context`/`interpretation` (labelled editorial fields) may be added. `quotation_supported()` checks a quoted phrase verbatim (whitespace-normalized). |
+| C7 | Invalid `JOB_MODE` → usage error | Environment defaults bypass argparse `choices`/`type`; invalid mode, episode ID, run ID or revision from env now produce `parser.error` → exit code 2. |
+| C8 | Targeted schema compatibility (replaces exact-match pinning in B2) | On every connect: `tools/list` is read; for each allowlisted tool `check_compatibility()` exposes the **live input schema** with the **trusted reviewed description**. **Harmless (logged, allowed):** new optional parameters, changed limits/defaults/descriptions, `additionalProperties` changes. **Incompatible:** schema invalid or not an object, reviewed parameter removed/renamed or type changed, parameter newly required, tool missing, `readOnlyHint` not true, `destructiveHint` true. Incompatible **required** tools (`search_canon`, `get_verse`) → `ToolCompatibilityError` (draft stops with a clear reason); incompatible **optional** tools are disabled with a warning. New server tools are logged as *unreviewed* and never exposed. LLM arguments are validated against the live schema. The planner gets `capability_catalog()` (tool names + one-line summaries + corpus selectors); the research agent gets the exact schemas via `function_definitions()`. Live `get_verse` results are checked against evidence requirements (C6), and the smoke script now fails if bg:2.47 does not produce a verified quotation. |
+
+## D. Change log
 
 | Date | Milestone | Change |
 |---|---|---|
@@ -159,3 +172,4 @@ The product is named **Tao** (repo `Charan1010/tao`, package/User-Agent/image `t
 | 2026-12-24 | M1 | `backend/providers/visvarupa_mcp.py` (B1/B2), pinned `backend/providers/visvarupa_tools.json`, `scripts/smoke_mcp.py`, replay fixtures `tests/fixtures/mcp/live_capture.json`, `tests/test_mcp.py` (allowlist, schema, SSE, retries, malformed responses, drift). Live smoke: PASS, protocol 2025-11-25, get_verse(bg:2.47) ≈30–200 ms, byte-identical responses across runs. |
 | 2026-12-24 | Repo | Git repository, CI workflow, PR template, `.gitattributes`; source-control/CI/CD conventions in B11 (ACR, not GHCR). |
 | 2026-12-24 | Rename | Product renamed to **Tao** (B12); external Visvarupa service references and attributions unchanged. |
+| 2026-12-24 | Pre-M2 | Review fixes C1–C8: MCP readiness guard, streaming size cap, per-mode readiness, tracked-file secret scanner, structured redaction, receipt-verified evidence (`backend/agents/evidence.py`), job env validation, targeted schema compatibility. Tests: 42 → 95 offline (+ live). |

@@ -20,7 +20,9 @@ import httpx2
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from backend.agents.evidence import EvidenceRejected, evidence_from_verse  # noqa: E402
 from backend.core.config import DEFAULT_MCP_URL  # noqa: E402
+from backend.core.models import ToolReceipt  # noqa: E402
 from backend.providers.visvarupa_mcp import (  # noqa: E402
     ALLOWED_TOOLS,
     PIN_PATH,
@@ -51,7 +53,7 @@ async def run(url: str, save_fixtures: bool, write_pin: bool) -> int:
         )
 
     http = httpx2.AsyncClient(timeout=30, event_hooks={"response": [record]})
-    client = VisvarupaClient(url, http_client=http, enforce_pin=not write_pin)
+    client = VisvarupaClient(url, http_client=http, review_mode=write_pin)
     try:
         t0 = time.perf_counter()
         await client.connect()
@@ -59,11 +61,17 @@ async def run(url: str, save_fixtures: bool, write_pin: bool) -> int:
         print(f"  protocol: {client.protocol_version}")
         print(f"  server:   {client.server_info.get('name')} {client.server_info.get('version')}")
         print(f"  tools:    {sorted(client.live_tools)}")
-        for warning in client.drift_warnings:
-            print(f"  WARNING:  {warning}")
+        print(f"  exposed:  {sorted(client.allowed_tools())}")
+        report = client.compatibility
+        for change in report.changes:
+            print(f"  CHANGE (allowed): {change}")
+        for name, reason in report.excluded.items():
+            print(f"  DISABLED optional tool {name}: {reason}")
+        if report.unreviewed:
+            print(f"  UNREVIEWED tools (not exposed): {report.unreviewed}")
         missing = ALLOWED_TOOLS - client.live_tools.keys()
-        if missing:
-            print(f"FAIL: allowlisted tools missing: {sorted(missing)}")
+        if write_pin and missing:
+            print(f"FAIL: cannot pin, allowlisted tools missing: {sorted(missing)}")
             return 1
 
         calls = FIXTURE_CALLS if save_fixtures else FIXTURE_CALLS[:1]
@@ -74,19 +82,30 @@ async def run(url: str, save_fixtures: bool, write_pin: bool) -> int:
                 f"structured={result.structured is not None} sha256={result.content_sha256[:12]}"
             )
 
-        verse = (await client.call_tool("get_verse", {"locus": "bg:2.47"})).structured or {}
-        english = verse.get("english") or {}
-        ok = (
-            verse.get("locus") == "bg:2.47"
-            and bool((verse.get("sanskrit") or {}).get("devanagari"))
-            and english.get("alignment") == "verse"
-            and bool(english.get("translator"))
+        verse_result = await client.call_tool("get_verse", {"locus": "bg:2.47"})
+        receipt = ToolReceipt(
+            receipt_id="R01",
+            tool_name=verse_result.tool_name,
+            arguments=verse_result.arguments,
+            mcp_message_id=verse_result.mcp_message_id,
+            retrieved_at=verse_result.retrieved_at,
+            result_blob="smoke/R01.json",
+            content_sha256=verse_result.content_sha256,
+            content_type=verse_result.content_type,
+            success=True,
+            is_tool_error=verse_result.is_error,
         )
+        try:
+            evidence = evidence_from_verse("E01", receipt, verse_result.raw_response)
+        except EvidenceRejected as exc:
+            print(f"FAIL: live get_verse(bg:2.47) does not meet evidence requirements: {exc}")
+            return 1
+        ok = evidence.verification_status == "verified_quote" and bool(evidence.translator)
         print(
-            f"  bg:2.47 translator={english.get('translator')!r} "
-            f"alignment={english.get('alignment')!r} licence={english.get('licence')!r}"
+            f"  evidence E01: {evidence.locus} status={evidence.verification_status} "
+            f"translator={evidence.translator!r} licence={evidence.translation_license!r}"
         )
-        print("PASS" if ok else "FAIL: get_verse(bg:2.47) structure unexpected")
+        print("PASS" if ok else "FAIL: get_verse(bg:2.47) is not a verified quotation")
 
         if write_pin:
             pinned = {

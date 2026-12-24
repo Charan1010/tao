@@ -91,6 +91,7 @@ class ToolReceipt(BaseModel):
     retrieved_at: str
     result_blob: str
     content_sha256: str
+    content_type: str = "application/json"
     success: bool
     is_tool_error: bool = False
     latency_ms: int | None = None
@@ -124,6 +125,12 @@ class EvidenceRecord(StrictModel):
             self.translator and self.translation_license and self.translation_alignment == "verse"
         ):
             raise ValueError("A verse translation needs translator, licence and verse alignment")
+        if self.original_text and not (self.original_text_source and self.original_text_license):
+            raise ValueError("Original text needs its source and licence")
+        if self.verification_status == "verified_quote" and not (
+            self.original_text or self.english_translation
+        ):
+            raise ValueError("verified_quote requires attributable quoted text from the receipt")
         return self
 
 
