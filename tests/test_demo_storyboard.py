@@ -67,13 +67,7 @@ def test_select_workloads_requires_requested_families():
 def _copy_fixture_snapshot(tmp_path: Path, family: str, episode_id: str) -> Path:
     source = M4_FIXTURES / family
     script_dir = (
-        tmp_path
-        / "artifacts"
-        / episode_id
-        / "revisions"
-        / "0001"
-        / "attempts"
-        / "script-01"
+        tmp_path / "artifacts" / episode_id / "revisions" / "0001" / "attempts" / "script-01"
     )
     script_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / "script.json", script_dir / "script.json")
@@ -83,9 +77,7 @@ def _copy_fixture_snapshot(tmp_path: Path, family: str, episode_id: str) -> Path
 
 
 def test_load_snapshot_uses_correct_revision_parent(tmp_path):
-    gita_dir = _copy_fixture_snapshot(
-        tmp_path, "gita", "2a002002-f531-454a-9e23-5c430c187efa"
-    )
+    gita_dir = _copy_fixture_snapshot(tmp_path, "gita", "2a002002-f531-454a-9e23-5c430c187efa")
     loaded = _load_snapshot(
         gita_dir,
         m3_run_id="51839237702",
@@ -119,13 +111,7 @@ async def test_artifact_input_path_runs_both_episodes_offline_scripted(tmp_path)
         "32c49301-caa4-4a89-a1fb-1494fb999312",
     ):
         base = (
-            out_dir
-            / "artifacts"
-            / episode_id
-            / "revisions"
-            / "0001"
-            / "attempts"
-            / "storyboard-01"
+            out_dir / "artifacts" / episode_id / "revisions" / "0001" / "attempts" / "storyboard-01"
         )
         assert (base / "storyboard.json").exists()
         assert (base / "storyboard_report.json").exists()

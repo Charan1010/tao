@@ -215,10 +215,7 @@ def _select_workloads(
     if ambiguous:
         details = []
         for family in ambiguous:
-            ids = [
-                f"{item.get('episode_id')}@{item.get('revision')}"
-                for item in selected[family]
-            ]
+            ids = [f"{item.get('episode_id')}@{item.get('revision')}" for item in selected[family]]
             details.append(f"{family}: {ids}")
         raise SystemExit(
             "Ambiguous episode selection; multiple snapshots match requested families: "
@@ -228,9 +225,7 @@ def _select_workloads(
     if missing:
         if load_error_rows:
             ordered = [
-                selected[key][0]
-                for key in ("gita", "katha")
-                if key in selected and selected[key]
+                selected[key][0] for key in ("gita", "katha") if key in selected and selected[key]
             ]
             seen = {(row.get("episode_id"), row.get("revision")) for row in ordered}
             for row in load_error_rows:
