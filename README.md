@@ -14,7 +14,8 @@ change to the original design).
 | Pre-M2 hardening (review C1–C8) | Done, tested |
 | M2 — LLM adapter, catalog + planner, research agent, receipts, evidence | Done, tested offline + live MCP (scripted model) |
 | M2 follow-up — planner/research redesign, semantic catalog, provider-neutral LLM (Azure/Ollama/Groq/xAI) | Done, tested offline |
-| M3–M9 | Not started. No Azure resources exist; no paid calls have been made. |
+| M3 — scriptwriter (curation, grounded beat draft, quote hydration, report persistence) | Done, fixture-validated offline |
+| M4–M9 | Not started. No Azure resources exist; no paid calls have been made. |
 
 ## Prerequisites (Windows PowerShell)
 
@@ -58,6 +59,8 @@ uv run ruff check .                    # lint
 uv run python scripts/check_secrets.py # secret scan of tracked files (prints locations only)
 uv run python scripts/smoke_mcp.py     # live MCP smoke: compatibility + verified bg:2.47 evidence
 uv run python scripts/demo_research.py # context index + planner + research, scripted model, live MCP (free)
+uv run python scripts/demo_scriptwriter.py --fixture gita  # M3 scriptwriter on curated fixture
+uv run python scripts/demo_scriptwriter.py --fixture katha # writes script_context/script/report artifacts
 $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
 #   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
 $env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"

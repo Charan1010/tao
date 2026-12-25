@@ -1,0 +1,580 @@
+{
+  "fixture_note": "Curated offline input extracted from actual saved M2 artifact; not raw schema and not hardcoded in production. Evidence IDs are episode-local. Use existing M2 receipt verifier before authorizing supplemental quotes. All original data remains in source artifact.",
+  "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+  "episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+  "sufficient": true,
+  "scriptwriter_handoff": {
+    "angle": "Explaining the distinction between the good (śreyas) and the pleasant (preyas) as presented specifically in the Katha Upanishad's teaching on ethical choice and spiritual priority.",
+    "claim_to_evidence": [
+      {
+        "claim": "The Katha Upanishad distinguishes between the good (śreyas) and the pleasant (preyas) as fundamentally different, with the good leading towards spiritual and ethical benefit and the pleasant leading away from the goal.",
+        "rationale": "Verses Katha Upanishad 1.2.1 and 1.2.2 explicitly describe the difference and consequences of choosing śreyas over preyas.",
+        "receipt_ids": [
+          "R01",
+          "R04"
+        ]
+      },
+      {
+        "claim": "The choice between śreyas and preyas is presented as a spiritual and ethical dilemma stressing the priority of spiritual good over mere pleasure in the Katha Upanishad.",
+        "rationale": "Verse Katha Upanishad 1.2.1 frames the choice as a dilemma discussed by Naciketas and Yama, highlighting the importance of choosing the good (śreyas).",
+        "receipt_ids": [
+          "R01"
+        ]
+      }
+    ],
+    "essential_missing_claims": [],
+    "nonessential_gaps": [],
+    "original_question": "In Katha Upanishad, what is the difference between the good and the pleasant?",
+    "questions": [
+      {
+        "findings": [
+          "The verses in the Katha Upanishad that discuss the good (śreyas) and the pleasant (preyas) are primarily:\n\n1. Katha Upanishad 1.2.1\n   - \"Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.\"\n\n2. Katha Upanishad 1.2.2\n   - \"Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.\"\n\nAlso, related contextual verses appear earlier in Katha Upanishad 1.1 (verses 23, 26, 27) describing choices related to wealth, longevity, and desires that align with preyas, the pleasant.\n\nThese verses form the core teaching in the Katha Upanishad on distinguishing between the ethically and spiritually good (śreyas) and the merely pleasant or tempting (preyas).\n\nWould you like me next to summarize or explain the difference between the good and the pleasant as presented in these specific verses?"
+        ],
+        "objective": "Identify the verses in the Katha Upanishad that discuss the good (śreyas) and the pleasant (preyas).",
+        "question_id": "rq01",
+        "remaining_gaps": [],
+        "skipped_leads": [
+          {
+            "locus": "up:isha.2",
+            "reason": "considered not necessary"
+          }
+        ],
+        "status": "answered",
+        "supports": [
+          {
+            "rationale": "Direct verse defining śreyas and preyas and distinguishing them in Katha Upanishad 1.2.1.",
+            "receipt_id": "R01"
+          },
+          {
+            "rationale": "Verse expanding on the wise choice between śreyas and preyas at Katha Upanishad 1.2.2.",
+            "receipt_id": "R04"
+          }
+        ]
+      },
+      {
+        "findings": [],
+        "objective": "Explain the conceptual difference between the good and the pleasant according to the Katha Upanishad.",
+        "question_id": "rq02",
+        "remaining_gaps": [],
+        "skipped_leads": [],
+        "status": "answered",
+        "supports": [
+          {
+            "rationale": "This entity network covers the concept of shreyas (the good), reflecting the Katha Upanishad's teaching on ethical and spiritual priority of the good over the pleasant.",
+            "receipt_id": "R02"
+          },
+          {
+            "rationale": "This entity network for preyas (the pleasant) complements the shreyas description, illustrating the distinction between pleasant and good within the Katha Upanishad.",
+            "receipt_id": "R03"
+          }
+        ]
+      },
+      {
+        "findings": [],
+        "objective": "Describe how the choice between the good and the pleasant is portrayed as a spiritual or ethical dilemma in the text.",
+        "question_id": "rq03",
+        "remaining_gaps": [],
+        "skipped_leads": [
+          {
+            "locus": "up:chandogya.7.23.1",
+            "reason": "considered not necessary"
+          },
+          {
+            "locus": "up:katha.2.1.1",
+            "reason": "considered not necessary"
+          }
+        ],
+        "status": "answered",
+        "supports": [
+          {
+            "rationale": "Verse up:katha.1.2.1 explicitly presents the choice between the good (śreyas) and the pleasant (preyas) as a spiritual and ethical dilemma through Naciketas' discourse with Yama. It highlights the conflict and priority of spiritual good over mere pleasure.",
+            "receipt_id": "R01"
+          }
+        ]
+      }
+    ],
+    "readiness": "ready_for_scripting",
+    "target_seconds": 75,
+    "topic": "In Katha Upanishad, what is the difference between the good and the pleasant?",
+    "verified_evidence_ids": [
+      "E01",
+      "E02"
+    ]
+  },
+  "evidence": [
+    {
+      "context": null,
+      "english_translation": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+      "evidence_id": "E01",
+      "interpretation": null,
+      "locus": "up:katha.1.2.1",
+      "original_text": "अन्यच्छ्रेयोऽन्यदुतैव प्रेयस्ते उभे नानार्थे पुरुषँ सिनीतः । तयोः श्रेय आददानस्य साधु भवति हीयतेऽर्थाद्य उ प्रेयो वृणीते ॥ १॥",
+      "original_text_iast": "anyacchreyo’nyadutaiva preyaste ubhe nānārthe puruṣam̐ sinītaḥ । tayoḥ śreya ādadānasya sādhu bhavati hīyate’rthādya u preyo vṛṇīte ॥ 1॥",
+      "original_text_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+      "original_text_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+      "receipt_id": "R01",
+      "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.1",
+      "speaker": null,
+      "translation_alignment": "verse",
+      "translation_license": "CC BY 4.0",
+      "translation_status": "review",
+      "translator": "Study rendering · Viśvarūpa",
+      "verification_status": "verified_quote",
+      "work": "The Principal Upaniṣads"
+    },
+    {
+      "context": null,
+      "english_translation": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+      "evidence_id": "E02",
+      "interpretation": null,
+      "locus": "up:katha.1.2.2",
+      "original_text": "श्रेयश्च प्रेयश्च मनुष्यमेतः तौ सम्परीत्य विविनक्ति धीरः । श्रेयो हि धीरोऽभि प्रेयसो वृणीते प्रेयो मन्दो योगक्षेमाद्वृणीते ॥ २॥",
+      "original_text_iast": "śreyaśca preyaśca manuṣyametaḥ tau samparītya vivinakti dhīraḥ । śreyo hi dhīro’bhi preyaso vṛṇīte preyo mando yogakṣemādvṛṇīte ॥ 2॥",
+      "original_text_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+      "original_text_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+      "receipt_id": "R04",
+      "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.2",
+      "speaker": null,
+      "translation_alignment": "verse",
+      "translation_license": "CC BY 4.0",
+      "translation_status": "review",
+      "translator": "Study rendering · Viśvarūpa",
+      "verification_status": "verified_quote",
+      "work": "The Principal Upaniṣads"
+    }
+  ],
+  "supplementary_retrieved_passages": [
+    {
+      "receipt_id": "R05",
+      "content_sha256": "356f35180401288c07e84e7803743008b38ee4efaea789f12be6e34420d37cb6",
+      "locus": "up:katha.1.1.23",
+      "label": "The Principal Upaniṣads katha.1.1.23",
+      "speaker": null,
+      "book": "Kaṭha Upaniṣad",
+      "original_text": "शतायुषः पुत्रपौत्रान्वृणीष्वा बहून्पशून् हस्तिहिरण्यमश्वान् । भूमेर्महदायतनं वृणीष्व स्वयं च जीव शरदो यावदिच्छसि ॥ २३॥",
+      "iast": "śatāyuṣaḥ putrapautrānvṛṇīṣvā bahūnpaśūn hastihiraṇyamaśvān । bhūmermahadāyatanaṃ vṛṇīṣva svayaṃ ca jīva śarado yāvadicchasi ॥ 23॥",
+      "original_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+      "original_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+      "translation": "Choose sons and grandsons who will live a hundred years, many cattle, elephants, gold and horses. Choose a great expanse of earth, and live yourself as many autumns as you wish.",
+      "alignment": "verse",
+      "translator": "Study rendering · Viśvarūpa",
+      "translation_status": "review",
+      "translation_license": "CC BY 4.0",
+      "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.1?v=up:katha.1.1.23",
+      "linked_entities": [
+        {
+          "label": "Naciketas and Death",
+          "id": "upan:story/nachiketas",
+          "predicate": "IN_STORY"
+        },
+        {
+          "label": "Preyas",
+          "id": "upan:concept/preyas",
+          "predicate": "TEACHES"
+        }
+      ],
+      "status": "supplementary_successful_receipt_requires_canonical_evidence_validation"
+    },
+    {
+      "receipt_id": "R06",
+      "content_sha256": "40c994da6c2a7382201e26ad62f5461cca619bef49d664afccb2c306f52d3478",
+      "locus": "up:katha.1.1.26",
+      "label": "The Principal Upaniṣads katha.1.1.26",
+      "speaker": null,
+      "book": "Kaṭha Upaniṣad",
+      "original_text": "श्वोभावा मर्त्यस्य यदन्तकैतत् सर्वेंद्रियाणां जरयन्ति तेजः । अपि सर्वं जीवितमल्पमेव तवैव वाहास्तव नृत्यगीते ॥ २६॥",
+      "iast": "śvobhāvā martyasya yadantakaitat sarveṃdriyāṇāṃ jarayanti tejaḥ । api sarvaṃ jīvitamalpameva tavaiva vāhāstava nṛtyagīte ॥ 26॥",
+      "original_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+      "original_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+      "translation": "They last until tomorrow, Ender, these things of a mortal, and they wear away the vigour of all the senses. Even the whole of life is brief indeed. Keep your vehicles; keep your dance and song.",
+      "alignment": "verse",
+      "translator": "Study rendering · Viśvarūpa",
+      "translation_status": "review",
+      "translation_license": "CC BY 4.0",
+      "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.1?v=up:katha.1.1.26",
+      "linked_entities": [
+        {
+          "label": "Pleasure that scrolls on",
+          "id": "upan:dilemma/attention-chapture",
+          "predicate": "DIAGNOSES"
+        },
+        {
+          "label": "Naciketas and Death",
+          "id": "upan:story/nachiketas",
+          "predicate": "IN_STORY"
+        },
+        {
+          "label": "Preyas",
+          "id": "upan:concept/preyas",
+          "predicate": "TEACHES"
+        },
+        {
+          "label": "Vairāgya",
+          "id": "upan:concept/vairagya",
+          "predicate": "TEACHES"
+        }
+      ],
+      "status": "supplementary_successful_receipt_requires_canonical_evidence_validation"
+    },
+    {
+      "receipt_id": "R07",
+      "content_sha256": "352292a4d0f28c041fbd832ca3d83a788da477cbbe34c70a850b1496647621fa",
+      "locus": "up:katha.1.1.27",
+      "label": "The Principal Upaniṣads katha.1.1.27",
+      "speaker": null,
+      "book": "Kaṭha Upaniṣad",
+      "original_text": "न वित्तेन तर्पणीयो मनुष्यो लप्स्यामहे वित्तमद्राक्ष्म चेत्त्वा । जीविष्यामो यावदीशिष्यसि त्वं वरस्तु मे वरणीयः स एव ॥ २७॥",
+      "iast": "na vittena tarpaṇīyo manuṣyo lapsyāmahe vittamadrākṣma cettvā । jīviṣyāmo yāvadīśiṣyasi tvaṃ varastu me varaṇīyaḥ sa eva ॥ 27॥",
+      "original_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+      "original_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+      "translation": "A man is not to be satisfied with wealth. We shall have wealth if we have seen you. We shall live as long as you hold sway. But the boon I would choose is that one alone.",
+      "alignment": "verse",
+      "translator": "Study rendering · Viśvarūpa",
+      "translation_status": "review",
+      "translation_license": "CC BY 4.0",
+      "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.1?v=up:katha.1.1.27",
+      "linked_entities": [
+        {
+          "label": "Asking a source to say what you hope",
+          "id": "upan:dilemma/fabrichated-authority",
+          "predicate": "DIAGNOSES"
+        },
+        {
+          "label": "Betting a life on a lucky streak",
+          "id": "upan:dilemma/windfall-risk",
+          "predicate": "DIAGNOSES"
+        },
+        {
+          "label": "Naciketas and Death",
+          "id": "upan:story/nachiketas",
+          "predicate": "IN_STORY"
+        },
+        {
+          "label": "Vairāgya",
+          "id": "upan:concept/vairagya",
+          "predicate": "TEACHES"
+        }
+      ],
+      "status": "supplementary_successful_receipt_requires_canonical_evidence_validation"
+    }
+  ],
+  "graph_context": [
+    {
+      "receipt_id": "R02",
+      "entity_id": "upan:concept/preyas",
+      "entity_label": "Preyas",
+      "predicate": "DIAGNOSES",
+      "direction": "outgoing",
+      "statement": "Preyas diagnoses Pleasure that scrolls on",
+      "other_label": "Pleasure that scrolls on",
+      "other_id": "upan:dilemma/attention-chapture",
+      "locus": "up:katha.1.1.26",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.1?v=up:katha.1.1.26",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R02",
+      "entity_id": "upan:concept/preyas",
+      "entity_label": "Preyas",
+      "predicate": "CONTRASTS_WITH",
+      "direction": "incoming",
+      "statement": "Śreyas contrasts with Preyas",
+      "other_label": "Śreyas",
+      "other_id": "upan:concept/shreyas",
+      "locus": "up:katha.1.2.1",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.1",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R02",
+      "entity_id": "upan:concept/preyas",
+      "entity_label": "Preyas",
+      "predicate": "DIAGNOSES",
+      "direction": "outgoing",
+      "statement": "Preyas diagnoses Asking a source to say what you hope",
+      "other_label": "Asking a source to say what you hope",
+      "other_id": "upan:dilemma/fabrichated-authority",
+      "locus": "up:katha.1.1.27",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.1?v=up:katha.1.1.27",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R02",
+      "entity_id": "upan:concept/preyas",
+      "entity_label": "Preyas",
+      "predicate": "DIAGNOSES",
+      "direction": "outgoing",
+      "statement": "Preyas diagnoses Betting a life on a lucky streak",
+      "other_label": "Betting a life on a lucky streak",
+      "other_id": "upan:dilemma/windfall-risk",
+      "locus": "up:katha.1.2.2",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.2",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R02",
+      "entity_id": "upan:concept/preyas",
+      "entity_label": "Preyas",
+      "predicate": "TEACHES",
+      "direction": "incoming",
+      "statement": "The Principal Upaniṣads katha.1.1.23 teaches Preyas",
+      "other_label": "The Principal Upaniṣads katha.1.1.23",
+      "other_id": "up:katha.1.1.23",
+      "locus": "up:katha.1.1.23",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.1?v=up:katha.1.1.23",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R03",
+      "entity_id": "upan:concept/shreyas",
+      "entity_label": "Śreyas",
+      "predicate": "CONTRASTS_WITH",
+      "direction": "outgoing",
+      "statement": "Śreyas contrasts with Preyas",
+      "other_label": "Preyas",
+      "other_id": "upan:concept/preyas",
+      "locus": "up:katha.1.2.1",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.1",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R03",
+      "entity_id": "upan:concept/shreyas",
+      "entity_label": "Śreyas",
+      "predicate": "DIAGNOSES",
+      "direction": "outgoing",
+      "statement": "Śreyas diagnoses Wanting agreement, not evaluation",
+      "other_label": "Wanting agreement, not evaluation",
+      "other_id": "upan:dilemma/validation-seeking",
+      "locus": "up:katha.1.2.2",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.2",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R03",
+      "entity_id": "upan:concept/shreyas",
+      "entity_label": "Śreyas",
+      "predicate": "DIAGNOSES",
+      "direction": "outgoing",
+      "statement": "Śreyas diagnoses Betting a life on a lucky streak",
+      "other_label": "Betting a life on a lucky streak",
+      "other_id": "upan:dilemma/windfall-risk",
+      "locus": "up:katha.1.2.2",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.2",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R03",
+      "entity_id": "upan:concept/shreyas",
+      "entity_label": "Śreyas",
+      "predicate": "DIAGNOSES",
+      "direction": "outgoing",
+      "statement": "Śreyas diagnoses Living someone else's choice to keep the peace",
+      "other_label": "Living someone else's choice to keep the peace",
+      "other_id": "upan:dilemma/family-pressure",
+      "locus": "up:katha.1.2.2",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.2",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R03",
+      "entity_id": "upan:concept/shreyas",
+      "entity_label": "Śreyas",
+      "predicate": "DIAGNOSES",
+      "direction": "outgoing",
+      "statement": "Śreyas diagnoses Exhaustion and the right to rest",
+      "other_label": "Exhaustion and the right to rest",
+      "other_id": "upan:dilemma/overwork-rest",
+      "locus": "up:isha.2",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/isha?v=up:isha.2",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "upan:dilemma/attention-chapture",
+      "entity_label": "Pleasure that scrolls on",
+      "predicate": "DIAGNOSES",
+      "direction": "incoming",
+      "statement": "Preyas diagnoses Pleasure that scrolls on",
+      "other_label": "Preyas",
+      "other_id": "upan:concept/preyas",
+      "locus": "up:katha.1.1.26",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.1?v=up:katha.1.1.26",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "upan:dilemma/attention-chapture",
+      "entity_label": "Pleasure that scrolls on",
+      "predicate": "DIAGNOSES",
+      "direction": "incoming",
+      "statement": "Bhūman diagnoses Pleasure that scrolls on",
+      "other_label": "Bhūman",
+      "other_id": "upan:concept/bhuman",
+      "locus": "up:chandogya.7.23.1",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/chandogya.7.23?v=up:chandogya.7.23.1",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "upan:dilemma/attention-chapture",
+      "entity_label": "Pleasure that scrolls on",
+      "predicate": "DIAGNOSES",
+      "direction": "incoming",
+      "statement": "Indriya diagnoses Pleasure that scrolls on",
+      "other_label": "Indriya",
+      "other_id": "upan:concept/indriya",
+      "locus": "up:katha.2.1.1",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.2.1?v=up:katha.2.1.1",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "upan:dilemma/attention-chapture",
+      "entity_label": "Pleasure that scrolls on",
+      "predicate": "DIAGNOSES",
+      "direction": "incoming",
+      "statement": "Pratyag-ātmā diagnoses Pleasure that scrolls on",
+      "other_label": "Pratyag-ātmā",
+      "other_id": "upan:concept/pratyak",
+      "locus": "up:katha.2.1.1",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.2.1?v=up:katha.2.1.1",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "upan:dilemma/attention-chapture",
+      "entity_label": "Pleasure that scrolls on",
+      "predicate": "DIAGNOSES",
+      "direction": "incoming",
+      "statement": "The Principal Upaniṣads chandogya.7.23.1 diagnoses Pleasure that scrolls on",
+      "other_label": "The Principal Upaniṣads chandogya.7.23.1",
+      "other_id": "up:chandogya.7.23.1",
+      "locus": "up:chandogya.7.23.1",
+      "verse_url": "https://visvarupa.pages.dev/explore/upanishads/read/chandogya.7.23?v=up:chandogya.7.23.1",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    }
+  ],
+  "receipt_provenance": [
+    {
+      "receipt_id": "R01",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "up:katha.1.2.1"
+      },
+      "content_sha256": "172b13ed01c25237862e04e4d539fe9b890b763bf61f04da898a801451b1ce88",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R02",
+      "tool_name": "get_entity_network",
+      "arguments": {
+        "entity_id": "upan:concept/preyas",
+        "limit": 5
+      },
+      "content_sha256": "1cca9707fadb0523d09423a5be76d67738d782172aafdf01ee66c74b7238499b",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R03",
+      "tool_name": "get_entity_network",
+      "arguments": {
+        "entity_id": "upan:concept/shreyas",
+        "limit": 5
+      },
+      "content_sha256": "f1b01d9baf16dd1e7bab7d20ca4dce9822630bfde5ec9e242377176e8f171ed0",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R04",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "up:katha.1.2.2"
+      },
+      "content_sha256": "310bafa28d58a7c62d4e55b01d983e1891b6e0dc0ace0fcbb37b02c75fbd47cd",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R05",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "up:katha.1.1.23"
+      },
+      "content_sha256": "356f35180401288c07e84e7803743008b38ee4efaea789f12be6e34420d37cb6",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R06",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "up:katha.1.1.26"
+      },
+      "content_sha256": "40c994da6c2a7382201e26ad62f5461cca619bef49d664afccb2c306f52d3478",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R07",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "up:katha.1.1.27"
+      },
+      "content_sha256": "352292a4d0f28c041fbd832ca3d83a788da477cbbe34c70a850b1496647621fa",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R08",
+      "tool_name": "get_entity_network",
+      "arguments": {
+        "entity_id": "upan:dilemma/attention-chapture",
+        "limit": 5
+      },
+      "content_sha256": "db88eb01d38f6694f00d6626c435c1b764ac47bbe293772cfa87a13fa08f996e",
+      "is_tool_error": false
+    }
+  ]
+}
