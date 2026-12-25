@@ -75,8 +75,8 @@ class Settings(BaseSettings):
     xai_base_url: str = "https://api.x.ai/v1"
     xai_model: str | None = None
     xai_api_key: SecretStr | None = None
-    llm_max_calls: int = Field(default=40, ge=1, le=500)
-    llm_max_total_tokens: int = Field(default=250_000, ge=1_000, le=5_000_000)
+    llm_max_calls: int = Field(default=30, ge=1, le=500)
+    llm_max_total_tokens: int = Field(default=150_000, ge=1_000, le=5_000_000)
     llm_max_output_tokens: int = Field(default=4_000, ge=256, le=64_000)
 
     azure_flux_url: str | None = None
@@ -93,8 +93,8 @@ class Settings(BaseSettings):
     max_animated_scenes: int = Field(default=1, ge=0, le=4)
 
     max_scenes: int = Field(default=8, ge=1, le=40)
-    max_research_rounds: int = Field(default=40, ge=1, le=80)
-    max_research_calls: int = Field(default=40, ge=1, le=120)
+    max_research_rounds: int = Field(default=30, ge=1, le=80)
+    max_research_calls: int = Field(default=30, ge=1, le=120)
     max_revisions: int = Field(default=2, ge=0, le=5)
     max_target_seconds: int = Field(default=90, ge=15, le=600)
 

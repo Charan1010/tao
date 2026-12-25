@@ -251,8 +251,23 @@ def _render_attempt(rev: Path, attempt: Path) -> list[str]:
                 rid = tc.get("receipt_id") or "local"
                 out.append(
                     f"  - {rid} {tc.get('tool')}({args}) "
-                    f"error={tc.get('is_error')} candidates={tc.get('candidate_types', [])}"
+                    f"status={tc.get('status', 'unknown')} error={tc.get('is_error')} "
+                    f"candidates={tc.get('candidate_types', [])}"
                 )
+            for mt in r.get("model_turns", []):
+                out.append(
+                    "  - model_turn "
+                    + json.dumps(
+                        {
+                            "phase": mt.get("phase"),
+                            "usage": mt.get("usage"),
+                            "status": mt.get("status"),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            for lead in r.get("skipped_leads", []):
+                out.append(f"  - skipped_lead {lead.get('locus')}: {lead.get('reason')}")
             for rej in r.get("rejected_references", []):
                 out.append(f"  - rejected tool {rej.get('tool', '?')}: {rej.get('reason', '')}")
     out.append("")
