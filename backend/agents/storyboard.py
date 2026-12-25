@@ -149,7 +149,7 @@ class StoryboardContext(_StrictModel):
 
 
 class DraftTreatment(_StrictModel):
-    concept: str = Field(min_length=1, max_length=500)
+    concept: str = Field(min_length=1)
     palette: str = Field(min_length=1, max_length=240)
     lighting: str = Field(min_length=1, max_length=300)
     continuity: str = Field(min_length=1, max_length=700)
@@ -277,6 +277,7 @@ class StoryboardPlanner:
             shot_ids_normalized = False
             asset_ids_normalized = False
             verse_card_assets_normalized = False
+            hold_reason_normalized = False
             try:
                 payload = json.loads(raw_content)
                 if not isinstance(payload, dict):
@@ -284,6 +285,7 @@ class StoryboardPlanner:
                 shot_ids_normalized = _assign_sequential_shot_ids(payload)
                 asset_ids_normalized = _normalize_asset_ids(payload)
                 verse_card_assets_normalized = _normalize_pure_verse_cards(payload)
+                hold_reason_normalized = _normalize_hold_reason(payload)
                 draft = StoryboardDraft.model_validate(payload)
                 issues = validate_storyboard_draft(draft, context)
             except Exception as exc:  # noqa: BLE001
@@ -299,6 +301,7 @@ class StoryboardPlanner:
                     "shot_ids_normalized": shot_ids_normalized,
                     "asset_ids_normalized": asset_ids_normalized,
                     "verse_card_assets_normalized": verse_card_assets_normalized,
+                    "hold_reason_normalized": hold_reason_normalized,
                     "fatal_issues": [i.model_dump(mode="json") for i in fatals],
                     "all_issues": [i.model_dump(mode="json") for i in issues],
                     "raw_output": raw_content,
@@ -444,6 +447,30 @@ def _normalize_pure_verse_cards(payload: dict[str, Any]) -> bool:
     if len(filtered_assets) != len(assets):
         payload["assets"] = filtered_assets
         changed = True
+    return changed
+
+
+def _normalize_hold_reason(payload: dict[str, Any]) -> bool:
+    shots = payload.get("shots")
+    if not isinstance(shots, list):
+        return False
+    changed = False
+    for shot in shots:
+        if not isinstance(shot, dict):
+            continue
+        hold_reason = shot.get("hold_reason")
+        if not isinstance(hold_reason, str):
+            continue
+        if hold_reason.strip() != "":
+            continue
+        extra_hold_raw = shot.get("extra_hold_seconds")
+        try:
+            extra_hold = float(extra_hold_raw)
+        except (TypeError, ValueError):
+            continue
+        if extra_hold == 0.0:
+            shot["hold_reason"] = None
+            changed = True
     return changed
 
 
@@ -1081,12 +1108,23 @@ def validate_storyboard_draft(
         )
     for beat_id in quote_by_beat:
         count = overlay_counts.get(beat_id, 0)
-        if count != 1:
+        if count < 1:
             issues.append(
                 StoryboardIssue(
                     severity="fatal",
                     code="quote_overlay_count_mismatch",
-                    message=f"beat {beat_id} quote reveal must appear exactly once, found {count}",
+                    message=f"beat {beat_id} quote reveal must appear at least once, found {count}",
+                )
+            )
+        elif count > 1:
+            issues.append(
+                StoryboardIssue(
+                    severity="warning",
+                    code="quote_overlay_repeated",
+                    message=(
+                        f"beat {beat_id} quote reveal appears {count} times; "
+                        "verify repetition is intentional"
+                    ),
                 )
             )
     unique_assets = len(asset_set)
@@ -1165,6 +1203,7 @@ def hydrate_storyboard(
     elapsed = 0.0
     proposed_extra = 0.0
     total_without_extra = 0.0
+    quote_hold_applied_by_beat: set[str] = set()
     for idx, shot in enumerate(draft.shots):
         first_unit = unit_by_id[shot.unit_ids[0]]
         beat_id = first_unit.beat_id
@@ -1178,7 +1217,9 @@ def hydrate_storyboard(
         quote_hold_seconds = 0.0
         overlay = shot.verse_overlay.model_dump(mode="json") if shot.verse_overlay else None
         if shot.verse_overlay and beat.quote_reveal and not beat.quote_reveal.spoken_quote:
-            quote_hold_seconds = float(beat.quote_reveal.desired_hold_seconds)
+            if beat_id not in quote_hold_applied_by_beat:
+                quote_hold_seconds = float(beat.quote_reveal.desired_hold_seconds)
+                quote_hold_applied_by_beat.add(beat_id)
         extra_hold = float(shot.extra_hold_seconds)
         proposed_extra += extra_hold
         shot_total = speech_seconds + pause_seconds + quote_hold_seconds + extra_hold
