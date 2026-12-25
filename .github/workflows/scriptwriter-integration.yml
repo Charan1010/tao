@@ -1,0 +1,78 @@
+name: M3 scriptwriter integration (manual, paid)
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "LLM provider"
+        required: true
+        default: "azure"
+      model:
+        description: "Model name for selected provider"
+        required: true
+        default: "gpt-4.1-mini"
+      fixture:
+        description: "Fixture to run"
+        required: true
+        default: "both"
+      target_seconds:
+        description: "M3 target seconds"
+        required: true
+        default: "90"
+      authorize_paid_calls:
+        description: "Type YES to authorize billed model requests"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  scriptwriter-live:
+    if: ${{ inputs.authorize_paid_calls == 'YES' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LLM_PROVIDER: ${{ inputs.provider }}
+      AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_DEPLOYMENT: ${{ inputs.model }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      GROQ_MODEL: ${{ inputs.model }}
+      GEMINI_MODEL: ${{ inputs.model }}
+      XAI_MODEL: ${{ inputs.model }}
+      LLM_MAX_CALLS: "12"
+      LLM_MAX_TOTAL_TOKENS: "60000"
+      LLM_MAX_OUTPUT_TOKENS: "4000"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Run M3 scriptwriter
+        run: |
+          mkdir -p runs
+          if [ "${{ inputs.provider }}" != "azure" ] && [ "${{ inputs.provider }}" != "ollama" ] && [ "${{ inputs.provider }}" != "groq" ] && [ "${{ inputs.provider }}" != "gemini" ] && [ "${{ inputs.provider }}" != "xai" ]; then
+            echo "Unsupported provider: ${{ inputs.provider }}"
+            exit 1
+          fi
+          uv run python scripts/demo_scriptwriter.py \
+            --llm "${{ inputs.provider }}" \
+            --model "${{ inputs.model }}" \
+            --fixture "${{ inputs.fixture }}" \
+            --target-seconds "${{ inputs.target_seconds }}" \
+            --authorize-paid-calls \
+            --out runs
+      - name: Upload M3 run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.provider }}-m3-scriptwriter-runs-${{ github.run_id }}
+          path: |
+            runs/index.jsonl
+            runs/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14

@@ -26,7 +26,7 @@ Do not send this whole documentation package to the runtime LLM. Use one version
 - Inspect existing Tao code, schemas and architecture before adding a new component; use the existing provider abstraction, artifact storage, revision workflow and human approval boundary.
 - Keep M2 intact. Reuse its receipt validation and evidence package. Do not hardcode these test scriptures or modify the retrieval loop.
 - Build and test the input curation, narrative generation, deterministic quote hydration, validation, draft persistence and inspectable report.
-- Use the 75-second Gita and Katha fixtures first. Make a real judgment of the draft's storytelling quality, not just a green schema test. Review before enabling downstream production.
+- Use the Gita and Katha fixtures first with the M3 pilot target configured to 90 seconds. Make a real judgment of the draft's storytelling quality, not just a green schema test. Review before enabling downstream production.
 - Implement only M3 now. The next stage receives structured story beats; actual voice selection, image generation, camera effects, music and timing assembly are future stages.
 
 **One sentence creative brief:** A thoughtful, visually restrained Indian-philosophy essay that lets a real human dilemma unfold through authenticated ancient words and their present-day meaning, without preaching or fabricating evidence.

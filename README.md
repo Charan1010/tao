@@ -59,8 +59,11 @@ uv run ruff check .                    # lint
 uv run python scripts/check_secrets.py # secret scan of tracked files (prints locations only)
 uv run python scripts/smoke_mcp.py     # live MCP smoke: compatibility + verified bg:2.47 evidence
 uv run python scripts/demo_research.py # context index + planner + research, scripted model, live MCP (free)
-uv run python scripts/demo_scriptwriter.py --fixture gita  # M3 scriptwriter on curated fixture
-uv run python scripts/demo_scriptwriter.py --fixture katha # writes script_context/script/report artifacts
+uv run python scripts/demo_scriptwriter.py --fixture gita --target-seconds 90
+uv run python scripts/demo_scriptwriter.py --fixture katha --target-seconds 90
+#   offline scripted mode (deterministic, no paid calls)
+uv run python scripts/demo_scriptwriter.py --fixture both --llm azure --model gpt-4.1-mini --target-seconds 90 --authorize-paid-calls
+#   manual live mode (paid); never auto-runs in CI
 $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
 #   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
 $env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"
