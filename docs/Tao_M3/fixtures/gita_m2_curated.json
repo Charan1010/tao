@@ -1,0 +1,529 @@
+{
+  "fixture_note": "Curated offline input extracted from actual saved M2 artifact; not raw schema and not hardcoded in production. Evidence IDs are episode-local. Use existing M2 receipt verifier before authorizing supplemental quotes. All original data remains in source artifact.",
+  "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+  "episode_id": "2a002002-f531-454a-9e23-5c430c187efa",
+  "sufficient": false,
+  "scriptwriter_handoff": {
+    "angle": "Explaining the concept of acting without attachment to results (Nishkama Karma) as taught in the Bhagavad Gita for curious beginners.",
+    "claim_to_evidence": [
+      {
+        "claim": "The Bhagavad Gita teaches the concept of Karma Yoga as the path of selfless action, emphasizing acting without attachment to the fruits or results of one's actions (Nishkama Karma).",
+        "rationale": "Multiple key verses (bg:2.47, bg:2.43, bg:12.11, bg:2.39, bg:3.1) explicitly expound the principle of acting without attachment to results, consistent with the angle for curious beginners.",
+        "receipt_ids": [
+          "R06",
+          "R02",
+          "R07",
+          "R03",
+          "R01"
+        ]
+      }
+    ],
+    "essential_missing_claims": [
+      "practical guidance for maintaining equanimity and focus on duty rather than outcomes"
+    ],
+    "nonessential_gaps": [],
+    "original_question": "How can we act without attachment to results according to the Bhagavad Gita?",
+    "questions": [
+      {
+        "findings": [
+          "The Bhagavad Gita teaches the concept of Karma Yoga as the path of selfless action, emphasizing acting without attachment to the fruits or results of one's actions. This concept is also known as niṣkāma karma, meaning \"desireless action.\"\n\nKey points from Bhagavad Gita verses that explain Karma Yoga and acting without attachment:\n\n1. In chapter 2, verse 47 (bg:2.47), Krishna instructs that one's right is to perform one's duty or work only, without attachment to the results. One should not be motivated by the desire for rewards nor detached to the point of inaction:\n   \"Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.\"\n\n2. In chapter 2, verse 43 (bg:2.43), Krishna contrasts those attached to pleasures, power, and the fruits of action with those who act without attachment. The deeply attached are described as being led astray by unwise talk and desires:\n   \"Those deeply attached to pleasure and power, whose discrimination is stolen by flowery speech from the unwise, are full of desires and consider heaven their highest goal.\"\n\n3. In chapter 12, verse 11 (bg:12.11), Krishna advises that even if one cannot fully perform Karma Yoga, taking refuge in Him and abandoning attachment to the results of all actions is a way forward:\n   \"If thou art unable to do even this, then taking refuge in Me, abandon the fruit of all action, self-controlled.\"\n\n4. The wisdom of Yoga in the Gita (bg:2.39) is described as the knowledge by which one breaks free from the bonds of Karma by practice of selfless action and aligning one's intellect (buddhi) and discipline (yoga).\n\n5. Karma Yoga is presented not as an argument against action but the way to engage in the world without being trapped by attachment, fear, or anxiety about results (bg:3.1 is part of the Karma Yoga chapter where this theme arises).\n\nIn summary, Karma Yoga in the Bhagavad Gita is the practice of performing one's duty with full dedication but without attachment to the outcome, thus purifying the heart and freeing the self from the bondage of karma. This is acting with equanimity and spiritual wisdom, a key teaching for beginners seeking to understand how to act without attachment as Krishna instructs Arjuna.\n\nIf you want, I can provide detailed explanations on specific verses or further related concepts such as the role of buddhi (intellect) or tyāga (renunciation). Would you like that?"
+        ],
+        "objective": "Explain the concept of Karma Yoga and acting without attachment in the Bhagavad Gita.",
+        "question_id": "rq01",
+        "remaining_gaps": [],
+        "skipped_leads": [],
+        "status": "answered",
+        "supports": [
+          {
+            "rationale": "Bhagavad Gita 2.47 clearly teaches the key Karma Yoga principle of acting without attachment to the fruits of action, emphasizing right to work but not to fruits.",
+            "receipt_id": "R06"
+          },
+          {
+            "rationale": "Bhagavad Gita 2.43 explains the mindset of attachment to results and contrasts it with niṣkāma karma (desireless action).",
+            "receipt_id": "R02"
+          },
+          {
+            "rationale": "Bhagavad Gita 12.11 advises abandoning attachment to results by taking refuge in Krishna, reinforcing Karma Yoga.",
+            "receipt_id": "R07"
+          },
+          {
+            "rationale": "Bhagavad Gita 2.39 relates the wisdom of Yoga to breaking karma bondage through right understanding and detachment.",
+            "receipt_id": "R03"
+          },
+          {
+            "rationale": "Bhagavad Gita 3.1 is the opening verse of the Karma Yoga chapter, introducing the theme of action and wisdom and setting the scene for Karma Yoga teachings.",
+            "receipt_id": "R01"
+          }
+        ]
+      },
+      {
+        "findings": [
+          "Key Bhagavad Gita verses that describe how to act without attachment to results (the concept of Nishkama Karma or Karma Yoga) for curious beginners are:\n\n1. Bhagavad Gita 2.47:\n\"Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.\"\n— This verse teaches that one’s focus should be on performing their duty or action itself, without craving or attachment to the outcomes or rewards of that action.\n\n2. Bhagavad Gita 2.43:\n\"Those deeply attached to pleasure and power, whose discrimination is stolen away by flowery words from the unwise, are full of desires and consider heaven their highest goal.\"\n— This contrasts attachment to results and pleasures with acting with a clear, unattached mind.\n\n3. Bhagavad Gita 12.11:\n\"If thou art unable to do even this, then taking refuge in Me, abandon the fruit of all action, self-controlled.\"\n— Krishna advises that even if one cannot fully practice Karma Yoga, they should abandon attachment to the results and take refuge in the divine.\n\n4. Bhagavad Gita 2.39:\n\"The wisdom of Self-realisation has been declared unto thee. Hearken thou now to the wisdom of Yoga, endued with which, O son of Prithâ, thou shalt break through the bonds of Karma.\"\n— This verse introduces Yoga as a wisdom path that frees one from the binding effects of karma by practicing without attachment.\n\n5. Bhagavad Gita 3.1:\n\" If, O Janârdana, according to Thee, knowledge is superior to action, why then, O Keshava, dost Thou engage me in this terrible action?\"\n— This verse arises in the Karma Yoga chapter, where Krishna explains the necessity of action without attachment rather than renunciation.\n\nIn summary, the Bhagavad Gita stresses performing one’s duties sincerely without fixation on results and teaches that detachment from outcomes purifies the heart and leads to liberation. Acting without attachment (Nishkama Karma) is the essence of Karma Yoga as taught by Krishna to Arjuna.\n\nIf you want, I can provide the exact Sanskrit and English translations of these verses or further beginner-friendly explanations on this teaching. Would you prefer that?"
+        ],
+        "objective": "Identify key verses in the Bhagavad Gita that describe how to act without attachment to results.",
+        "question_id": "rq02",
+        "remaining_gaps": [],
+        "skipped_leads": [
+          {
+            "locus": "bg:12.12",
+            "reason": "considered not necessary"
+          },
+          {
+            "locus": "bg:12.6",
+            "reason": "considered not necessary"
+          },
+          {
+            "locus": "bg:13.25",
+            "reason": "considered not necessary"
+          },
+          {
+            "locus": "bg:14.16",
+            "reason": "considered not necessary"
+          },
+          {
+            "locus": "bg:14.9",
+            "reason": "considered not necessary"
+          }
+        ],
+        "status": "answered",
+        "supports": [
+          {
+            "rationale": "Bhagavad Gita 2.47 explicitly teaches acting without attachment to the fruits of actions, which defines Nishkama Karma.",
+            "receipt_id": "R06"
+          },
+          {
+            "rationale": "Bhagavad Gita 2.43 contrasts attachment to results with wise detachment, providing context for acting without attachment.",
+            "receipt_id": "R02"
+          },
+          {
+            "rationale": "Bhagavad Gita 12.11 advises abandonment of attachment to the results and seeking refuge, supporting the concept.",
+            "receipt_id": "R07"
+          },
+          {
+            "rationale": "Bhagavad Gita 2.39 introduces Yoga as a means to break bonds of Karma by acting with detachment.",
+            "receipt_id": "R03"
+          },
+          {
+            "rationale": "Bhagavad Gita 3.1 frames the need for action without attachment balancing knowledge and action.",
+            "receipt_id": "R01"
+          }
+        ]
+      },
+      {
+        "findings": [],
+        "objective": "Describe the practical guidance the Bhagavad Gita offers for maintaining equanimity and focus on duty rather than outcomes.",
+        "question_id": "rq03",
+        "remaining_gaps": [
+          "Discovery stopped to preserve finalization reserve"
+        ],
+        "skipped_leads": [],
+        "status": "budget_limited",
+        "supports": []
+      }
+    ],
+    "readiness": "partial_budget_limited",
+    "target_seconds": 75,
+    "topic": "How can we act without attachment to results according to the Bhagavad Gita?",
+    "verified_evidence_ids": [
+      "E01",
+      "E02",
+      "E03",
+      "E04",
+      "E05"
+    ]
+  },
+  "evidence": [
+    {
+      "context": null,
+      "english_translation": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+      "evidence_id": "E01",
+      "interpretation": null,
+      "locus": "bg:2.47",
+      "original_text": "कर्मण्येवाधिकारस्ते मा फलेषु कदाचन । मा कर्मफलहेतुर्भूर्मा ते सङ्गोऽस्त्वकर्मणि ॥",
+      "original_text_iast": "karmaṇyevādhikāraste mā phaleṣu kadācana | mā karmaphalaheturbhūrmā te saṅgo’stvakarmaṇi ||",
+      "original_text_license": "Unlicense",
+      "original_text_source": "The Gita Initiative: gita/gita",
+      "receipt_id": "R06",
+      "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+      "speaker": "Śrī Kṛṣṇa",
+      "translation_alignment": "verse",
+      "translation_license": "Public domain (published 1909)",
+      "translation_status": "auto",
+      "translator": "Swami Swarupananda",
+      "verification_status": "verified_quote",
+      "work": "Bhagavad Gītā"
+    },
+    {
+      "context": null,
+      "english_translation": "O Pârtha, no set determination is formed in the minds of those that are deeply attached to pleasure and power, and whose discrimination is stolen away by the flowery words of the unwise, who are full of desires and look upon heaven as their highest goal and who, taking pleasure in the panegyric words of the Vedas, declare that there is nothing else. Their (flowery) words are exuberant with various specific, rites as the means to pleasure and power and are the causes of (new) births as the result of their works (performed with desire).",
+      "evidence_id": "E02",
+      "interpretation": null,
+      "locus": "bg:2.43",
+      "original_text": "कामात्मानः स्वर्गपरा जन्मकर्मफलप्रदाम् । क्रियाविशेषबहुलां भोगैश्वर्यगतिं प्रति ॥",
+      "original_text_iast": "kāmātmānaḥ svargaparā janmakarmaphalapradām | kriyāviśeṣabahulāṃ bhogaiśvaryagatiṃ prati ||",
+      "original_text_license": "Unlicense",
+      "original_text_source": "The Gita Initiative: gita/gita",
+      "receipt_id": "R02",
+      "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.43",
+      "speaker": "Śrī Kṛṣṇa",
+      "translation_alignment": "verse",
+      "translation_license": "Public domain (published 1909)",
+      "translation_status": "auto",
+      "translator": "Swami Swarupananda",
+      "verification_status": "verified_quote",
+      "work": "Bhagavad Gītā"
+    },
+    {
+      "context": null,
+      "english_translation": "If thou art unable to do even this, then taking refuge in Me, abandon the fruit of all action, self-controlled.",
+      "evidence_id": "E03",
+      "interpretation": null,
+      "locus": "bg:12.11",
+      "original_text": "अथैतदप्यशक्तोऽसि कर्तुं मद्योगमाश्रितः । सर्वकर्मफलत्यागं ततः कुरु यतात्मवान् ॥",
+      "original_text_iast": "athaitadapyaśakto’si kartuṃ madyogamāśritaḥ | sarvakarmaphalatyāgaṃ tataḥ kuru yatātmavān ||",
+      "original_text_license": "Unlicense",
+      "original_text_source": "The Gita Initiative: gita/gita",
+      "receipt_id": "R07",
+      "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/12?v=bg:12.11",
+      "speaker": "Śrī Kṛṣṇa",
+      "translation_alignment": "verse",
+      "translation_license": "Public domain (published 1909)",
+      "translation_status": "auto",
+      "translator": "Swami Swarupananda",
+      "verification_status": "verified_quote",
+      "work": "Bhagavad Gītā"
+    },
+    {
+      "context": null,
+      "english_translation": "The wisdom of Self-realisation has been declared unto thee. Hearken thou now to the wisdom of Yoga, endued with which, O son of Prithâ, thou shalt break through the bonds of Karma.",
+      "evidence_id": "E04",
+      "interpretation": null,
+      "locus": "bg:2.39",
+      "original_text": "एषा तेऽभिहिता सांख्ये बुद्धिर्योगे त्विमां श्रृणु । बुद्ध्यायुक्तो यया पार्थ कर्मबन्धं प्रहास्यसि ॥",
+      "original_text_iast": "eṣā te’bhihitā sāṃkhye buddhiryoge tvimāṃ śrṛṇu | buddhyāyukto yayā pārtha karmabandhaṃ prahāsyasi ||",
+      "original_text_license": "Unlicense",
+      "original_text_source": "The Gita Initiative: gita/gita",
+      "receipt_id": "R03",
+      "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.39",
+      "speaker": "Śrī Kṛṣṇa",
+      "translation_alignment": "verse",
+      "translation_license": "Public domain (published 1909)",
+      "translation_status": "auto",
+      "translator": "Swami Swarupananda",
+      "verification_status": "verified_quote",
+      "work": "Bhagavad Gītā"
+    },
+    {
+      "context": null,
+      "english_translation": "If, O Janârdana, according to Thee, knowledge is superior to action, why then, O Keshava, dost Thou engage me in this terrible action?",
+      "evidence_id": "E05",
+      "interpretation": null,
+      "locus": "bg:3.1",
+      "original_text": "ज्यायसी चेत्कर्मणस्ते मता बुद्धिर्जनार्दन । तत्किं कर्मणि घोरे मां नियोजयसि केशव ॥",
+      "original_text_iast": "jyāyasī cetkarmaṇaste matā buddhirjanārdana | tatkiṃ karmaṇi ghore māṃ niyojayasi keśava ||",
+      "original_text_license": "Unlicense",
+      "original_text_source": "The Gita Initiative: gita/gita",
+      "receipt_id": "R01",
+      "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/3?v=bg:3.1",
+      "speaker": "Arjuna",
+      "translation_alignment": "verse",
+      "translation_license": "Public domain (published 1909)",
+      "translation_status": "auto",
+      "translator": "Swami Swarupananda",
+      "verification_status": "verified_quote",
+      "work": "Bhagavad Gītā"
+    }
+  ],
+  "supplementary_retrieved_passages": [
+    {
+      "receipt_id": "R04",
+      "content_sha256": "45ff194553d637dd5e02c2ec018f4d86428cec8f8cea04e1ee117861f0c14772",
+      "locus": "bg:1.15",
+      "label": "Bhagavad Gītā 1.15",
+      "speaker": {
+        "speaker": "Sañjaya",
+        "addressee": null,
+        "narrated_within": null,
+        "depth": null,
+        "segment": null
+      },
+      "book": "Arjunaviṣāda Yoga",
+      "original_text": "पाञ्चजन्यं हृषीकेशो देवदत्तं धनंजयः । पौण्ड्रं दध्मौ महाशङ्खं भीमकर्मा वृकोदरः ॥",
+      "iast": "pāñcajanyaṃ hṛṣīkeśo devadattaṃ dhanaṃjayaḥ | pauṇḍraṃ dadhmau mahāśaṅkhaṃ bhīmakarmā vṛkodaraḥ ||",
+      "original_source": "The Gita Initiative: gita/gita",
+      "original_license": "Unlicense",
+      "translation": "Hrishikesha blew the Pânchajanya, Dhananjaya, the Devadatta, and Vrikodara, the doer of terrific deeds, his large conch Paundra.",
+      "alignment": "verse",
+      "translator": "Swami Swarupananda",
+      "translation_status": "auto",
+      "translation_license": "Public domain (published 1909)",
+      "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/1?v=bg:1.15",
+      "linked_entities": [
+        {
+          "label": "Śrī Kṛṣṇa",
+          "id": "gita:person/krishna",
+          "predicate": "MENTIONS_CHARACTER"
+        },
+        {
+          "label": "Arjuna",
+          "id": "gita:person/arjuna",
+          "predicate": "MENTIONS_CHARACTER"
+        },
+        {
+          "label": "Bhīma",
+          "id": "gita:person/bhima",
+          "predicate": "MENTIONS_CHARACTER"
+        },
+        {
+          "label": "karma",
+          "id": "gita:concept/karma",
+          "predicate": "MENTIONS_CONCEPT"
+        },
+        {
+          "label": "Sañjaya",
+          "id": "gita:person/sanjaya",
+          "predicate": "SPOKE"
+        }
+      ],
+      "status": "supplementary_successful_receipt_requires_canonical_evidence_validation"
+    }
+  ],
+  "graph_context": [
+    {
+      "receipt_id": "R05",
+      "entity_id": "gita:concept/nishkama-karma",
+      "entity_label": "niṣkāma karma",
+      "predicate": "ANTIDOTE_TO",
+      "direction": "outgoing",
+      "statement": "niṣkāma karma antidote to bhaya",
+      "other_label": "bhaya",
+      "other_id": "gita:emotion/bhaya",
+      "locus": "bg:2.47",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R05",
+      "entity_id": "gita:concept/nishkama-karma",
+      "entity_label": "niṣkāma karma",
+      "predicate": "ANTIDOTE_TO",
+      "direction": "outgoing",
+      "statement": "niṣkāma karma antidote to cintā",
+      "other_label": "cintā",
+      "other_id": "gita:emotion/chinta",
+      "locus": "bg:2.47",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R05",
+      "entity_id": "gita:concept/nishkama-karma",
+      "entity_label": "niṣkāma karma",
+      "predicate": "RESOLVED_THROUGH",
+      "direction": "incoming",
+      "statement": "Fear of Failure & Outcome Anxiety resolved through niṣkāma karma",
+      "other_label": "Fear of Failure & Outcome Anxiety",
+      "other_id": "gita:dilemma/outcome-anxiety",
+      "locus": "bg:2.47",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R05",
+      "entity_id": "gita:concept/nishkama-karma",
+      "entity_label": "niṣkāma karma",
+      "predicate": "EXPOUNDS",
+      "direction": "incoming",
+      "statement": "Bhagavad Gītā 2 · Sāṅkhya Yoga expounds niṣkāma karma",
+      "other_label": "Bhagavad Gītā 2 · Sāṅkhya Yoga",
+      "other_id": "gita:text/adhyaya-2",
+      "locus": "bg:2.43",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.43",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R05",
+      "entity_id": "gita:concept/nishkama-karma",
+      "entity_label": "niṣkāma karma",
+      "predicate": "MENTIONS_CONCEPT",
+      "direction": "incoming",
+      "statement": "Bhagavad Gītā 12.11 mentions concept niṣkāma karma",
+      "other_label": "Bhagavad Gītā 12.11",
+      "other_id": "bg:12.11",
+      "locus": "bg:12.11",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/12?v=bg:12.11",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "gita:concept/karma",
+      "entity_label": "karma",
+      "predicate": "MENTIONS_CONCEPT",
+      "direction": "incoming",
+      "statement": "Bhagavad Gītā 12.12 mentions concept karma",
+      "other_label": "Bhagavad Gītā 12.12",
+      "other_id": "bg:12.12",
+      "locus": "bg:12.12",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/12?v=bg:12.12",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "gita:concept/karma",
+      "entity_label": "karma",
+      "predicate": "MENTIONS_CONCEPT",
+      "direction": "incoming",
+      "statement": "Bhagavad Gītā 12.6 mentions concept karma",
+      "other_label": "Bhagavad Gītā 12.6",
+      "other_id": "bg:12.6",
+      "locus": "bg:12.6",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/12?v=bg:12.6",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "gita:concept/karma",
+      "entity_label": "karma",
+      "predicate": "MENTIONS_CONCEPT",
+      "direction": "incoming",
+      "statement": "Bhagavad Gītā 13.25 mentions concept karma",
+      "other_label": "Bhagavad Gītā 13.25",
+      "other_id": "bg:13.25",
+      "locus": "bg:13.25",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/13?v=bg:13.25",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "gita:concept/karma",
+      "entity_label": "karma",
+      "predicate": "MENTIONS_CONCEPT",
+      "direction": "incoming",
+      "statement": "Bhagavad Gītā 14.16 mentions concept karma",
+      "other_label": "Bhagavad Gītā 14.16",
+      "other_id": "bg:14.16",
+      "locus": "bg:14.16",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/14?v=bg:14.16",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    },
+    {
+      "receipt_id": "R08",
+      "entity_id": "gita:concept/karma",
+      "entity_label": "karma",
+      "predicate": "MENTIONS_CONCEPT",
+      "direction": "incoming",
+      "statement": "Bhagavad Gītā 14.9 mentions concept karma",
+      "other_label": "Bhagavad Gītā 14.9",
+      "other_id": "bg:14.9",
+      "locus": "bg:14.9",
+      "verse_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/14?v=bg:14.9",
+      "review": false,
+      "status": "graph_context_not_scripture_quotation",
+      "graph_attribution": "Viśvarūpa",
+      "graph_license": "CC BY 4.0"
+    }
+  ],
+  "receipt_provenance": [
+    {
+      "receipt_id": "R01",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "bg:3.1"
+      },
+      "content_sha256": "4f1b3158f696ed7897e4a222d541b335d59c1ed9bde80c66edb3ee37941f8fa0",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R02",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "bg:2.43"
+      },
+      "content_sha256": "cc6e067f11a8f4bd4630114c37e810c93a9d8c385e15fce6217bca7f3e75337d",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R03",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "bg:2.39"
+      },
+      "content_sha256": "2267e478802f409b0f833dde4d00a331356f0fdb4ad0c129fdaec3daf4cca84a",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R04",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "bg:1.15"
+      },
+      "content_sha256": "45ff194553d637dd5e02c2ec018f4d86428cec8f8cea04e1ee117861f0c14772",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R05",
+      "tool_name": "get_entity_network",
+      "arguments": {
+        "entity_id": "gita:concept/nishkama-karma",
+        "limit": 5
+      },
+      "content_sha256": "d6cc83fc957bced9b8874e26a977ad5d351b4378a68b57616a86741c62247d36",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R06",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "bg:2.47"
+      },
+      "content_sha256": "bec5f00cac7d407b07e0c483bbff7cdadf55fdae51d2fe120c17372b95cfe317",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R07",
+      "tool_name": "get_verse",
+      "arguments": {
+        "locus": "bg:12.11"
+      },
+      "content_sha256": "c18893ae5552a074730c9eb083289074a2328679261a62808148d7f574564e06",
+      "is_tool_error": false
+    },
+    {
+      "receipt_id": "R08",
+      "tool_name": "get_entity_network",
+      "arguments": {
+        "entity_id": "gita:concept/karma",
+        "limit": 5
+      },
+      "content_sha256": "c1304a8020d1943174819d21724ce2438ecb608dfbe9421d7e79306a0f482964",
+      "is_tool_error": false
+    }
+  ]
+}
