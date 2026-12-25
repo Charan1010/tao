@@ -217,6 +217,12 @@ class ResearchLimits:
     max_tool_calls: int = 40
     per_question_max_tool_calls: int = 10
     reserve_calls_per_remaining_question: int = 1
+    max_llm_calls: int = 30
+    max_llm_total_tokens: int = 150_000
+    protected_finalization_calls: int = 3
+    protected_finalization_tokens: int = 25_000
+    estimated_research_output_tokens: int = 1_200
+    estimated_finalization_output_tokens: int = 1_600
     max_tool_result_chars: int = 3000
     max_evidence: int = 8
 
@@ -235,8 +241,41 @@ class ResearchResult:
     transcript: list[Message] = field(default_factory=list)
     assessments: list[dict[str, Any]] = field(default_factory=list)
     question_reports: list[dict[str, Any]] = field(default_factory=list)
+    original_question: str = ""
+    topic: str = ""
+    angle: str = ""
+    target_seconds: int = 0
 
     def evidence_document(self) -> dict[str, Any]:
+        handoff_questions: list[dict[str, Any]] = []
+        claim_map: list[dict[str, Any]] = []
+        for report in self.question_reports:
+            assessment = report.get("assessment") or {}
+            findings = [str(x) for x in report.get("assistant_findings", []) if str(x).strip()]
+            handoff_questions.append(
+                {
+                    "question_id": report.get("question_id"),
+                    "objective": report.get("objective"),
+                    "status": assessment.get("status"),
+                    "findings": findings,
+                    "supports": assessment.get("supports", []),
+                    "remaining_gaps": assessment.get("remaining_gaps", []),
+                    "skipped_leads": report.get("skipped_leads", []),
+                }
+            )
+            for sup in assessment.get("supports", []):
+                claim_map.append(
+                    {
+                        "question_id": report.get("question_id"),
+                        "receipt_id": sup.get("receipt_id"),
+                        "rationale": sup.get("rationale"),
+                    }
+                )
+        readiness = (
+            "ready_for_scripting"
+            if self.sufficient
+            else ("partial_budget_limited" if self.budget_exhausted else "partial_needs_review")
+        )
         return {
             "sufficient": self.sufficient,
             "notes": self.notes,
@@ -249,6 +288,23 @@ class ResearchResult:
             },
             "llm_usage": vars(self.usage),
             "assessments": self.assessments,
+            "research_archive": {
+                "original_question": self.original_question,
+                "topic": self.topic,
+                "angle": self.angle,
+                "target_seconds": self.target_seconds,
+                "question_reports": self.question_reports,
+            },
+            "scriptwriter_handoff": {
+                "original_question": self.original_question,
+                "topic": self.topic,
+                "angle": self.angle,
+                "target_seconds": self.target_seconds,
+                "questions": handoff_questions,
+                "claim_to_evidence": claim_map,
+                "verified_evidence_ids": [e.evidence_id for e in self.evidence],
+                "readiness": readiness,
+            },
         }
 
 
@@ -324,6 +380,9 @@ class ResearchAgent:
         self.usage = Usage()
         self._seen_calls: dict[str, ToolReceipt] = {}
         self._empty_search_signatures: dict[str, int] = {}
+        self._episode_registry = self._candidate_registry()
+        self._retrieved_verses: dict[str, str] = {}
+        self._call_outcomes: dict[str, str] = {}
 
     async def _complete(self, messages: list[Message], **kwargs: Any) -> LlmResponse:
         response = await self._llm.complete(messages, **kwargs)
@@ -401,6 +460,113 @@ class ResearchAgent:
     @staticmethod
     def _tool_kind(entry: dict[str, Any]) -> str:
         return str(entry.get("kind") or entry.get("type") or "").strip().lower()
+
+    @staticmethod
+    def _normalize_value(value: Any) -> Any:
+        if isinstance(value, str):
+            return " ".join(value.strip().split())
+        if isinstance(value, list):
+            return [ResearchAgent._normalize_value(v) for v in value]
+        if isinstance(value, dict):
+            return {k: ResearchAgent._normalize_value(v) for k, v in sorted(value.items())}
+        return value
+
+    def _call_key(self, name: str, validated: dict[str, Any]) -> str:
+        normalized = self._normalize_value(validated)
+        if isinstance(normalized, dict):
+            for key in ("query", "text", "kind", "corpus", "locus", "entity_id", "concept"):
+                if key in normalized and isinstance(normalized[key], str):
+                    normalized[key] = normalized[key].lower()
+        return name + json.dumps(normalized, sort_keys=True, ensure_ascii=False)
+
+    def _llm_tokens_used(self) -> int:
+        return self.usage.input_tokens + self.usage.output_tokens
+
+    def _remaining_llm_budget(self) -> dict[str, int]:
+        used_tokens = self._llm_tokens_used()
+        return {
+            "calls_remaining": max(0, self._limits.max_llm_calls - self.usage.calls),
+            "tokens_remaining": max(0, self._limits.max_llm_total_tokens - used_tokens),
+            "calls_used": self.usage.calls,
+            "tokens_used": used_tokens,
+        }
+
+    def _estimated_input_tokens(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        response_schema: tuple[str, dict[str, Any]] | None = None,
+    ) -> int:
+        payload = {"messages": messages, "tools": tools or [], "schema": response_schema}
+        chars = len(json.dumps(payload, ensure_ascii=False))
+        return max(1, chars // 4)
+
+    def _can_make_model_call(
+        self,
+        *,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        response_schema: tuple[str, dict[str, Any]] | None = None,
+        estimated_output_tokens: int,
+        preserve_finalization_reserve: bool,
+    ) -> bool:
+        remaining = self._remaining_llm_budget()
+        input_estimate = self._estimated_input_tokens(messages, tools, response_schema)
+        calls_after = remaining["calls_remaining"] - 1
+        tokens_after = remaining["tokens_remaining"] - (input_estimate + estimated_output_tokens)
+        if calls_after < 0 or tokens_after < 0:
+            return False
+        if preserve_finalization_reserve:
+            if calls_after < self._limits.protected_finalization_calls:
+                return False
+            if tokens_after < self._limits.protected_finalization_tokens:
+                return False
+        return True
+
+    def _history_compact(self, messages: list[Message], *, max_messages: int = 28) -> list[Message]:
+        if len(messages) <= max_messages:
+            return messages
+        if len(messages) <= 2:
+            return messages
+        head = messages[:2]
+        tail = list(messages[2:])
+        while len(head) + len(tail) > max_messages and tail:
+            dropped = tail.pop(0)
+            if dropped.get("role") == "assistant":
+                while tail and tail[0].get("role") == "tool":
+                    tail.pop(0)
+        return [*head, *tail]
+
+    def _registry_snapshot(self) -> dict[str, Any]:
+        return {
+            "entities": sorted(self._episode_registry["entity_id"])[:10],
+            "hubs": sorted(self._episode_registry["concept_or_hub"])[:10],
+            "karma_chains": sorted(self._episode_registry["karma_chain"])[:8],
+            "verse_loci": sorted(self._episode_registry["verse_locus"])[:12],
+            "retrieved_loci": sorted(self._retrieved_verses)[:12],
+        }
+
+    def _merged_registry(self, question_registry: dict[str, set[str]]) -> dict[str, set[str]]:
+        return {
+            key: set(question_registry.get(key, set()))
+            | set(self._episode_registry.get(key, set()))
+            for key in self._episode_registry
+        }
+
+    def _turn_context_message(
+        self, rq: ResearchPlan.ResearchQuestion, q_report: dict[str, Any]
+    ) -> str:
+        budget = self._remaining_llm_budget()
+        return "Turn context:\n" + json.dumps(
+            {
+                "objective": {"id": rq.id, "text": rq.objective},
+                "budget": budget,
+                "registry": self._registry_snapshot(),
+                "known_search_terms": q_report.get("search_terms", []),
+                "known_lookup_queries": q_report.get("lookup_queries", []),
+            },
+            ensure_ascii=False,
+        )
 
     def _extract_candidates(self, result: ToolCallResult) -> list[dict[str, str]]:
         candidates: list[dict[str, str]] = []
@@ -504,8 +670,29 @@ class ResearchAgent:
         schema = ("question_assessment", strict_json_schema(QuestionAssessment))
         convo = [*messages, {"role": "user", "content": ASSESS_PROMPT}]
         for _ in range(2):
+            if not self._can_make_model_call(
+                messages=convo,
+                response_schema=schema,
+                estimated_output_tokens=self._limits.estimated_finalization_output_tokens,
+                preserve_finalization_reserve=False,
+            ):
+                return QuestionAssessment(
+                    question_id=question_id,
+                    resolved=True,
+                    status="budget_limited",
+                    supports=[],
+                    remaining_gaps=["LLM reserve exhausted before assessment could run"],
+                    next_search_terms=[],
+                    confidence_relevance=0.0,
+                    confidence_coverage=0.0,
+                    notes="[harness] assessment skipped due to finalization budget",
+                )
             try:
-                response = await self._complete(convo, response_schema=schema)
+                response = await self._complete(
+                    convo,
+                    response_schema=schema,
+                    max_output_tokens=self._limits.estimated_finalization_output_tokens,
+                )
             except LlmBudgetExceeded:
                 return QuestionAssessment(
                     question_id=question_id,
@@ -646,7 +833,12 @@ class ResearchAgent:
                 "tool_calls": [],
                 "candidates": [],
                 "rejected_references": [],
+                "assistant_findings": [],
+                "model_turns": [],
+                "skipped_leads": [],
             }
+            discovered_loci: set[str] = set()
+            fetched_loci: set[str] = set(self._retrieved_verses)
             q_assessment = QuestionAssessment(
                 question_id=rq.id,
                 resolved=False,
@@ -663,14 +855,39 @@ class ResearchAgent:
                 and calls_used < total_tool_budget
                 and question_calls_used < question_tool_budget
             ):
+                q_messages = self._history_compact(q_messages)
                 rounds += 1
                 available_tools = (
                     [EntityCatalogue.tool_definition()]
                     if first_discovery_turn
                     else [EntityCatalogue.tool_definition(), *self._mcp.function_definitions()]
                 )
+                turn_context = {"role": "user", "content": self._turn_context_message(rq, q_report)}
+                turn_messages = [*q_messages, turn_context]
+                if not self._can_make_model_call(
+                    messages=turn_messages,
+                    tools=available_tools,
+                    estimated_output_tokens=self._limits.estimated_research_output_tokens,
+                    preserve_finalization_reserve=True,
+                ):
+                    budget_exhausted = True
+                    q_assessment = q_assessment.model_copy(
+                        update={
+                            "resolved": True,
+                            "status": "budget_limited",
+                            "remaining_gaps": [
+                                "Discovery stopped to preserve finalization reserve"
+                            ],
+                            "notes": "[harness] reserved finalization budget reached",
+                        }
+                    )
+                    break
                 try:
-                    response = await self._complete(q_messages, tools=available_tools)
+                    response = await self._complete(
+                        turn_messages,
+                        tools=available_tools,
+                        max_output_tokens=self._limits.estimated_research_output_tokens,
+                    )
                 except LlmBudgetExceeded:
                     budget_exhausted = True
                     q_assessment = q_assessment.model_copy(
@@ -695,7 +912,16 @@ class ResearchAgent:
                         }
                     )
                     break
+                q_report["model_turns"].append(
+                    {
+                        "phase": "research",
+                        "usage": vars(response.usage),
+                        "finish_reason": response.finish_reason,
+                    }
+                )
                 q_messages.append(response.assistant_message())
+                if response.content and not response.tool_calls:
+                    q_report["assistant_findings"].append(response.content.strip()[:4000])
                 if not response.tool_calls:
                     first_discovery_turn = False
                     try:
@@ -710,6 +936,43 @@ class ResearchAgent:
                     except ValidationError:
                         q_assessment = await self._assess_question(
                             rq.id, q_messages, self._limits.max_evidence
+                        )
+                    q_report["model_turns"].append(
+                        {
+                            "phase": "assessment",
+                            "status": q_assessment.status,
+                            "supports": [s.receipt_id for s in q_assessment.supports],
+                        }
+                    )
+                    unexplored_loci = sorted(discovered_loci - fetched_loci)
+                    if (
+                        q_assessment.status == "answered"
+                        and unexplored_loci
+                        and (plan.target_seconds >= 120 or q_assessment.confidence_coverage < 0.75)
+                        and calls_used < total_tool_budget
+                        and question_calls_used < question_tool_budget
+                    ):
+                        leads = unexplored_loci[:3]
+                        q_messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Before concluding, explicitly evaluate these relevant "
+                                    "unexplored verse loci and either fetch them or justify "
+                                    f"skipping: {leads}"
+                                ),
+                            }
+                        )
+                        q_assessment = q_assessment.model_copy(
+                            update={
+                                "resolved": False,
+                                "status": "needs_more_research",
+                                "remaining_gaps": [
+                                    "Unexplored relevant verse loci must be evaluated before "
+                                    "completion"
+                                ],
+                                "next_search_terms": leads,
+                            }
                         )
                     if q_assessment.resolved:
                         break
@@ -762,12 +1025,18 @@ class ResearchAgent:
                         call_name,
                         call_args,
                         call_error,
-                    ) = await self._execute(call, q_registry)
+                    ) = await self._execute(call, self._merged_registry(q_registry))
                     calls_used += executed
                     question_calls_used += executed
                     q_messages.append(tool_result_message(call.id, text))
                     q_report["candidates"].extend(cands)
                     self._register_candidates(q_registry, cands)
+                    self._register_candidates(self._episode_registry, cands)
+                    for cand in cands:
+                        if cand.get("type") == "verse_locus" and cand.get("source") not in {
+                            "get_verse"
+                        }:
+                            discovered_loci.add(cand["value"])
                     q_report["tool_calls"].append(
                         {
                             "receipt_id": receipt.receipt_id if receipt else None,
@@ -776,8 +1045,22 @@ class ResearchAgent:
                             "is_error": call_error if receipt is None else receipt.is_tool_error,
                             "latency_ms": receipt.latency_ms if receipt else None,
                             "candidate_types": sorted({c["type"] for c in cands}),
+                            "status": (
+                                "cached"
+                                if (not executed and receipt is not None)
+                                else (
+                                    "live"
+                                    if executed
+                                    else ("local" if call_name == "lookup_entities" else "refused")
+                                )
+                            ),
                         }
                     )
+                    if call_name == "get_verse" and receipt and not receipt.is_tool_error:
+                        locus = str(call_args.get("locus", "")).strip()
+                        if locus:
+                            fetched_loci.add(locus)
+                            self._retrieved_verses.setdefault(locus, receipt.receipt_id)
                     if call_name == "search_canon":
                         query = str(call_args.get("query", "")).strip()
                         if query:
@@ -803,6 +1086,16 @@ class ResearchAgent:
                 selected_receipts.append(sup.receipt_id)
             if q_assessment.status == "answered" and q_assessment.supports:
                 completed_questions += 1
+            pending_leads = sorted(discovered_loci - fetched_loci)
+            if pending_leads:
+                reason = (
+                    "budget-limited"
+                    if q_assessment.status == "budget_limited"
+                    else "considered not necessary"
+                )
+                q_report["skipped_leads"] = [
+                    {"locus": locus, "reason": reason} for locus in pending_leads[:8]
+                ]
             q_report["assessment"] = q_assessment.model_dump(mode="json")
             q_report["search_terms"] = list(dict.fromkeys(q_report["search_terms"]))
             q_report["lookup_queries"] = list(dict.fromkeys(q_report["lookup_queries"]))
@@ -829,6 +1122,11 @@ class ResearchAgent:
         has_quote = any(e.verification_status == "verified_quote" for e in evidence)
         essential_count = len(plan.research_questions)
         sufficient = completed_questions >= essential_count and has_quote and not budget_exhausted
+        assessed_supports = sum(
+            len(a.get("supports", [])) for a in assessments if a.get("status") == "answered"
+        )
+        if plan.target_seconds >= 120 and len(evidence) < 2 and assessed_supports < 2:
+            sufficient = False
         notes: list[str] = []
         if not has_quote:
             notes.append("[harness] No verified quotation was found.")
@@ -839,6 +1137,10 @@ class ResearchAgent:
             )
         if budget_exhausted:
             notes.append("[harness] Research budget exhausted; marked insufficient.")
+        if plan.target_seconds >= 120 and len(evidence) < 2 and assessed_supports < 2:
+            notes.append(
+                "[harness] Evidence breadth is too narrow for the configured episode duration."
+            )
         return ResearchResult(
             evidence=evidence,
             rejected=rejected,
@@ -852,6 +1154,10 @@ class ResearchAgent:
             transcript=all_messages,
             assessments=assessments,
             question_reports=question_reports,
+            original_question=original_question or plan.topic,
+            topic=plan.topic,
+            angle=plan.angle,
+            target_seconds=plan.target_seconds,
         )
 
     async def _execute(
@@ -1069,7 +1375,7 @@ class ResearchAgent:
                     validated,
                     True,
                 )
-        call_key = call.name + json.dumps(validated, sort_keys=True, ensure_ascii=False)
+        call_key = self._call_key(call.name, validated)
         if call.name == "search_canon":
             sig = self._search_signature(validated)
             if self._empty_search_signatures.get(sig, 0) >= 1:
@@ -1087,6 +1393,7 @@ class ResearchAgent:
         if call_key in self._seen_calls:
             previous = self._seen_calls[call_key]
             if previous.is_tool_error:
+                self._call_outcomes[call_key] = f"failed:{previous.receipt_id}"
                 return (
                     "Refused: unchanged failed call already made; "
                     f"see receipt {previous.receipt_id}.",
@@ -1097,6 +1404,7 @@ class ResearchAgent:
                     validated,
                     True,
                 )
+            self._call_outcomes[call_key] = f"cached:{previous.receipt_id}"
             return (
                 f"Reused cached successful result; see receipt {previous.receipt_id}.",
                 False,
@@ -1112,6 +1420,11 @@ class ResearchAgent:
             raise ResearchFailed(f"Visvarupa research call failed: {exc}") from exc
         receipt = await self._ledger.record(result, call.id)
         self._seen_calls[call_key] = receipt
+        self._call_outcomes[call_key] = (
+            f"error:{receipt.receipt_id}"
+            if receipt.is_tool_error
+            else f"success:{receipt.receipt_id}"
+        )
         if call.name == "search_canon" and self._search_result_count(result) == 0:
             sig = self._search_signature(validated)
             self._empty_search_signatures[sig] = self._empty_search_signatures.get(sig, 0) + 1

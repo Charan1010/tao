@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx2
 
+from backend.agents.catalog import CORPUS_REGISTRY
 from backend.storage.interface import ArtifactStore, get_json, put_json, revision_key
 
 ENTITY_INDEX_URL = "https://visvarupa.pages.dev/data/api-index.json"
@@ -49,6 +50,28 @@ def _to_aliases(raw: Any) -> list[str]:
             return []
         return [p.strip() for p in re.split(r"[|;,/]\s*", cleaned) if p.strip()]
     return []
+
+
+def _known_corpus_filters() -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for selector, entry in CORPUS_REGISTRY.items():
+        selector_folded = _fold(selector)
+        text_id_folded = _fold(entry.text_id)
+        names = {selector_folded, text_id_folded}
+        names.update(_fold(alias) for alias in entry.aliases if alias)
+        names.add(_fold(entry.title))
+        names.add(_fold(entry.resource_slug))
+        prefixes = {entry.text_id.lower()}
+        if selector == "bhagavad-gita":
+            prefixes.add("gita")
+        out[selector_folded] = {p for p in prefixes if p}
+        for name in names:
+            if name:
+                out.setdefault(name, set()).update(out[selector_folded])
+    return out
+
+
+_CORPUS_FILTERS = _known_corpus_filters()
 
 
 class EntityCatalogue:
@@ -147,13 +170,19 @@ class EntityCatalogue:
         query_tokens = _tokens(query)
         corpus_folded = _fold(corpus or "")
         kind_folded = _fold(kind or "")
+        corpus_prefixes = _CORPUS_FILTERS.get(
+            corpus_folded, {corpus_folded} if corpus_folded else set()
+        )
 
         scored: list[tuple[int, float, dict[str, Any]]] = []
         for item in self._matches:
             if corpus_folded:
                 corpus_hit = (
-                    item.id.lower().startswith(f"{corpus_folded}:")
-                    or item.first_locus.lower().startswith(f"{corpus_folded}:")
+                    any(item.id.lower().startswith(f"{prefix}:") for prefix in corpus_prefixes)
+                    or any(
+                        item.first_locus.lower().startswith(f"{prefix}:")
+                        for prefix in corpus_prefixes
+                    )
                     or corpus_folded in item.id.lower()
                 )
                 if not corpus_hit:

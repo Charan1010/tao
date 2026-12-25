@@ -66,6 +66,9 @@ async def test_lookup_entities_preserves_multiword_names_and_filters():
     multiword = await catalog.lookup(query="katha upanishad", kind="text", corpus="upan")
     assert multiword["count"] == 1
     assert multiword["results"][0]["id"] == "upan:text/katha"
+    gita_alias = await catalog.lookup(query="karma", corpus="bhagavad-gita")
+    assert gita_alias["count"] == 1
+    assert gita_alias["results"][0]["id"] == "gita:concept/karma"
 
     limited = await catalog.lookup(query="a", limit=1)
     assert len(limited["results"]) <= 1

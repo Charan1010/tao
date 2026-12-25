@@ -172,6 +172,8 @@ async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
     keys = await persist_research(store, EP, 1, 1, result)
     doc = await get_json(store, keys["evidence"])
     assert doc["evidence"][0]["locus"] == "bg:2.47" and doc["sufficient"] is True
+    assert doc["scriptwriter_handoff"]["readiness"] == "ready_for_scripting"
+    assert doc["research_archive"]["topic"] == PLAN["topic"]
     index = await get_json(store, keys["receipts_index"])
     assert [r["receipt_id"] for r in index["receipts"]] == ["R01", "R02", "R03"]
     assert keys["evidence"] == revision_key(EP, 1, "attempts", "research-01", "evidence.json")
@@ -450,6 +452,30 @@ async def test_budget_exhaustion_is_insufficient_even_with_a_verified_quote(tmp_
     assert [e.verification_status for e in result.evidence] == ["verified_quote"]  # kept
     assert not result.sufficient
     assert "budget exhausted" in result.notes
+
+
+async def test_protected_finalization_reserve_preserves_retrieved_verse_on_partial(tmp_path):
+    script = [
+        call(1, LOOKUP),
+        call(2, VERSE),
+        call(3, SEARCH),  # should not execute once reserve boundary is reached
+        conclude("R01", sufficient=False),
+    ]
+    result, _, _ = await run_research(
+        script,
+        tmp_path,
+        limits=ResearchLimits(
+            max_rounds=20,
+            max_tool_calls=20,
+            max_llm_calls=4,
+            protected_finalization_calls=2,
+            max_llm_total_tokens=150_000,
+            protected_finalization_tokens=25_000,
+        ),
+    )
+    assert result.budget_exhausted
+    assert [e.locus for e in result.evidence] == ["bg:2.47"]
+    assert result.assessments[0]["status"] == "budget_limited"
 
 
 async def test_identical_repeat_calls_are_refused_without_spending_budget(tmp_path):
