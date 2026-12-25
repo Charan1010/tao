@@ -1,0 +1,320 @@
+{
+  "schema_version": "1",
+  "aspect_ratio": "9:16",
+  "treatment": {
+    "concept": "A gardener shifts attention from waiting for the bloom to caring for the soil: an intimate portrait of action and outcome.",
+    "palette": "Deep soil browns, teal, subdued greens, soft warm dawn.",
+    "lighting": "Quiet cool dawn to natural filtered warmth; no supernatural transformation.",
+    "continuity": "One gardener, muted teal shirt, clay vessel, same modest courtyard; hands/seed/water recur. Brief city reflection contrasts craving, then return to courtyard.",
+    "mood": "Reflective, unhurried, lucid; ordinary experience carries the philosophy.",
+    "soundscape": "Natural courtyard air, very subtle water, optional sparse original atmospheric instrumental below clear warm English narration; no soundtrack imitation."
+  },
+  "assets": [
+    {
+      "asset_id": "A001",
+      "image_prompt": "Vertical cinematic portrait composition, Indian woman gardener in early thirties wearing a simple muted teal cotton shirt and earth-tone work trousers, kneeling at a modest urban garden at dawn, eyes fixed on an unbloomed plant; planting tools and moist soil, soft natural side lighting, shallow depth of field, central subject, quiet texture, no text or symbols.",
+      "continuity_note": "Same gardener, same courtyard, teal shirt, early dawn; first anxious moment."
+    },
+    {
+      "asset_id": "A002",
+      "image_prompt": "Vertical intimate close-up of hands holding a small seed above a patch of dark damp earth, morning light catches dust and fine roots, deep muted green and brown, spare composition with negative space above, realistic, no text.",
+      "continuity_note": "Same courtyard and morning light; hands motif."
+    },
+    {
+      "asset_id": "A003",
+      "image_prompt": "Vertical close-up of an old open palm-leaf manuscript resting on dark unadorned warm wood; undecipherable surface mostly in shadow and no legible writing, reverent restrained side light, historically informed illustrative setting, no artificial text.",
+      "continuity_note": "Quiet historical context, no fabricated readable text; contrast to living garden."
+    },
+    {
+      "asset_id": "A004",
+      "image_prompt": "Vertical atmospheric wide composition of a high-walled courtyard garden and a simple bench, a tiny distant figure in muted teal, filtered sunrise light; emphasize spaciousness and calm, central subject with uncluttered margins; original realistic cinematic still, no text.",
+      "continuity_note": "Same gardener and courtyard, wider perspective; safe center framing."
+    },
+    {
+      "asset_id": "A005",
+      "image_prompt": "Vertical close-up of same gardener’s hands tending soil gently with a short hand rake, tiny new shoots in foreground, cool shade with small warm highlights, tactile realism, no text.",
+      "continuity_note": "Same character clothing and tools; focus on controllable action."
+    },
+    {
+      "asset_id": "A006",
+      "image_prompt": "Vertical glass reflection of modern shopping windows and moving city crowd seen at dusk, foreground hand holding a dark phone with blank screen, subtle reflections, muted hues, uncluttered centered visual, realistic illustrative metaphor, no logos or text.",
+      "continuity_note": "Brief contrast of craving and noisy comparison; returns to garden."
+    },
+    {
+      "asset_id": "A007",
+      "image_prompt": "Vertical medium shot of same gardener watering three plants, focused and at ease, plain clay watering vessel, water droplets, restrained warmth and green, close familiar courtyard background, original photorealistic still, no printed text.",
+      "continuity_note": "Same wardrobe, clay vessel and courtyard; physical action resumes."
+    },
+    {
+      "asset_id": "A008",
+      "image_prompt": "Vertical macro shot of sunlight on a single leaf with bead of water, dark soil and blurred plants beyond, warm green quiet detail, natural shallow depth, restrained and elegant no text.",
+      "continuity_note": "Plant/water motif; do not imply instant magical growth."
+    },
+    {
+      "asset_id": "A009",
+      "image_prompt": "Vertical long view of same gardener sitting near the courtyard edge with hands resting after work, open sky above a sparse garden, unforced calm, warm morning light, center-aligned breathing room; original cinematic image, no text.",
+      "continuity_note": "Return to original person and place; peaceful, not miraculous."
+    }
+  ],
+  "shots": [
+    {
+      "shot_id": "S001",
+      "unit_ids": [
+        "U001"
+      ],
+      "visual_role": "human_dilemma",
+      "asset_id": "A001",
+      "framing": "Medium close, subject centered; hold on the waiting face, not melodrama.",
+      "motion": "slow_push",
+      "transition": "fade_in",
+      "audio_intent": {
+        "delivery": "Intimate, curious opening",
+        "ambience": "Soft courtyard air",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S002",
+      "unit_ids": [
+        "U002"
+      ],
+      "visual_role": "metaphor",
+      "asset_id": "A002",
+      "framing": "Macro detail; seed and soil in middle third.",
+      "motion": "static",
+      "transition": "cut",
+      "audio_intent": {
+        "delivery": "Let central dilemma land",
+        "ambience": "Subtle outdoor ambience",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S003",
+      "unit_ids": [
+        "U003"
+      ],
+      "visual_role": "context",
+      "asset_id": "A003",
+      "framing": "Close-up with deep negative space and clean frame.",
+      "motion": "slow_push",
+      "transition": "dissolve",
+      "audio_intent": {
+        "delivery": "Measured transition into verse",
+        "ambience": "Very quiet room tone",
+        "music": "Lower bed slightly before the source."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S004",
+      "unit_ids": [
+        "U004"
+      ],
+      "visual_role": "verse_card",
+      "asset_id": null,
+      "framing": "Centered programmatic two-phase Sanskrit then exact English card. Generous margins, source readable.",
+      "motion": "static",
+      "transition": "cut",
+      "audio_intent": {
+        "delivery": "Read approved English quote clearly without adding Sanskrit speech",
+        "ambience": "Quiet, no distracting effects",
+        "music": "Silence or very low original bed."
+      },
+      "verse_overlay": {
+        "evidence_id": "E01",
+        "display_mode": "sanskrit_then_english",
+        "layout": "sequential_cards",
+        "reading_intent": "Brief Sanskrit phase; hold exact English for the spoken quote; preserve source attribution. Verify readability and use M3 desired hold as a constraint."
+      },
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S005",
+      "unit_ids": [
+        "U005"
+      ],
+      "visual_role": "reflection",
+      "asset_id": "A004",
+      "framing": "Wide vertical spatial reset; small person in familiar courtyard.",
+      "motion": "slow_pull",
+      "transition": "dissolve",
+      "audio_intent": {
+        "delivery": "Plain-language distinction",
+        "ambience": "Open courtyard air",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S006",
+      "unit_ids": [
+        "U006",
+        "U007"
+      ],
+      "visual_role": "reflection",
+      "asset_id": "A005",
+      "framing": "Close on deliberate hand action, continue across related sentences.",
+      "motion": "slow_pan_down",
+      "transition": "cut",
+      "audio_intent": {
+        "delivery": "Emphasize duty versus attachment gently",
+        "ambience": "Faint soil/tool texture",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S007",
+      "unit_ids": [
+        "U008"
+      ],
+      "visual_role": "metaphor",
+      "asset_id": "A006",
+      "framing": "Close layered reflection, city is secondary to hand.",
+      "motion": "slow_push",
+      "transition": "cut",
+      "audio_intent": {
+        "delivery": "Measured contrast, never melodramatic",
+        "ambience": "Faint distant city texture",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S008",
+      "unit_ids": [
+        "U009"
+      ],
+      "visual_role": "metaphor",
+      "asset_id": "A001",
+      "framing": "Revisit the waiting gardener, familiar image rather than new stock photograph.",
+      "motion": "static",
+      "transition": "dissolve",
+      "audio_intent": {
+        "delivery": "Allow contrast to deepen",
+        "ambience": "Quiet courtyard return",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S009",
+      "unit_ids": [
+        "U010"
+      ],
+      "visual_role": "application",
+      "asset_id": "A007",
+      "framing": "Medium on watering motion and plants, same character; leave breathing room.",
+      "motion": "slow_pan_down",
+      "transition": "cut",
+      "audio_intent": {
+        "delivery": "Warm everyday illustration",
+        "ambience": "Light water ambience",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S010",
+      "unit_ids": [
+        "U011"
+      ],
+      "visual_role": "application",
+      "asset_id": "A008",
+      "framing": "Hold leaf and water, let natural time suggest the thought.",
+      "motion": "static",
+      "transition": "dissolve",
+      "audio_intent": {
+        "delivery": "Reflective, not preachy",
+        "ambience": "Subtle outdoor ambience",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S011",
+      "unit_ids": [
+        "U012",
+        "U013"
+      ],
+      "visual_role": "reflection",
+      "asset_id": "A004",
+      "framing": "Return to wide garden, use alternate crop preserving subject; hold related thought.",
+      "motion": "slow_pull",
+      "transition": "dissolve",
+      "audio_intent": {
+        "delivery": "Quiet explanation, avoid dramatic crescendo",
+        "ambience": "Open air",
+        "music": "Optional sparse original bed, low under speech."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S012",
+      "unit_ids": [
+        "U014"
+      ],
+      "visual_role": "closing",
+      "asset_id": "A007",
+      "framing": "Return to same act, calm focus on watering rather than visible outcome.",
+      "motion": "static",
+      "transition": "cut",
+      "audio_intent": {
+        "delivery": "Warm invitation to reflect",
+        "ambience": "Gentle water texture",
+        "music": "Keep original bed quiet."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    },
+    {
+      "shot_id": "S013",
+      "unit_ids": [
+        "U015"
+      ],
+      "visual_role": "closing",
+      "asset_id": "A009",
+      "framing": "Wide negative space, end with the same gardener resting after work.",
+      "motion": "slow_pull",
+      "transition": "dissolve",
+      "audio_intent": {
+        "delivery": "Thoughtful close; honor original M3 pause",
+        "ambience": "Courtyard air fades naturally",
+        "music": "Resolve sparse original bed or silence."
+      },
+      "verse_overlay": null,
+      "extra_hold_seconds": 0,
+      "hold_reason": null
+    }
+  ],
+  "editorial_notes": [
+    "Illustrative hand-authored target, not a live LLM result. Garden imagery starts early to unify the actual approved narration; no spoken text is changed.",
+    "Card E01 uses exact M3 hydrated Sanskrit and English. Check reading time in M5/M7 against actual speech; do not cram or add words.",
+    "Unresolved inherited Gita research gap remains visible; this storyboard does not claim to resolve practical equanimity."
+  ]
+}
