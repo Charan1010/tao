@@ -137,3 +137,48 @@ def test_scripted_storyboard_defaults_quote_cards_to_null_asset():
     quote_shots = [shot for shot in payload["shots"] if shot["verse_overlay"] is not None]
     assert quote_shots
     assert all(shot["asset_id"] is None for shot in quote_shots)
+
+
+def test_scripted_storyboard_splits_long_beat_into_multiple_shots():
+    base = M4_FIXTURES / "katha"
+    script_doc = json.loads((base / "script.json").read_text(encoding="utf-8"))
+    long_line = (
+        "Two paths open before us, one easy and immediate, one demanding and deep, "
+        "and we hesitate, because comfort feels near, yet wisdom asks for patience, "
+        "discipline, and trust in what matures over time."
+    )
+    target_beat = script_doc["story_beats"][0]["beat_id"]
+    script_doc["story_beats"][0]["narration"] = long_line
+    for segment in script_doc["canonical_spoken_sequence"]["segments"]:
+        if segment["beat_id"] == target_beat and segment["kind"] == "narration":
+            segment["text"] = long_line
+            break
+    context = prepare_storyboard_context(
+        script_json_bytes=json.dumps(script_doc, ensure_ascii=False).encode("utf-8"),
+        script_context=json.loads((base / "script_context.json").read_text(encoding="utf-8")),
+        script_report=json.loads((base / "script_report.json").read_text(encoding="utf-8")),
+        source={
+            "mode": "fixture",
+            "m3_run_id": "51839237702",
+            "m3_artifact_name": "fixtures",
+            "m3_artifact_path": str(base),
+        },
+        aspect_ratio="9:16",
+    )
+    payload = _scripted_storyboard(context)
+    units_by_id = {unit.unit_id: unit for unit in context.units}
+    beat_shots = [
+        shot for shot in payload["shots"] if units_by_id[shot["unit_ids"][0]].beat_id == target_beat
+    ]
+    assert len(beat_shots) >= 2
+    beat_unit_ids = [
+        u.unit_id for u in context.units if u.beat_id == target_beat and u.kind == "narration"
+    ]
+    flattened = [unit_id for shot in beat_shots for unit_id in shot["unit_ids"]]
+    assert flattened == beat_unit_ids
+    expected_seconds = sum(units_by_id[uid].speech_seconds_estimate for uid in beat_unit_ids)
+    planned_seconds = sum(
+        sum(units_by_id[uid].speech_seconds_estimate for uid in shot["unit_ids"])
+        for shot in beat_shots
+    )
+    assert planned_seconds == pytest.approx(expected_seconds, rel=0, abs=1e-6)

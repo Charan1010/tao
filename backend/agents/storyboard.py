@@ -45,6 +45,11 @@ _TEXT_REQUEST_PATTERNS = [
 _TEXT_PROHIBITION_RE = re.compile(
     r"\b(no|without|avoid|exclude|non[-\s]?legible|do not|don't)\b", re.IGNORECASE
 )
+_STRONG_TEXT_FREE_RE = re.compile(
+    r"\b(text[-\s]?free|no legible text|blank of any legible writing|"
+    r"blank of any .* text|without legible writing)\b",
+    re.IGNORECASE,
+)
 
 
 def _load_runtime_prompt() -> str:
@@ -271,12 +276,14 @@ class StoryboardPlanner:
             draft: StoryboardDraft | None = None
             shot_ids_normalized = False
             asset_ids_normalized = False
+            verse_card_assets_normalized = False
             try:
                 payload = json.loads(raw_content)
                 if not isinstance(payload, dict):
                     raise ValueError("model output must be a JSON object")
                 shot_ids_normalized = _assign_sequential_shot_ids(payload)
                 asset_ids_normalized = _normalize_asset_ids(payload)
+                verse_card_assets_normalized = _normalize_pure_verse_cards(payload)
                 draft = StoryboardDraft.model_validate(payload)
                 issues = validate_storyboard_draft(draft, context)
             except Exception as exc:  # noqa: BLE001
@@ -291,6 +298,7 @@ class StoryboardPlanner:
                     "parse_failure": parse_failure,
                     "shot_ids_normalized": shot_ids_normalized,
                     "asset_ids_normalized": asset_ids_normalized,
+                    "verse_card_assets_normalized": verse_card_assets_normalized,
                     "fatal_issues": [i.model_dump(mode="json") for i in fatals],
                     "all_issues": [i.model_dump(mode="json") for i in issues],
                     "raw_output": raw_content,
@@ -404,6 +412,38 @@ def _normalize_asset_ids(payload: dict[str, Any]) -> bool:
         if raw_asset_id != normalized:
             shot["asset_id"] = normalized
             changed = True
+    return changed
+
+
+def _normalize_pure_verse_cards(payload: dict[str, Any]) -> bool:
+    assets = payload.get("assets")
+    shots = payload.get("shots")
+    if not isinstance(assets, list) or not isinstance(shots, list):
+        return False
+    changed = False
+    for shot in shots:
+        if not isinstance(shot, dict):
+            continue
+        if shot.get("verse_overlay") is None:
+            continue
+        if shot.get("visual_role") != "verse_card":
+            continue
+        if shot.get("asset_id") is not None:
+            shot["asset_id"] = None
+            changed = True
+    referenced_assets = {
+        shot.get("asset_id")
+        for shot in shots
+        if isinstance(shot, dict) and isinstance(shot.get("asset_id"), str)
+    }
+    filtered_assets = [
+        asset
+        for asset in assets
+        if isinstance(asset, dict) and asset.get("asset_id") in referenced_assets
+    ]
+    if len(filtered_assets) != len(assets):
+        payload["assets"] = filtered_assets
+        changed = True
     return changed
 
 
@@ -636,6 +676,19 @@ def _quote_candidate_map(script_context: dict[str, Any]) -> dict[str, dict[str, 
     return out
 
 
+def _advisory_shot_budget(total_seconds: float) -> dict[str, int]:
+    if total_seconds <= 0.0:
+        return {"min_shots": 1, "target_shots": 1, "max_shots": 1}
+    min_shots = max(1, int(round(total_seconds / 8.0)))
+    max_shots = max(min_shots, int(round(total_seconds / 5.0)))
+    target_shots = min(max_shots, max(min_shots, int(round(total_seconds / 6.5))))
+    return {
+        "min_shots": min_shots,
+        "target_shots": target_shots,
+        "max_shots": max_shots,
+    }
+
+
 def _verify_hydrated_quote_against_candidate(
     *,
     beat_id: str,
@@ -767,6 +820,7 @@ def prepare_storyboard_context(
         "quote_hold_seconds_estimate": float(canonical.get("quote_hold_seconds_estimate") or 0.0),
         "total_seconds_estimate": float(canonical.get("total_seconds_estimate") or 0.0),
     }
+    advisory_shots = _advisory_shot_budget(timing["total_seconds_estimate"])
     width, height = _aspect_dimensions(aspect_ratio)
     return StoryboardContext(
         profile=StoryboardProfile(aspect_ratio=aspect_ratio, width=width, height=height),
@@ -780,6 +834,8 @@ def prepare_storyboard_context(
             "script_readiness": script.get("readiness"),
             "script_open_gaps": script.get("open_gaps") or [],
             "script_editorial_notes": script.get("editorial_notes") or "",
+            "advisory_shot_budget": advisory_shots,
+            "advisory_nonquote_shot_seconds": {"target_min": 5.0, "target_max": 8.0},
             "script_context_provenance": script_context.get("provenance"),
             "script_report_provenance": script_report.get("provenance"),
             "script_report_run_metadata": script_report.get("run_metadata"),
@@ -798,6 +854,8 @@ def _is_text_request_negated(prompt: str, index: int) -> bool:
 
 
 def _requests_legible_text(prompt: str) -> bool:
+    if _STRONG_TEXT_FREE_RE.search(prompt):
+        return False
     for pattern in _TEXT_REQUEST_PATTERNS:
         for match in pattern.finditer(prompt):
             if _is_text_request_negated(prompt, match.start()):
@@ -835,6 +893,7 @@ def validate_storyboard_draft(
     overlay_counts: dict[str, int] = {beat_id: 0 for beat_id in quote_by_beat}
     asset_ids = [row.asset_id for row in draft.assets]
     asset_set = set(asset_ids)
+    suspicious_prompt_assets: set[str] = set()
     for asset in draft.assets:
         if _URL_RE.search(asset.image_prompt):
             issues.append(
@@ -845,17 +904,9 @@ def validate_storyboard_draft(
                 )
             )
         if _requests_legible_text(asset.image_prompt):
-            issues.append(
-                StoryboardIssue(
-                    severity="fatal",
-                    code="asset_prompt_requests_legible_text",
-                    message=(
-                        f"{asset.asset_id} image_prompt requests legible writing/text; "
-                        "verse text must come only from hydrated overlays"
-                    ),
-                )
-            )
+            suspicious_prompt_assets.add(asset.asset_id)
     shot_duration_estimates: list[float] = []
+    nonquote_assets: set[str] = set()
     for shot in draft.shots:
         shot_unit_ids.extend(shot.unit_ids)
         unknown = [uid for uid in shot.unit_ids if uid not in unit_by_id]
@@ -901,6 +952,8 @@ def validate_storyboard_draft(
                 )
             else:
                 used_assets.add(shot.asset_id)
+                if shot.visual_role != "verse_card":
+                    nonquote_assets.add(shot.asset_id)
         elif shot.verse_overlay is None:
             issues.append(
                 StoryboardIssue(
@@ -1074,6 +1127,17 @@ def validate_storyboard_draft(
                     ),
                 )
             )
+    for asset_id in sorted(suspicious_prompt_assets & nonquote_assets):
+        issues.append(
+            StoryboardIssue(
+                severity="warning",
+                code="asset_prompt_requests_legible_text",
+                message=(
+                    f"{asset_id} image_prompt appears to request rendered writing/text; "
+                    "keep artwork text-free and rely on hydrated verse overlays"
+                ),
+            )
+        )
     return issues
 
 
@@ -1195,6 +1259,12 @@ def hydrate_storyboard(
             )
         )
         warning_codes.add("canonical_duration_mismatch")
+    shot_totals = [float(shot["timing_estimate"]["total_seconds"]) for shot in shots_out]
+    nonquote_shot_totals = [
+        float(shot["timing_estimate"]["total_seconds"])
+        for shot in shots_out
+        if shot["visual_role"] != "verse_card"
+    ]
     return {
         "schema_version": STORYBOARD_DRAFT_SCHEMA_VERSION,
         "prompt_version": STORYBOARD_PROMPT_VERSION,
@@ -1211,6 +1281,15 @@ def hydrate_storyboard(
             "proposed_extra_hold_seconds": round(proposed_extra, 3),
             "estimated_total_seconds_with_extra_holds": round(duration_with_extra, 3),
             "shot_count": len(draft.shots),
+            "actual_shot_durations_seconds": shot_totals,
+            "average_shot_duration_seconds": round(sum(shot_totals) / len(shot_totals), 3)
+            if shot_totals
+            else 0.0,
+            "average_nonquote_shot_duration_seconds": round(
+                sum(nonquote_shot_totals) / len(nonquote_shot_totals), 3
+            )
+            if nonquote_shot_totals
+            else 0.0,
             "unique_asset_count": len({row.asset_id for row in draft.assets}),
             "warnings": sorted(warning_codes),
         },
@@ -1362,6 +1441,11 @@ async def persist_storyboard_result(
             "proposed_extra_hold_seconds": summary.get("proposed_extra_hold_seconds"),
             "unique_asset_count": summary.get("unique_asset_count"),
             "shot_count": summary.get("shot_count"),
+            "actual_shot_durations_seconds": summary.get("actual_shot_durations_seconds") or [],
+            "average_shot_duration_seconds": summary.get("average_shot_duration_seconds"),
+            "average_nonquote_shot_duration_seconds": summary.get(
+                "average_nonquote_shot_duration_seconds"
+            ),
             "run_metadata": run_metadata or {},
         },
     )
