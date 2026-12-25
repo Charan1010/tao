@@ -101,6 +101,14 @@ class ScriptFinding(_StrictModel):
     source_receipt_ids: list[str] = Field(default_factory=list, max_length=24)
 
 
+class ClaimMapping(_StrictModel):
+    claim: str = Field(min_length=1, max_length=1200)
+    rationale: str | None = Field(default=None, max_length=2000)
+    support_evidence_ids: list[str] = Field(default_factory=list, max_length=24)
+    source_receipt_ids: list[str] = Field(default_factory=list, max_length=24)
+    unmapped_receipt_ids: list[str] = Field(default_factory=list, max_length=24)
+
+
 class GraphContextItem(_StrictModel):
     receipt_id: str = Field(pattern=r"^R\d{2,3}$")
     entity_id: str | None = Field(default=None, max_length=200)
@@ -129,6 +137,7 @@ class ScriptContext(_StrictModel):
     evidence_candidates: list[ScriptEvidence] = Field(min_length=1, max_length=128)
     supplementary_context: list[SupplementaryPassage] = Field(default_factory=list, max_length=128)
     research_findings: list[ScriptFinding] = Field(default_factory=list, max_length=64)
+    claim_mappings: list[ClaimMapping] = Field(default_factory=list, max_length=64)
     graph_context: list[GraphContextItem] = Field(default_factory=list, max_length=128)
     coverage: CoverageContext
     provenance: dict[str, Any] = Field(default_factory=dict)
@@ -338,23 +347,41 @@ class Scriptwriter:
             issues: list[ScriptIssue] = []
             parse_failure: str | None = None
             draft: ScriptDraft | None = None
+            beat_ids_normalized = False
             try:
-                draft = ScriptDraft.model_validate_json(raw_content)
+                payload = json.loads(raw_content)
+                if not isinstance(payload, dict):
+                    raise ValueError("model output must be a JSON object")
+                beat_ids_normalized = _assign_sequential_beat_ids(payload)
+                draft = ScriptDraft.model_validate(payload)
                 issues = validate_script_draft(draft, context)
             except Exception as exc:  # noqa: BLE001
                 parse_failure = str(exc)
                 parse_error = f"schema parse failed: {exc}"
             fatals = [item for item in issues if item.severity == "fatal"]
+            has_overrun = draft is not None and _has_material_overrun(draft, context)
+            repairable_warnings = (
+                [
+                    item
+                    for item in issues
+                    if item.code
+                    in {"spoken_words_outside_target_window", "duration_outside_target_window"}
+                ]
+                if has_overrun
+                else []
+            )
             attempt_records.append(
                 {
                     "attempt": attempt,
                     "parse_failure": parse_failure,
+                    "beat_ids_normalized": beat_ids_normalized,
                     "fatal_issues": [i.model_dump(mode="json") for i in fatals],
+                    "repairable_warnings": [i.model_dump(mode="json") for i in repairable_warnings],
                     "all_issues": [i.model_dump(mode="json") for i in issues],
                     "raw_output": raw_content,
                 }
             )
-            if draft is not None and not fatals:
+            if draft is not None and not fatals and not repairable_warnings:
                 hydrated = hydrate_script_quotes(draft, context)
                 return ScriptwriterResult(
                     context=context,
@@ -369,7 +396,10 @@ class Scriptwriter:
                 )
             if attempt >= self._max_attempts:
                 break
-            repair_issues = [parse_error] if parse_failure else [i.message for i in fatals]
+            if parse_failure:
+                repair_issues = [parse_error]
+            else:
+                repair_issues = [i.message for i in [*fatals, *repairable_warnings]]
             messages = _repair_messages(base_messages, raw_content, repair_issues)
         raise ScriptwriterFailed(
             f"Scriptwriter did not produce a valid grounded draft: {parse_error}",
@@ -394,6 +424,21 @@ def _provider_name(llm: LanguageModel) -> str | None:
     inner = getattr(llm, "_inner", None)
     inner_provider = getattr(inner, "provider", None)
     return inner_provider if isinstance(inner_provider, str) else None
+
+
+def _assign_sequential_beat_ids(payload: dict[str, Any]) -> bool:
+    beats = payload.get("story_beats")
+    if not isinstance(beats, list):
+        return False
+    changed = False
+    for idx, beat in enumerate(beats, start=1):
+        if not isinstance(beat, dict):
+            continue
+        expected = f"B{idx:02d}"
+        if beat.get("beat_id") != expected:
+            beat["beat_id"] = expected
+            changed = True
+    return changed
 
 
 def _clean_finding_text(text: str) -> str:
@@ -421,6 +466,36 @@ def _support_receipts_to_evidence(
         if ids:
             out[qid] = ids
     return out
+
+
+def _map_claims_to_evidence(
+    claim_rows: list[dict[str, Any]],
+    by_receipt: dict[str, str],
+) -> list[ClaimMapping]:
+    mapped: list[ClaimMapping] = []
+    for row in claim_rows:
+        if not isinstance(row, dict):
+            continue
+        claim = str(row.get("claim") or "").strip()
+        if not claim:
+            continue
+        source_receipt_ids = [
+            str(rid).strip() for rid in (row.get("receipt_ids") or []) if str(rid).strip()
+        ]
+        support_evidence_ids = sorted(
+            {by_receipt[rid] for rid in source_receipt_ids if rid in by_receipt}
+        )
+        unmapped_receipt_ids = [rid for rid in source_receipt_ids if rid not in by_receipt]
+        mapped.append(
+            ClaimMapping(
+                claim=claim,
+                rationale=str(row.get("rationale") or "").strip() or None,
+                support_evidence_ids=support_evidence_ids,
+                source_receipt_ids=source_receipt_ids,
+                unmapped_receipt_ids=unmapped_receipt_ids,
+            )
+        )
+    return mapped
 
 
 def _rank_evidence(
@@ -725,6 +800,10 @@ def prepare_script_context(
     evidence_candidates = _rank_evidence(evidence_candidates, question_rows, handoff)
     by_receipt = {row.receipt_id: row.evidence_id for row in evidence_candidates}
     support_map = _support_receipts_to_evidence(question_rows, by_receipt)
+    claim_mappings = _map_claims_to_evidence(
+        [row for row in handoff.get("claim_to_evidence") or [] if isinstance(row, dict)],
+        by_receipt,
+    )
 
     findings: list[ScriptFinding] = []
     for row in question_rows:
@@ -793,6 +872,7 @@ def prepare_script_context(
         "prompt_version": SCRIPTWRITER_PROMPT_VERSION,
         "source_target_seconds": int(handoff.get("target_seconds") or 0) or None,
         "effective_target_seconds": episode.target_seconds,
+        "source_receipt_ids": sorted(by_receipt.keys()),
         "promoted_supplementary_evidence_ids": promoted,
         "revalidated_evidence_ids": revalidated,
         "revalidation_failures": revalidation_failures,
@@ -802,6 +882,7 @@ def prepare_script_context(
         evidence_candidates=evidence_candidates,
         supplementary_context=supplementary,
         research_findings=findings,
+        claim_mappings=claim_mappings,
         graph_context=graph_context,
         coverage=coverage,
         provenance=provenance,
@@ -834,12 +915,18 @@ def _repair_messages(
     ]
 
 
-def _spoken_profile(draft: ScriptDraft, context: ScriptContext) -> dict[str, float]:
+def _spoken_profile(draft: ScriptDraft, context: ScriptContext) -> dict[str, Any]:
     evidence_by_id = {row.evidence_id: row for row in context.evidence_candidates}
     words = 0
     pauses_seconds = 0.0
-    quote_hold_seconds = 0.0
+    visual_quote_hold_seconds = 0.0
+    spoken_segments: list[dict[str, str]] = []
+    seen_spoken_quotes: set[tuple[str, str]] = set()
+    duplicate_spoken_quotes: list[dict[str, str]] = []
     for beat in draft.story_beats:
+        spoken_segments.append(
+            {"beat_id": beat.beat_id, "kind": "narration", "text": beat.narration}
+        )
         words += len(WORD_RE.findall(beat.narration))
         pauses_seconds += beat.audio_intent.pause_after_ms / 1000.0
         reveal = beat.quote_reveal
@@ -851,23 +938,88 @@ def _spoken_profile(draft: ScriptDraft, context: ScriptContext) -> dict[str, flo
                         spoken = ev.english_translation or ""
                     else:
                         spoken = reveal.translation_excerpt_spec.exact_substring
-                    words += len(WORD_RE.findall(spoken))
+                    quote_key = (reveal.evidence_id, spoken.strip())
+                    if spoken.strip() and quote_key not in seen_spoken_quotes:
+                        seen_spoken_quotes.add(quote_key)
+                        spoken_segments.append(
+                            {
+                                "beat_id": beat.beat_id,
+                                "kind": "spoken_quote",
+                                "text": spoken,
+                            }
+                        )
+                        words += len(WORD_RE.findall(spoken))
+                    elif spoken.strip():
+                        duplicate_spoken_quotes.append(
+                            {
+                                "beat_id": beat.beat_id,
+                                "evidence_id": reveal.evidence_id,
+                            }
+                        )
             else:
-                quote_hold_seconds += reveal.desired_hold_seconds
+                visual_quote_hold_seconds += reveal.desired_hold_seconds
     speech_seconds = (words / 135.0) * 60.0
-    total_seconds = speech_seconds + pauses_seconds + quote_hold_seconds
+    total_seconds = speech_seconds + pauses_seconds + visual_quote_hold_seconds
+    canonical_spoken_text = " ".join(
+        segment["text"].strip() for segment in spoken_segments if segment["text"].strip()
+    ).strip()
     return {
         "spoken_words": float(words),
         "speech_seconds_estimate": speech_seconds,
         "pause_seconds_estimate": pauses_seconds,
-        "quote_hold_seconds_estimate": quote_hold_seconds,
+        "quote_hold_seconds_estimate": visual_quote_hold_seconds,
         "total_seconds_estimate": total_seconds,
+        "speech_segments": spoken_segments,
+        "canonical_spoken_text": canonical_spoken_text,
+        "duplicate_spoken_quotes": duplicate_spoken_quotes,
     }
+
+
+def _spoken_word_bounds(context: ScriptContext, profile: dict[str, Any]) -> tuple[int, int]:
+    speech_budget_seconds = max(
+        15.0,
+        context.episode.target_seconds
+        - float(profile["pause_seconds_estimate"])
+        - float(profile["quote_hold_seconds_estimate"]),
+    )
+    expected_words_low = int(speech_budget_seconds * (110 / 60))
+    expected_words_high = int(speech_budget_seconds * (130 / 60))
+    return expected_words_low, expected_words_high
+
+
+def _has_material_overrun(draft: ScriptDraft, context: ScriptContext) -> bool:
+    profile = _spoken_profile(draft, context)
+    _, words_high = _spoken_word_bounds(context, profile)
+    duration_high = context.episode.target_seconds * 1.10
+    return bool(
+        profile["spoken_words"] > words_high or profile["total_seconds_estimate"] > duration_high
+    )
 
 
 def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[ScriptIssue]:
     issues: list[ScriptIssue] = []
     evidence_by_id = {row.evidence_id: row for row in context.evidence_candidates}
+    if draft.target_seconds != context.episode.target_seconds:
+        issues.append(
+            ScriptIssue(
+                severity="fatal",
+                code="target_seconds_mismatch",
+                message=(
+                    f"draft target_seconds {draft.target_seconds} must equal "
+                    f"context target {context.episode.target_seconds}"
+                ),
+            )
+        )
+    if " ".join(draft.central_question.lower().split()) != " ".join(
+        context.episode.question.lower().split()
+    ):
+        issues.append(
+            ScriptIssue(
+                severity="fatal",
+                code="central_question_mismatch",
+                message="draft central_question must match context episode question",
+            )
+        )
     narration_requires_support = {"grounded_interpretation", "factual_statement"}
     claim_requires_support = {"grounded_interpretation", "factual_statement"}
     for beat in draft.story_beats:
@@ -993,8 +1145,7 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
                 )
 
     profile = _spoken_profile(draft, context)
-    expected_words_low = int(context.episode.target_seconds * (125 / 60))
-    expected_words_high = int(context.episode.target_seconds * (145 / 60))
+    expected_words_low, expected_words_high = _spoken_word_bounds(context, profile)
     if (
         profile["spoken_words"] < expected_words_low
         or profile["spoken_words"] > expected_words_high
@@ -1010,8 +1161,8 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
                 ),
             )
         )
-    lower = context.episode.target_seconds * 0.85
-    upper = context.episode.target_seconds * 1.15
+    lower = context.episode.target_seconds * 0.90
+    upper = context.episode.target_seconds * 1.10
     if profile["total_seconds_estimate"] < lower or profile["total_seconds_estimate"] > upper:
         issues.append(
             ScriptIssue(
@@ -1021,6 +1172,14 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
                     f"estimated total duration {profile['total_seconds_estimate']:.1f}s is outside "
                     f"{lower:.1f}-{upper:.1f}s for target {context.episode.target_seconds}s"
                 ),
+            )
+        )
+    if profile["duplicate_spoken_quotes"]:
+        issues.append(
+            ScriptIssue(
+                severity="warning",
+                code="duplicate_spoken_quote_removed",
+                message="duplicate spoken quotes were deduplicated in canonical spoken narration",
             )
         )
     if context.coverage.essential_missing_claims:
@@ -1041,6 +1200,7 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
 def hydrate_script_quotes(draft: ScriptDraft, context: ScriptContext) -> dict[str, Any]:
     evidence_by_id = {row.evidence_id: row for row in context.evidence_candidates}
     payload = draft.model_dump(mode="json")
+    seen_spoken_quotes: set[tuple[str, str]] = set()
     for beat in payload["story_beats"]:
         reveal = beat.get("quote_reveal")
         if not reveal:
@@ -1052,7 +1212,15 @@ def hydrate_script_quotes(draft: ScriptDraft, context: ScriptContext) -> dict[st
             english_excerpt = row.english_translation
         else:
             english_excerpt = excerpt["exact_substring"]
-        spoken_quote_text = english_excerpt if reveal.get("spoken_quote") else None
+        spoken_quote_text = None
+        spoken_quote_deduplicated = False
+        if reveal.get("spoken_quote"):
+            key = (evidence_id, (english_excerpt or "").strip())
+            if key[1] and key not in seen_spoken_quotes:
+                seen_spoken_quotes.add(key)
+                spoken_quote_text = english_excerpt
+            elif key[1]:
+                spoken_quote_deduplicated = True
         beat["hydrated_quote"] = {
             "evidence_id": evidence_id,
             "receipt_id": row.receipt_id,
@@ -1064,6 +1232,7 @@ def hydrate_script_quotes(draft: ScriptDraft, context: ScriptContext) -> dict[st
             "english_translation": row.english_translation,
             "english_excerpt": english_excerpt,
             "spoken_quote_text": spoken_quote_text,
+            "spoken_quote_deduplicated": spoken_quote_deduplicated,
             "translator": row.translator,
             "translation_alignment": row.translation_alignment,
             "translation_status": row.translation_status,
@@ -1072,29 +1241,46 @@ def hydrate_script_quotes(draft: ScriptDraft, context: ScriptContext) -> dict[st
             "original_text_source": row.original_text_source,
             "original_text_license": row.original_text_license,
         }
+    spoken_profile = _spoken_profile(draft, context)
+    payload["canonical_spoken_sequence"] = {
+        "segments": spoken_profile["speech_segments"],
+        "spoken_text": spoken_profile["canonical_spoken_text"],
+        "spoken_words_estimate": int(spoken_profile["spoken_words"]),
+        "speech_seconds_estimate": spoken_profile["speech_seconds_estimate"],
+        "pause_seconds_estimate": spoken_profile["pause_seconds_estimate"],
+        "quote_hold_seconds_estimate": spoken_profile["quote_hold_seconds_estimate"],
+        "total_seconds_estimate": spoken_profile["total_seconds_estimate"],
+    }
     return payload
 
 
 def render_script_markdown(hydrated_script: dict[str, Any], context: ScriptContext) -> str:
-    words = 0
-    pauses_seconds = 0.0
-    quote_hold_seconds = 0.0
-    for beat in hydrated_script.get("story_beats", []):
-        if not isinstance(beat, dict):
-            continue
-        words += len(WORD_RE.findall(str(beat.get("narration") or "")))
-        audio = beat.get("audio_intent") or {}
-        pauses_seconds += float(audio.get("pause_after_ms") or 0) / 1000.0
-        reveal = beat.get("quote_reveal") or {}
-        if not reveal:
-            continue
-        if reveal.get("spoken_quote"):
-            hydrated = beat.get("hydrated_quote") or {}
-            words += len(WORD_RE.findall(str(hydrated.get("english_excerpt") or "")))
-        else:
-            quote_hold_seconds += float(reveal.get("desired_hold_seconds") or 0)
-    speech_seconds = (words / 135.0) * 60.0
-    total_seconds = speech_seconds + pauses_seconds + quote_hold_seconds
+    canonical = hydrated_script.get("canonical_spoken_sequence")
+    if isinstance(canonical, dict):
+        words = int(canonical.get("spoken_words_estimate") or 0)
+        total_seconds = float(canonical.get("total_seconds_estimate") or 0.0)
+    else:
+        words = 0
+        pauses_seconds = 0.0
+        quote_hold_seconds = 0.0
+        for beat in hydrated_script.get("story_beats", []):
+            if not isinstance(beat, dict):
+                continue
+            words += len(WORD_RE.findall(str(beat.get("narration") or "")))
+            audio = beat.get("audio_intent") or {}
+            pauses_seconds += float(audio.get("pause_after_ms") or 0) / 1000.0
+            reveal = beat.get("quote_reveal") or {}
+            if not reveal:
+                continue
+            if reveal.get("spoken_quote"):
+                hydrated = beat.get("hydrated_quote") or {}
+                quote_text = hydrated.get("spoken_quote_text")
+                if isinstance(quote_text, str):
+                    words += len(WORD_RE.findall(quote_text))
+            else:
+                quote_hold_seconds += float(reveal.get("desired_hold_seconds") or 0)
+        speech_seconds = (words / 135.0) * 60.0
+        total_seconds = speech_seconds + pauses_seconds + quote_hold_seconds
     lines = [
         f"# {hydrated_script['title']}",
         "",

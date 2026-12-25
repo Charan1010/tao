@@ -1,4 +1,4 @@
-"""Run M3 scriptwriter on curated fixtures or a saved M2 revision and persist draft artifacts."""
+"""Run M3 scriptwriter from real M2 artifacts or explicit offline fixtures."""
 
 from __future__ import annotations
 
@@ -217,10 +217,15 @@ def _configure_model(kind: str, model: str | None, authorize_paid_calls: bool) -
 
 def _load_revision_input(revision_dir: Path, evidence_rel: str, index_rel: str) -> dict[str, Any]:
     evidence_path = revision_dir / evidence_rel
+    if not evidence_path.exists():
+        raise SystemExit(f"Missing evidence file in research revision: {evidence_path}")
     payload = json.loads(evidence_path.read_text(encoding="utf-8"))
     index_path = revision_dir / index_rel
-    index_doc = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else None
+    if not index_path.exists():
+        raise SystemExit(f"Missing receipts index file in research revision: {index_path}")
+    index_doc = json.loads(index_path.read_text(encoding="utf-8"))
     receipt_blobs: dict[str, bytes] = {}
+    receipt_ids: list[str] = []
     if index_doc and isinstance(index_doc.get("receipts"), list):
         for row in index_doc["receipts"]:
             if not isinstance(row, dict):
@@ -228,10 +233,134 @@ def _load_revision_input(revision_dir: Path, evidence_rel: str, index_rel: str) 
             rid = str(row.get("receipt_id") or "")
             if not rid:
                 continue
+            receipt_ids.append(rid)
             blob_path = revision_dir / "receipts" / f"{rid}.json"
             if blob_path.exists():
                 receipt_blobs[rid] = blob_path.read_bytes()
-    return {"evidence": payload, "index": index_doc, "blobs": receipt_blobs}
+    missing_receipts = sorted(set(receipt_ids) - set(receipt_blobs))
+    if missing_receipts:
+        raise SystemExit(
+            "Missing receipt blobs for receipt IDs: " + ", ".join(missing_receipts[:10])
+        )
+    return {
+        "evidence": payload,
+        "index": index_doc,
+        "blobs": receipt_blobs,
+        "metadata": {
+            "source_run": str(payload.get("source_run") or ""),
+            "episode_id": str(payload.get("episode_id") or ""),
+            "research_revision_dir": str(revision_dir),
+            "receipts_index_key": index_rel,
+            "evidence_key": evidence_rel,
+            "receipt_ids": sorted(receipt_blobs),
+        },
+    }
+
+
+def _read_index_entries(index_path: Path) -> list[dict[str, Any]]:
+    if not index_path.exists():
+        raise SystemExit(f"M2 index.jsonl not found: {index_path}")
+    entries: list[dict[str, Any]] = []
+    for line_no, line in enumerate(index_path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except Exception as exc:  # noqa: BLE001
+            raise SystemExit(f"Invalid JSON at {index_path}:{line_no}: {exc}") from exc
+        if isinstance(row, dict):
+            entries.append(row)
+    if not entries:
+        raise SystemExit(f"No entries found in M2 index: {index_path}")
+    return entries
+
+
+def _classify_episode(entry: dict[str, Any], evidence_doc: dict[str, Any]) -> str:
+    probe = " ".join(
+        [
+            str(entry.get("question") or ""),
+            str(evidence_doc.get("question") or ""),
+            str((evidence_doc.get("scriptwriter_handoff") or {}).get("topic") or ""),
+        ]
+    ).lower()
+    loci = [str(row.get("locus") or "") for row in (evidence_doc.get("evidence") or [])]
+    if "gita" in probe or any(locus.startswith("bg:") for locus in loci):
+        return "gita"
+    if (
+        "katha" in probe
+        or "upanishad" in probe
+        or any(locus.startswith("up:katha.") for locus in loci)
+    ):
+        return "katha"
+    return "unknown"
+
+
+def _resolve_workloads_from_index(
+    index_path: Path,
+    *,
+    episode_selection: str,
+    expected_source_run: str | None,
+    evidence_rel: str,
+    receipts_index_rel: str,
+) -> list[
+    tuple[str | None, dict[str, Any], dict[str, Any] | None, dict[str, bytes], dict[str, Any]]
+]:
+    entries = _read_index_entries(index_path)
+    base_dir = index_path.parent
+    selected: dict[str, tuple[dict[str, Any], Path]] = {}
+    need = {"gita", "katha"} if episode_selection == "both" else {episode_selection}
+
+    for entry in reversed(entries):
+        rel = str(entry.get("path") or "").strip()
+        if not rel:
+            continue
+        revision_dir = (base_dir / rel).resolve()
+        loaded = _load_revision_input(revision_dir, evidence_rel, receipts_index_rel)
+        evidence = loaded["evidence"]
+        family = _classify_episode(entry, evidence)
+        if episode_selection != "all" and family not in need:
+            continue
+        if family in selected:
+            continue
+        source_run = str(evidence.get("source_run") or "")
+        if expected_source_run and source_run != expected_source_run:
+            raise SystemExit(
+                f"Mismatched source_run for {family or 'unknown'}: "
+                f"expected {expected_source_run}, got {source_run}"
+            )
+        selected[family] = (entry, revision_dir)
+        if episode_selection != "all" and need.issubset(selected.keys()):
+            break
+
+    if episode_selection != "all":
+        missing = sorted(need - set(selected.keys()))
+        if missing:
+            raise SystemExit(
+                f"Requested episode selection {episode_selection} but missing: {', '.join(missing)}"
+            )
+    if not selected:
+        raise SystemExit("No matching M2 episodes found in index.jsonl")
+
+    workloads: list[
+        tuple[str | None, dict[str, Any], dict[str, Any] | None, dict[str, bytes], dict[str, Any]]
+    ] = []
+    for family in ("gita", "katha", "unknown"):
+        row = selected.get(family)
+        if row is None:
+            continue
+        _, revision_dir = row
+        loaded = _load_revision_input(revision_dir, evidence_rel, receipts_index_rel)
+        workloads.append(
+            (
+                family if family in {"gita", "katha"} else None,
+                loaded["evidence"],
+                loaded["index"],
+                loaded["blobs"],
+                loaded["metadata"],
+            )
+        )
+    return workloads
 
 
 async def _persist_failure(
@@ -280,6 +409,7 @@ async def run_one(
     evidence_payload: dict[str, Any],
     receipts_index: dict[str, Any] | None,
     receipt_blobs: dict[str, bytes],
+    source_metadata: dict[str, Any] | None,
     llm_kind: str,
     llm: LanguageModel | None,
     out_dir: Path,
@@ -292,6 +422,27 @@ async def run_one(
         receipt_blobs=receipt_blobs,
         target_seconds_override=target_seconds,
     )
+    if source_metadata:
+        context = context.model_copy(
+            update={
+                "provenance": {
+                    **context.provenance,
+                    **{
+                        "source_run": source_metadata.get("source_run")
+                        or context.provenance.get("source_run"),
+                        "source_episode_id": source_metadata.get("episode_id")
+                        or context.provenance.get("episode_id"),
+                        "source_research_revision_dir": source_metadata.get(
+                            "research_revision_dir"
+                        ),
+                        "source_evidence_key": source_metadata.get("evidence_key"),
+                        "source_receipts_index_key": source_metadata.get("receipts_index_key"),
+                        "source_receipt_ids": source_metadata.get("receipt_ids")
+                        or context.provenance.get("source_receipt_ids"),
+                    },
+                }
+            }
+        )
     model = llm
     if llm_kind == "scripted":
         model = _scripted_model_for(context)
@@ -306,6 +457,10 @@ async def run_one(
         "provider": llm_kind,
         "fixture": fixture_name,
         "target_seconds": target_seconds,
+        "source_episode_id": context.provenance.get("source_episode_id")
+        or context.provenance.get("episode_id"),
+        "source_run": context.provenance.get("source_run"),
+        "source_research_revision_dir": context.provenance.get("source_research_revision_dir"),
     }
     try:
         result = await writer.write(context)
@@ -351,27 +506,69 @@ async def run(args: argparse.Namespace) -> int:
     if args.llm != "scripted":
         llm = _configure_model(args.llm, args.model, args.authorize_paid_calls)
 
-    workloads: list[tuple[str | None, dict[str, Any], dict[str, Any] | None, dict[str, bytes]]] = []
-    if args.research_revision:
+    workloads: list[
+        tuple[
+            str | None,
+            dict[str, Any],
+            dict[str, Any] | None,
+            dict[str, bytes],
+            dict[str, Any] | None,
+        ]
+    ] = []
+    if args.research_index:
+        expected_source_run = (
+            f"https://github.com/Charan1010/tao/actions/runs/{args.m2_run_id}"
+            if args.m2_run_id
+            else None
+        )
+        workloads.extend(
+            _resolve_workloads_from_index(
+                args.research_index.resolve(),
+                episode_selection=args.episode_selection,
+                expected_source_run=expected_source_run,
+                evidence_rel=args.evidence_key,
+                receipts_index_rel=args.receipts_index_key,
+            )
+        )
+    elif args.research_revision:
         loaded = _load_revision_input(
             args.research_revision.resolve(),
             args.evidence_key,
             args.receipts_index_key,
         )
-        workloads.append((None, loaded["evidence"], loaded["index"], loaded["blobs"]))
-    else:
+        if args.m2_run_id:
+            expected_source_run = f"https://github.com/Charan1010/tao/actions/runs/{args.m2_run_id}"
+            actual_source_run = str(loaded["metadata"].get("source_run") or "")
+            if actual_source_run != expected_source_run:
+                raise SystemExit(
+                    f"Mismatched source_run for research revision: expected "
+                    f"{expected_source_run}, got {actual_source_run}"
+                )
+        workloads.append(
+            (None, loaded["evidence"], loaded["index"], loaded["blobs"], loaded["metadata"])
+        )
+    elif args.fixture_mode:
+        if args.llm != "scripted":
+            raise SystemExit("--fixture-mode requires --llm scripted")
+        run_mode = "offline-fixture"
         fixtures = ["gita", "katha"] if args.fixture == "both" else [args.fixture]
         for name in fixtures:
             payload = json.loads(_fixture_path(name).read_text(encoding="utf-8"))
-            workloads.append((name, payload, None, {}))
+            workloads.append((name, payload, None, {}, None))
+    else:
+        raise SystemExit(
+            "Provide either --research-index/--research-revision for real M2 handoff "
+            "or --fixture-mode for explicit offline fixtures."
+        )
 
     code = 0
-    for fixture_name, evidence_payload, index_doc, blobs in workloads:
+    for fixture_name, evidence_payload, index_doc, blobs, source_metadata in workloads:
         rc = await run_one(
             fixture_name=fixture_name,
             evidence_payload=evidence_payload,
             receipts_index=index_doc,
             receipt_blobs=blobs,
+            source_metadata=source_metadata,
             llm_kind=args.llm,
             llm=llm,
             out_dir=out_dir,
@@ -393,11 +590,29 @@ def main() -> int:
     parser.add_argument("--model", default=None, help="provider model/deployment override")
     parser.add_argument("--target-seconds", type=int, default=90)
     parser.add_argument("--authorize-paid-calls", action="store_true")
+    parser.add_argument("--fixture-mode", action="store_true")
     parser.add_argument(
         "--research-revision",
         type=Path,
         default=None,
         help="optional saved revision directory to read actual evidence/receipts from",
+    )
+    parser.add_argument(
+        "--research-index",
+        type=Path,
+        default=None,
+        help="optional runs/index.jsonl to resolve one or both episodes from real M2 artifacts",
+    )
+    parser.add_argument(
+        "--episode-selection",
+        choices=["both", "gita", "katha", "all"],
+        default="both",
+        help="which episodes to select when using --research-index",
+    )
+    parser.add_argument(
+        "--m2-run-id",
+        default=None,
+        help="optional expected GitHub Actions run id for source_run verification",
     )
     parser.add_argument(
         "--evidence-key",
