@@ -28,17 +28,22 @@ _SENTENCE_BOUNDARY = re.compile(r"[.!?:]")
 _DECIMAL_RE = re.compile(r"\d\.\d")
 _URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
 _ASSET_ID_LOOSE_RE = re.compile(r"^A(\d{1,3})$")
-_PROMPT_TEXT_REQUEST_RE = re.compile(
-    r"\b("
-    r"legible text|readable text|"
-    r"legible writing|readable writing|"
-    r"sanskrit calligraphy|devanagari calligraphy|"
-    r"written sanskrit|written english|"
-    r"inscribed text|visible lettering|"
-    r"caption text|subtitle text|"
-    r"manuscript[^.]{0,80}(text|writing|inscription|letters|calligraphy)"
-    r")\b",
-    re.IGNORECASE,
+_CLAUSE_BOUNDARY_RE = re.compile(r"[,;:—–-]")
+_CLAUSE_WORD_RE = re.compile(
+    r"\b(and|but|while|yet|so|because|which|that|whereas)\b", re.IGNORECASE
+)
+_TEXT_REQUEST_PATTERNS = [
+    re.compile(r"\b(legible|readable|visible)\s+(text|writing|letters?|lettering|script)\b", re.I),
+    re.compile(
+        r"\b(sanskrit|devanagari|english)\s+(verse|text|writing|lettering|calligraphy)\b",
+        re.I,
+    ),
+    re.compile(r"\b(gold|golden)\s+(lettering|text|script)\b", re.I),
+    re.compile(r"\b(calligraphy|inscription|caption|subtitle)\b", re.I),
+    re.compile(r"\bwritten\s+(sanskrit|english|verse|text)\b", re.I),
+]
+_TEXT_PROHIBITION_RE = re.compile(
+    r"\b(no|without|avoid|exclude|non[-\s]?legible|do not|don't)\b", re.IGNORECASE
 )
 
 
@@ -467,6 +472,13 @@ def _split_sentences(
         ranges.append((start, end))
     if not ranges:
         return [(0, len(text))]
+    refined: list[tuple[int, int]] = []
+    for start, end in ranges:
+        refined.extend(_split_long_sentence_by_clause(text, start, end, protected_ranges))
+    rebuilt = "".join(text[start:end] for start, end in refined)
+    if rebuilt != text:
+        return ranges
+    ranges = refined
     joined = "".join(text[start:end] for start, end in ranges)
     if joined != text:
         return [(0, len(text))]
@@ -484,6 +496,59 @@ def _find_protected_ranges(text: str, protected_phrases: list[str]) -> list[tupl
             continue
         out.append((start, start + len(phrase)))
     return out
+
+
+def _is_split_allowed(index: int, protected_ranges: list[tuple[int, int]]) -> bool:
+    return not any(start < index < end for start, end in protected_ranges)
+
+
+def _split_long_sentence_by_clause(
+    text: str,
+    start: int,
+    end: int,
+    protected_ranges: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    segment_text = text[start:end]
+    if len(WORD_RE.findall(segment_text)) <= 22:
+        return [(start, end)]
+    candidates: list[int] = []
+    for match in _CLAUSE_BOUNDARY_RE.finditer(segment_text):
+        split_at = start + match.end()
+        while split_at < end and text[split_at].isspace():
+            split_at += 1
+        if split_at <= start or split_at >= end:
+            continue
+        if _is_split_allowed(split_at, protected_ranges):
+            candidates.append(split_at)
+    for match in _CLAUSE_WORD_RE.finditer(segment_text):
+        split_at = start + match.start()
+        if split_at <= start or split_at >= end:
+            continue
+        if _is_split_allowed(split_at, protected_ranges):
+            candidates.append(split_at)
+    candidates = sorted(set(candidates))
+    if not candidates:
+        return [(start, end)]
+    parts: list[tuple[int, int]] = []
+    cursor = start
+    while True:
+        remaining_words = len(WORD_RE.findall(text[cursor:end]))
+        if remaining_words <= 18:
+            break
+        midpoint = cursor + ((end - cursor) // 2)
+        viable = [pos for pos in candidates if cursor + 18 <= pos <= end - 18]
+        if not viable:
+            break
+        split_at = min(viable, key=lambda pos: abs(pos - midpoint))
+        parts.append((cursor, split_at))
+        cursor = split_at
+    parts.append((cursor, end))
+    if len(parts) == 1:
+        return parts
+    rebuilt = "".join(text[s:e] for s, e in parts)
+    if rebuilt != segment_text:
+        return [(start, end)]
+    return parts
 
 
 def _build_timing_units(
@@ -726,6 +791,21 @@ def prepare_storyboard_context(
     )
 
 
+def _is_text_request_negated(prompt: str, index: int) -> bool:
+    window_start = max(0, index - 24)
+    window = prompt[window_start:index]
+    return bool(_TEXT_PROHIBITION_RE.search(window))
+
+
+def _requests_legible_text(prompt: str) -> bool:
+    for pattern in _TEXT_REQUEST_PATTERNS:
+        for match in pattern.finditer(prompt):
+            if _is_text_request_negated(prompt, match.start()):
+                continue
+            return True
+    return False
+
+
 def validate_storyboard_draft(
     draft: StoryboardDraft,
     context: StoryboardContext,
@@ -764,7 +844,7 @@ def validate_storyboard_draft(
                     message=f"{asset.asset_id} image_prompt contains a URL, which is not allowed",
                 )
             )
-        if _PROMPT_TEXT_REQUEST_RE.search(asset.image_prompt):
+        if _requests_legible_text(asset.image_prompt):
             issues.append(
                 StoryboardIssue(
                     severity="fatal",
@@ -776,7 +856,6 @@ def validate_storyboard_draft(
                 )
             )
     shot_duration_estimates: list[float] = []
-    shot_with_assets = 0
     for shot in draft.shots:
         shot_unit_ids.extend(shot.unit_ids)
         unknown = [uid for uid in shot.unit_ids if uid not in unit_by_id]
@@ -812,7 +891,6 @@ def validate_storyboard_draft(
             continue
         beat_id = next(iter(beats))
         if shot.asset_id is not None:
-            shot_with_assets += 1
             if shot.asset_id not in asset_set:
                 issues.append(
                     StoryboardIssue(
@@ -968,15 +1046,6 @@ def validate_storyboard_draft(
             )
         )
     if draft.shots:
-        reuse_ratio = unique_assets / shot_with_assets if shot_with_assets else 0.0
-        if reuse_ratio > 0.9 and shot_with_assets >= 5:
-            issues.append(
-                StoryboardIssue(
-                    severity="warning",
-                    code="low_asset_reuse",
-                    message="asset reuse is low for this shot count; verify continuity intent",
-                )
-            )
         canonical_total = float(context.timing.get("total_seconds_estimate") or 0.0)
         avg_duration = (
             sum(shot_duration_estimates) / len(shot_duration_estimates)
@@ -1058,7 +1127,7 @@ def hydrate_storyboard(
                 "desired_hold_seconds": beat.quote_reveal.desired_hold_seconds,
                 "spoken_quote": beat.quote_reveal.spoken_quote,
                 "rendering_plan": {
-                    "stage": "m5_media_composition",
+                    "stage": "m7_assembly",
                     "background_policy": "text_free_background_or_null_asset",
                     "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font",
                     "compositor": "FFmpeg overlay composition",

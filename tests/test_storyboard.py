@@ -158,6 +158,37 @@ def test_prepare_storyboard_context_rejects_quote_evidence_mismatch():
         )
 
 
+def test_prepare_storyboard_context_splits_long_narration_clause_level():
+    script_bytes, script_context, script_report = _fixture("gita")
+    script_doc = json.loads(script_bytes)
+    long_line = (
+        "When outcomes feel uncertain, we keep acting with care, and we steady our attention, "
+        "because reflective discipline can sustain effort, while fear and excitement pass, "
+        "and the work itself remains the right place for our focus."
+    )
+    target_beat = script_doc["story_beats"][0]["beat_id"]
+    script_doc["story_beats"][0]["narration"] = long_line
+    for segment in script_doc["canonical_spoken_sequence"]["segments"]:
+        if segment["beat_id"] == target_beat and segment["kind"] == "narration":
+            segment["text"] = long_line
+            break
+    context = prepare_storyboard_context(
+        script_json_bytes=json.dumps(script_doc, ensure_ascii=False).encode("utf-8"),
+        script_context=script_context,
+        script_report=script_report,
+        source={
+            "mode": "fixture",
+            "m3_run_id": "51839237702",
+            "m3_artifact_name": "fixtures",
+            "m3_artifact_path": str(FIXTURES / "gita"),
+        },
+        aspect_ratio="9:16",
+    )
+    beat_units = [u for u in context.units if u.beat_id == target_beat and u.kind == "narration"]
+    assert len(beat_units) >= 2
+    assert "".join(u.text for u in beat_units) == long_line
+
+
 def test_validate_storyboard_rejects_out_of_order_units():
     context = _context("gita")
     payload = _valid_payload(context)
@@ -194,6 +225,26 @@ def test_validate_storyboard_rejects_asset_prompt_legible_text():
         item.code == "asset_prompt_requests_legible_text" and item.severity == "fatal"
         for item in issues
     )
+
+
+def test_validate_storyboard_allows_text_prohibition_prompt():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    payload["assets"][0]["image_prompt"] = (
+        "Temple backdrop with text-free stone texture, no legible text or lettering."
+    )
+    draft = StoryboardDraft.model_validate(payload)
+    issues = validate_storyboard_draft(draft, context)
+    assert not any(item.code == "asset_prompt_requests_legible_text" for item in issues)
+
+
+def test_validate_storyboard_rejects_gold_lettering_request():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    payload["assets"][0]["image_prompt"] = "Sanskrit verse in gold lettering over parchment."
+    draft = StoryboardDraft.model_validate(payload)
+    issues = validate_storyboard_draft(draft, context)
+    assert any(item.code == "asset_prompt_requests_legible_text" for item in issues)
 
 
 async def test_storyboard_planner_repairs_structural_failure_once():
@@ -313,6 +364,7 @@ async def test_persist_storyboard_outputs(tmp_path):
     assert (
         quote_shot["verse_overlay"]["rendering_plan"]["compositor"] == "FFmpeg overlay composition"
     )
+    assert quote_shot["verse_overlay"]["rendering_plan"]["stage"] == "m7_assembly"
     assert report_json["attempts"] == 1
     assert report_json["script_readiness"]
     assert "script_open_gaps" in report_json
