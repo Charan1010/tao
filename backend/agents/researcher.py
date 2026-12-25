@@ -171,6 +171,7 @@ CHAIN_ID_RE = re.compile(r"\b[a-z0-9-]+:chain-[a-z0-9-]+\b")
 SINGLE_WORD_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 TEXT_ANCHOR_KINDS = frozenset({"text", "book", "episode", "chapter", "section", "story"})
 VERSE_LIKE_KINDS = frozenset({"verse", "mantra", "sutra"})
+NETWORK_EXPANSION_LIMIT = 5
 
 
 class _Selection(BaseModel):
@@ -429,6 +430,7 @@ class ResearchAgent:
         self.usage = Usage()
         self._llm_usage_baseline = self._extract_llm_usage()
         self._seen_calls: dict[str, ToolReceipt] = {}
+        self._seen_refusals: dict[str, str] = {}
         self._empty_search_signatures: dict[str, int] = {}
         self._episode_registry = self._candidate_registry()
         self._retrieved_verses: dict[str, str] = {}
@@ -454,8 +456,8 @@ class ResearchAgent:
                 "use named entity/concept terms and preserve meaningful multiword names.",
                 "- search_canon(query, text?, kind?, limit?): LIVE fallback only for unresolved "
                 "discovery gaps; query must be one focused word.",
-                "- get_entity_network(entity_id, limit?): expand a resolved entity id; default "
-                "limit is 3 unless there is an explicit evidence gap.",
+                "- get_entity_network(entity_id, limit?): expand a resolved entity id or "
+                "ordinary concept id; default limit is 5, capped to 5.",
                 "- get_verse(locus): fetch exact verse text for citation.",
                 "- compare_concept(concept): compare ONE resolved cross-text concept/hub only.",
                 "- trace_karma_chain(query_or_id): use discovered chain ids or focused chain "
@@ -468,6 +470,7 @@ class ResearchAgent:
     def _candidate_registry() -> dict[str, set[str]]:
         return {
             "entity_id": set(),
+            "hub_id": set(),
             "concept_or_hub": set(),
             "karma_chain": set(),
             "verse_locus": set(),
@@ -487,11 +490,36 @@ class ResearchAgent:
             bucket = registry.get(ctype)
             if bucket is not None:
                 bucket.add(value)
+            if ctype == "hub_id":
+                registry["concept_or_hub"].add(value)
+
+    @staticmethod
+    def _count_new_candidates(
+        existing: dict[str, set[str]], candidates: list[dict[str, str]]
+    ) -> int:
+        seen: set[tuple[str, str]] = set()
+        total = 0
+        for cand in candidates:
+            ctype = str(cand.get("type") or "").strip()
+            value = str(cand.get("value") or "").strip()
+            if not ctype or not value:
+                continue
+            bucket = existing.get(ctype)
+            if bucket is None:
+                continue
+            key = (ctype, value)
+            if key in seen:
+                continue
+            seen.add(key)
+            if value not in bucket:
+                total += 1
+        return total
 
     @staticmethod
     def _is_known_endpoint(value: str, registry: dict[str, set[str]]) -> bool:
         return (
             value in registry["entity_id"]
+            or value in registry["hub_id"]
             or value in registry["concept_or_hub"]
             or value in registry["verse_locus"]
             or value in registry["text_anchor"]
@@ -536,6 +564,13 @@ class ResearchAgent:
                 if key in normalized and isinstance(normalized[key], str):
                     normalized[key] = normalized[key].lower()
         return name + json.dumps(normalized, sort_keys=True, ensure_ascii=False)
+
+    def _refusal_text(self, name: str, validated: dict[str, Any], reason: str) -> str:
+        key = self._call_key(name, validated)
+        if key in self._seen_refusals:
+            return f"Refused: unchanged invalid call already refused ({reason})."
+        self._seen_refusals[key] = reason
+        return f"Refused: {reason}"
 
     def _llm_tokens_used(self) -> int:
         global_usage = self._extract_llm_usage()
@@ -614,7 +649,7 @@ class ResearchAgent:
     def _registry_snapshot(self) -> dict[str, Any]:
         return {
             "entities": sorted(self._episode_registry["entity_id"])[:10],
-            "hubs": sorted(self._episode_registry["concept_or_hub"])[:10],
+            "hubs": sorted(self._episode_registry["hub_id"])[:10],
             "karma_chains": sorted(self._episode_registry["karma_chain"])[:8],
             "verse_loci": sorted(self._episode_registry["verse_locus"])[:12],
             "retrieved_loci": sorted(self._retrieved_verses)[:12],
@@ -685,11 +720,73 @@ class ResearchAgent:
                 return True
         return False
 
-    def _extract_candidates(self, result: ToolCallResult) -> list[dict[str, str]]:
+    @staticmethod
+    def _candidate_type_for_id(item_id: str, kind_hint: str = "") -> str:
+        lowered = item_id.lower()
+        kind = kind_hint.strip().lower()
+        if "chain-" in lowered:
+            return "karma_chain"
+        if lowered.startswith("canon:concept/") or ":hub/" in lowered or kind == "hub":
+            return "hub_id"
+        if ":text/" in lowered or kind in TEXT_ANCHOR_KINDS:
+            return "text_anchor"
+        return "entity_id"
+
+    @staticmethod
+    def _append_candidate(
+        candidates: list[dict[str, str]],
+        *,
+        ctype: str,
+        value: str,
+        source: str,
+        tool: str,
+        receipt_id: str | None,
+    ) -> None:
+        clean = value.strip()
+        if not clean:
+            return
+        candidates.append(
+            {
+                "type": ctype,
+                "value": clean,
+                "source": source,
+                "tool": tool,
+                "receipt_id": receipt_id or "",
+            }
+        )
+        if ctype == "hub_id":
+            candidates.append(
+                {
+                    "type": "concept_or_hub",
+                    "value": clean,
+                    "source": source,
+                    "tool": tool,
+                    "receipt_id": receipt_id or "",
+                }
+            )
+
+    @staticmethod
+    def _structured_locus_candidates(node: Any) -> set[str]:
+        loci: set[str] = set()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                key_l = str(key).lower()
+                if key_l.endswith("locus") and isinstance(value, str) and LOCUS_RE.fullmatch(value):
+                    loci.add(value.strip())
+                elif isinstance(value, (dict, list)):
+                    loci.update(ResearchAgent._structured_locus_candidates(value))
+        elif isinstance(node, list):
+            for item in node:
+                loci.update(ResearchAgent._structured_locus_candidates(item))
+        return loci
+
+    def _extract_candidates(
+        self, result: ToolCallResult, receipt_id: str | None
+    ) -> list[dict[str, str]]:
         candidates: list[dict[str, str]] = []
+        if result.is_error:
+            return candidates
         structured = result.structured or {}
-        payload = json.dumps(structured, ensure_ascii=False)
-        text = f"{payload}\n{result.text}"
         if result.tool_name == "search_canon":
             for item in structured.get("results") or []:
                 if not isinstance(item, dict):
@@ -697,61 +794,247 @@ class ResearchAgent:
                 item_id = str(item.get("id") or "").strip()
                 kind = self._tool_kind(item)
                 if item_id:
-                    if "chain-" in item_id:
-                        candidates.append(
-                            {"type": "karma_chain", "value": item_id, "source": "search_result"}
-                        )
-                    elif ":concept/" in item_id or ":hub/" in item_id or kind in {"concept", "hub"}:
-                        candidates.append(
-                            {"type": "concept_or_hub", "value": item_id, "source": "search_result"}
-                        )
-                    elif ":text/" in item_id or kind in TEXT_ANCHOR_KINDS:
-                        candidates.append(
-                            {"type": "text_anchor", "value": item_id, "source": "search_result"}
-                        )
-                    else:
-                        candidates.append(
-                            {"type": "entity_id", "value": item_id, "source": "search_result"}
-                        )
+                    self._append_candidate(
+                        candidates,
+                        ctype=self._candidate_type_for_id(item_id, kind),
+                        value=item_id,
+                        source="search_result_id",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+                hub = str(item.get("hub") or "").strip()
+                if hub:
+                    self._append_candidate(
+                        candidates,
+                        ctype="hub_id",
+                        value=hub,
+                        source="search_result_hub",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
                 locus = str(item.get("locus") or item.get("first_locus") or "").strip()
-                if locus:
-                    locus_type = "verse_locus" if kind in VERSE_LIKE_KINDS else "text_anchor"
-                    candidates.append(
-                        {"type": locus_type, "value": locus, "source": "search_result"}
+                if locus and LOCUS_RE.fullmatch(locus):
+                    self._append_candidate(
+                        candidates,
+                        ctype="verse_locus",
+                        value=locus,
+                        source="search_result_locus",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
                     )
         if result.tool_name == "get_entity_network":
+            entity_id = str(structured.get("id") or "").strip()
+            if entity_id:
+                self._append_candidate(
+                    candidates,
+                    ctype=self._candidate_type_for_id(entity_id, str(structured.get("kind") or "")),
+                    value=entity_id,
+                    source="network_entity",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
+                )
+            hub = str(structured.get("hub") or "").strip()
+            if hub:
+                self._append_candidate(
+                    candidates,
+                    ctype="hub_id",
+                    value=hub,
+                    source="network_hub",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
+                )
             for conn in structured.get("connections") or []:
                 if not isinstance(conn, dict):
                     continue
+                conn_id = str(conn.get("id") or conn.get("entity_id") or "").strip()
+                if conn_id:
+                    self._append_candidate(
+                        candidates,
+                        ctype=self._candidate_type_for_id(
+                            conn_id, str(conn.get("kind") or conn.get("type") or "")
+                        ),
+                        value=conn_id,
+                        source="network_connection_id",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
                 locus = str(conn.get("locus") or "").strip()
-                if locus:
-                    candidates.append({"type": "verse_locus", "value": locus, "source": "network"})
+                if locus and LOCUS_RE.fullmatch(locus):
+                    self._append_candidate(
+                        candidates,
+                        ctype="verse_locus",
+                        value=locus,
+                        source="network_connection_locus",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
             first_locus = str(structured.get("first_locus") or "").strip()
-            if first_locus:
-                candidates.append(
-                    {"type": "verse_locus", "value": first_locus, "source": "network"}
+            if first_locus and LOCUS_RE.fullmatch(first_locus):
+                self._append_candidate(
+                    candidates,
+                    ctype="verse_locus",
+                    value=first_locus,
+                    source="network_first_locus",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
                 )
-        for cid in sorted(set(CHAIN_ID_RE.findall(text))):
-            candidates.append({"type": "karma_chain", "value": cid, "source": result.tool_name})
-        for eid in sorted(set(ENTITY_ID_RE.findall(text))):
-            kind = "concept_or_hub" if ":concept/" in eid or ":hub/" in eid else "entity_id"
-            candidates.append({"type": kind, "value": eid, "source": result.tool_name})
-        for locus in sorted(set(LOCUS_RE.findall(text))):
-            tail = locus.split(":", 1)[1]
-            kind = (
-                "text_anchor"
-                if tail.endswith(".0")
-                else ("verse_locus" if "." in tail else "text_anchor")
+        if result.tool_name == "get_verse":
+            for item in structured.get("linked_entities") or []:
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get("id") or "").strip()
+                if item_id:
+                    self._append_candidate(
+                        candidates,
+                        ctype=self._candidate_type_for_id(item_id, str(item.get("kind") or "")),
+                        value=item_id,
+                        source="verse_linked_entity",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+                hub = str(item.get("hub") or "").strip()
+                if hub:
+                    self._append_candidate(
+                        candidates,
+                        ctype="hub_id",
+                        value=hub,
+                        source="verse_linked_hub",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+            for locus in self._structured_locus_candidates(structured.get("parallels") or []):
+                self._append_candidate(
+                    candidates,
+                    ctype="verse_locus",
+                    value=locus,
+                    source="verse_parallel_locus",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
+                )
+        if result.tool_name == "compare_concept":
+            concept_hub = str(structured.get("hub") or structured.get("concept") or "").strip()
+            if concept_hub:
+                self._append_candidate(
+                    candidates,
+                    ctype="hub_id",
+                    value=concept_hub,
+                    source="comparison_hub",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
+                )
+            for app in structured.get("appearances") or []:
+                if not isinstance(app, dict):
+                    continue
+                app_id = str(app.get("id") or app.get("entity_id") or "").strip()
+                if app_id:
+                    self._append_candidate(
+                        candidates,
+                        ctype=self._candidate_type_for_id(app_id, str(app.get("kind") or "")),
+                        value=app_id,
+                        source="comparison_appearance",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+                for locus in self._structured_locus_candidates(app):
+                    self._append_candidate(
+                        candidates,
+                        ctype="verse_locus",
+                        value=locus,
+                        source="comparison_appearance_locus",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+        if result.tool_name == "find_sutra_path":
+            left = str(structured.get("from") or "").strip()
+            right = str(structured.get("to") or "").strip()
+            for endpoint in (left, right):
+                if endpoint:
+                    self._append_candidate(
+                        candidates,
+                        ctype="text_anchor" if LOCUS_RE.fullmatch(endpoint) else "entity_id",
+                        value=endpoint,
+                        source="path_endpoint",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+            for locus in self._structured_locus_candidates(structured):
+                self._append_candidate(
+                    candidates,
+                    ctype="verse_locus",
+                    value=locus,
+                    source="path_locus",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
+                )
+        if result.tool_name == "trace_karma_chain":
+            chain = str(structured.get("chain") or structured.get("id") or "").strip()
+            if chain:
+                self._append_candidate(
+                    candidates,
+                    ctype="karma_chain",
+                    value=chain,
+                    source="karma_chain_id",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
+                )
+            for step in structured.get("steps") or []:
+                if not isinstance(step, dict):
+                    continue
+                step_id = str(step.get("id") or step.get("entity_id") or "").strip()
+                if step_id:
+                    self._append_candidate(
+                        candidates,
+                        ctype=self._candidate_type_for_id(step_id, str(step.get("kind") or "")),
+                        value=step_id,
+                        source="karma_step_entity",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+                for locus in self._structured_locus_candidates(step):
+                    self._append_candidate(
+                        candidates,
+                        ctype="verse_locus",
+                        value=locus,
+                        source="karma_step_locus",
+                        tool=result.tool_name,
+                        receipt_id=receipt_id,
+                    )
+        payload = json.dumps(structured, ensure_ascii=False)
+        for cid in sorted(set(CHAIN_ID_RE.findall(payload))):
+            self._append_candidate(
+                candidates,
+                ctype="karma_chain",
+                value=cid,
+                source="structured_regex_chain",
+                tool=result.tool_name,
+                receipt_id=receipt_id,
             )
-            candidates.append({"type": kind, "value": locus, "source": result.tool_name})
+        for eid in sorted(set(ENTITY_ID_RE.findall(payload))):
+            self._append_candidate(
+                candidates,
+                ctype=self._candidate_type_for_id(eid),
+                value=eid,
+                source="structured_regex_entity",
+                tool=result.tool_name,
+                receipt_id=receipt_id,
+            )
         if result.tool_name == "find_sutra_path":
             structured = result.structured or {}
             left, right = structured.get("from"), structured.get("to")
             if isinstance(left, str) and isinstance(right, str):
-                candidates.append(
-                    {"type": "endpoint_pair", "value": f"{left} -> {right}", "source": "path"}
+                self._append_candidate(
+                    candidates,
+                    ctype="endpoint_pair",
+                    value=f"{left} -> {right}",
+                    source="path_pair",
+                    tool=result.tool_name,
+                    receipt_id=receipt_id,
                 )
-        return candidates[:24]
+        deduped: dict[tuple[str, str], dict[str, str]] = {}
+        for cand in candidates:
+            key = (cand["type"], cand["value"])
+            deduped.setdefault(key, cand)
+        return list(deduped.values())
 
     @staticmethod
     def _extract_lookup_candidates(structured: dict[str, Any]) -> list[dict[str, str]]:
@@ -761,25 +1044,56 @@ class ResearchAgent:
                 continue
             item_id = str(item.get("id") or "").strip()
             if item_id:
+                kind = str(item.get("kind") or "").strip().lower()
                 if "chain-" in item_id:
                     ctype = "karma_chain"
-                elif ":concept/" in item_id or ":hub/" in item_id:
-                    ctype = "concept_or_hub"
+                elif (
+                    item_id.lower().startswith("canon:concept/")
+                    or ":hub/" in item_id
+                    or kind == "hub"
+                ):
+                    ctype = "hub_id"
+                elif ":text/" in item_id or kind in TEXT_ANCHOR_KINDS:
+                    ctype = "text_anchor"
                 else:
                     ctype = "entity_id"
-                candidates.append({"type": ctype, "value": item_id, "source": "lookup_entities"})
-            first_locus = str(item.get("first_locus") or "").strip()
-            if first_locus:
-                tail = first_locus.split(":", 1)[1] if ":" in first_locus else first_locus
-                locus_type = (
-                    "text_anchor"
-                    if tail.endswith(".0")
-                    else ("verse_locus" if "." in tail else "text_anchor")
+                candidates.append(
+                    {"type": ctype, "value": item_id, "source": "lookup_entities_id", "kind": kind}
+                )
+                if ctype == "hub_id":
+                    candidates.append(
+                        {
+                            "type": "concept_or_hub",
+                            "value": item_id,
+                            "source": "lookup_entities_id",
+                            "kind": kind,
+                        }
+                    )
+            hub = item.get("hub")
+            if isinstance(hub, str) and hub.strip():
+                candidates.append(
+                    {"type": "hub_id", "value": hub.strip(), "source": "lookup_entities_hub"}
                 )
                 candidates.append(
-                    {"type": locus_type, "value": first_locus, "source": "lookup_entities"}
+                    {
+                        "type": "concept_or_hub",
+                        "value": hub.strip(),
+                        "source": "lookup_entities_hub",
+                    }
                 )
-        return candidates[:24]
+            first_locus = str(item.get("first_locus") or "").strip()
+            if first_locus and LOCUS_RE.fullmatch(first_locus):
+                candidates.append(
+                    {
+                        "type": "verse_locus",
+                        "value": first_locus,
+                        "source": "lookup_entities_first_locus",
+                    }
+                )
+        deduped: dict[tuple[str, str], dict[str, str]] = {}
+        for cand in candidates:
+            deduped.setdefault((cand["type"], cand["value"]), cand)
+        return list(deduped.values())
 
     async def _assess_question(
         self, question_id: str, messages: list[Message], max_evidence: int
@@ -1300,11 +1614,19 @@ class ResearchAgent:
                     attempted_tool_calls += 1
                     q_report["attempted_tool_calls"] += 1
                     if first_discovery_turn and call.name != "lookup_entities":
+                        refusal = "Refused: first discovery turn only allows lookup_entities."
                         q_messages.append(
                             tool_result_message(
                                 call.id,
-                                "Refused: first discovery turn only allows lookup_entities.",
+                                refusal,
                             )
+                        )
+                        q_report["rejected_references"].append(
+                            {
+                                "tool": call.name,
+                                "arguments": {},
+                                "reason": refusal,
+                            }
                         )
                         q_report["tool_calls"].append(
                             {
@@ -1325,12 +1647,19 @@ class ResearchAgent:
                         or question_calls_used >= question_tool_budget
                     ):
                         budget_exhausted = True
-                        q_messages.append(
-                            tool_result_message(call.id, "Refused: research tool budget exhausted.")
+                        refusal = "Refused: research tool budget exhausted."
+                        q_messages.append(tool_result_message(call.id, refusal))
+                        q_report["rejected_references"].append(
+                            {
+                                "tool": call.name,
+                                "arguments": {},
+                                "reason": refusal,
+                            }
                         )
                         refused_tool_calls += 1
                         q_report["refusals"] += 1
                         break
+                    merged_before = self._merged_registry(q_registry)
                     (
                         text,
                         executed,
@@ -1339,11 +1668,20 @@ class ResearchAgent:
                         call_name,
                         call_args,
                         call_error,
-                    ) = await self._execute(call, self._merged_registry(q_registry))
+                    ) = await self._execute(call, merged_before)
                     calls_used += executed
                     question_calls_used += executed
                     q_messages.append(tool_result_message(call.id, text))
                     q_report["candidates"].extend(cands)
+                    if call_error and text.startswith("Refused:"):
+                        q_report["rejected_references"].append(
+                            {
+                                "tool": call_name,
+                                "arguments": call_args,
+                                "reason": text,
+                            }
+                        )
+                    new_candidate_count = self._count_new_candidates(merged_before, cands)
                     self._register_candidates(q_registry, cands)
                     self._register_candidates(self._episode_registry, cands)
                     for cand in cands:
@@ -1372,11 +1710,9 @@ class ResearchAgent:
                     )
                     if call_name == "lookup_entities":
                         local_lookup_calls += 1
-                        turn_no_progress = False
                     if executed:
                         live_tool_calls += 1
                         q_report["live_mcp_calls"] += 1
-                        turn_no_progress = False
                     elif receipt is not None:
                         cache_hits += 1
                         q_report["cache_hits"] += 1
@@ -1397,6 +1733,18 @@ class ResearchAgent:
                         query = str(call_args.get("query", "")).strip()
                         if query:
                             q_report["lookup_queries"].append(query)
+                    useful_progress = new_candidate_count > 0
+                    if (
+                        call_name == "get_verse"
+                        and executed
+                        and receipt
+                        and not receipt.is_tool_error
+                    ):
+                        locus = str(call_args.get("locus", "")).strip()
+                        if locus and self._retrieved_verses.get(locus) == receipt.receipt_id:
+                            useful_progress = True
+                    if useful_progress:
+                        turn_no_progress = False
                 if turn_attempted_calls > 0 and turn_no_progress:
                     no_progress_turns += 1
                 else:
@@ -1619,7 +1967,11 @@ class ResearchAgent:
             query = str(validated.get("query", "")).strip()
             if not SINGLE_WORD_RE.match(query):
                 return (
-                    "Refused: search_canon fallback requires one focused word query.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "search_canon fallback requires one focused word query.",
+                    ),
                     False,
                     None,
                     [],
@@ -1629,8 +1981,12 @@ class ResearchAgent:
                 )
             if ENTITY_ID_RE.fullmatch(query):
                 return (
-                    "Refused: search_canon query must not be an entity id; route by typed id "
-                    "to the appropriate specialist tool.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "search_canon query must not be an entity id; route by typed id to the "
+                        "appropriate specialist tool.",
+                    ),
                     False,
                     None,
                     [],
@@ -1642,8 +1998,12 @@ class ResearchAgent:
             entity_id = str(validated.get("entity_id", "")).strip()
             if entity_id not in registry["entity_id"]:
                 return (
-                    "Refused: get_entity_network requires a discovered entity id from trusted "
-                    "results.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "get_entity_network requires a discovered entity/concept id from trusted "
+                        "results.",
+                    ),
                     False,
                     None,
                     [],
@@ -1651,34 +2011,17 @@ class ResearchAgent:
                     validated,
                     True,
                 )
-            requested_limit = int(validated.get("limit", 3))
-            if requested_limit > 3:
-                return (
-                    "Refused: get_entity_network limit > 3 requires an explicit evidence gap.",
-                    False,
-                    None,
-                    [],
-                    call.name,
-                    validated,
-                    True,
-                )
-            validated["limit"] = 3
+            requested_limit = int(validated.get("limit", NETWORK_EXPANSION_LIMIT))
+            validated["limit"] = max(1, min(requested_limit, NETWORK_EXPANSION_LIMIT))
         if call.name == "compare_concept":
             concept = str(validated.get("concept", "")).strip()
-            if concept not in registry["concept_or_hub"]:
+            if concept not in registry["hub_id"]:
                 return (
-                    "Refused: compare_concept requires a discovered concept/hub candidate.",
-                    False,
-                    None,
-                    [],
-                    call.name,
-                    validated,
-                    True,
-                )
-            if ":hub/" not in concept and not concept.startswith("canon:"):
-                return (
-                    "Refused: compare_concept requires a discovered cross-text hub/canonical "
-                    "concept identifier.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "compare_concept requires a discovered concept/hub candidate.",
+                    ),
                     False,
                     None,
                     [],
@@ -1693,8 +2036,11 @@ class ResearchAgent:
             is_chain_like = "chain-" in qid
             if is_chain_like and not discovered_chain:
                 return (
-                    "Refused: trace_karma_chain chain id must come from discovered trusted "
-                    "results.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "trace_karma_chain chain id must come from discovered trusted results.",
+                    ),
                     False,
                     None,
                     [],
@@ -1704,8 +2050,12 @@ class ResearchAgent:
                 )
             if not discovered_chain and token_count > 3:
                 return (
-                    "Refused: trace_karma_chain requires a discovered chain id "
-                    "or focused chain keywords.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "trace_karma_chain requires a discovered chain id or focused chain "
+                        "keywords.",
+                    ),
                     False,
                     None,
                     [],
@@ -1723,7 +2073,11 @@ class ResearchAgent:
                 or not self._is_known_endpoint(right, registry)
             ):
                 return (
-                    "Refused: find_sutra_path requires two previously discovered endpoints.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "find_sutra_path requires two previously discovered endpoints.",
+                    ),
                     False,
                     None,
                     [],
@@ -1736,7 +2090,13 @@ class ResearchAgent:
             known_loci = registry["verse_locus"] | set(self._retrieved_verses)
             if not LOCUS_RE.fullmatch(locus) or locus not in known_loci:
                 return (
-                    "Refused: get_verse requires a previously discovered exact verse locus.",
+                    self._refusal_text(
+                        call.name,
+                        validated,
+                        "get_verse requires a previously discovered exact verse locus. If missing, "
+                        "discover it first via lookup_entities/search_canon, then expand with "
+                        "get_entity_network and retry with an exact verse address.",
+                    ),
                     False,
                     None,
                     [],
@@ -1801,7 +2161,7 @@ class ResearchAgent:
         body = result.text or json.dumps(result.structured or {}, ensure_ascii=False)
         if result.is_error:
             header += " (tool reported an error)"
-        candidates = self._extract_candidates(result)
+        candidates = self._extract_candidates(result, receipt.receipt_id)
         candidate_json = json.dumps(candidates, ensure_ascii=False)
         candidate_note = (
             "\n[candidates] "

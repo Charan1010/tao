@@ -23,6 +23,14 @@ def _key(req: dict) -> str:
 
 
 RECORDED = {_key(x["request"]): x for x in CAPTURE["exchanges"]}
+_NETWORK_3 = "tools/call:get_entity_network:" + json.dumps(
+    {"entity_id": "gita:concept/nishkama-karma", "limit": 3}, sort_keys=True
+)
+_NETWORK_5 = "tools/call:get_entity_network:" + json.dumps(
+    {"entity_id": "gita:concept/nishkama-karma", "limit": 5}, sort_keys=True
+)
+if _NETWORK_3 in RECORDED and _NETWORK_5 not in RECORDED:
+    RECORDED[_NETWORK_5] = RECORDED[_NETWORK_3]
 
 
 class Replay:
