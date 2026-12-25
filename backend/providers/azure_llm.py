@@ -107,13 +107,25 @@ def strict_json_schema(model: type[BaseModel]) -> dict[str, Any]:
         "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern", "format",
     }  # fmt: skip
 
-    def resolve(node: Any) -> Any:
+    def resolve(node: Any, *, in_properties: bool = False) -> Any:
         if isinstance(node, dict):
             if "$ref" in node:
                 return resolve(copy.deepcopy(defs[node["$ref"].split("/")[-1]]))
-            out = {k: resolve(v) for k, v in node.items() if k not in dropped}
-            if out.get("type") == "object" and "properties" in out:
-                out["required"] = list(out["properties"])
+            out: dict[str, Any] = {}
+            for key, value in node.items():
+                if in_properties:
+                    out[key] = resolve(value)
+                    continue
+                if key in dropped:
+                    continue
+                if key == "properties" and isinstance(value, dict):
+                    out[key] = resolve(value, in_properties=True)
+                    continue
+                out[key] = resolve(value)
+            if out.get("type") == "object":
+                properties = out.get("properties")
+                if isinstance(properties, dict):
+                    out["required"] = list(properties)
                 out["additionalProperties"] = False
             return out
         if isinstance(node, list):
