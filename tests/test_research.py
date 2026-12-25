@@ -193,23 +193,22 @@ async def test_planner_gives_up_after_bounded_attempts():
 
 async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
     result, llm, store = await run_research(
-        [call(1, SEARCH), call(2, NETWORK), call(3, VERSE), STOP, conclude("R03")], tmp_path
+        [call(1, SEARCH), call(2, NETWORK), call(3, VERSE), STOP, conclude("R02")], tmp_path
     )
     assert [r.tool_name for r in result.receipts] == [
-        "search_canon",
         "get_entity_network",
         "get_verse",
     ]
-    assert result.sufficient and result.tool_calls == 3 and not result.budget_exhausted
+    assert result.sufficient and result.tool_calls == 2 and not result.budget_exhausted
     [ev] = result.evidence
-    assert (ev.evidence_id, ev.receipt_id, ev.locus) == ("E01", "R03", "bg:2.47")
+    assert (ev.evidence_id, ev.receipt_id, ev.locus) == ("E01", "R02", "bg:2.47")
     assert ev.verification_status == "verified_quote"
 
     # Receipts are stored byte-for-byte and hash-checked.
     r2 = result.receipts[1]
     raw = await store.get_bytes(r2.result_blob)
     assert hashlib.sha256(raw).hexdigest() == r2.content_sha256
-    assert r2.llm_call_id == "call_2"
+    assert r2.llm_call_id == "call_3"
 
     # The model saw a bounded, receipt-tagged, explicitly untrusted excerpt.
     tool_msgs = [
@@ -219,7 +218,7 @@ async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
         if m["role"] == "tool" and m["content"].startswith("[R")
     ]
     assert any(
-        msg["content"].startswith("[R03 · get_verse · untrusted source data") for msg in tool_msgs
+        msg["content"].startswith("[R02 · get_verse · untrusted source data") for msg in tool_msgs
     )
     assert [m["tool_call_id"] for m in tool_msgs[-2:]] == ["call_2", "call_3"]
     assert llm.requests[0]["tools"] and llm.requests[-1]["tools"] is None
@@ -230,19 +229,18 @@ async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
     assert doc["scriptwriter_handoff"]["readiness"] == "ready_for_scripting"
     assert doc["research_archive"]["topic"] == PLAN["topic"]
     index = await get_json(store, keys["receipts_index"])
-    assert [r["receipt_id"] for r in index["receipts"]] == ["R01", "R02", "R03"]
+    assert [r["receipt_id"] for r in index["receipts"]] == ["R01", "R02"]
     assert keys["evidence"] == revision_key(EP, 1, "attempts", "research-01", "evidence.json")
 
 
 async def test_selected_non_verse_unknown_and_error_receipts_are_rejected(tmp_path):
     result, _, _ = await run_research(
-        [call(1, SEARCH), call(2, BAD_VERSE), STOP, conclude("R01", "R02", "R99")], tmp_path
+        [call(1, NETWORK), call(2, BAD_VERSE), STOP, conclude("R01", "R99")], tmp_path
     )
     assert result.evidence == []
     assert not result.sufficient
     reasons = {r["receipt_id"]: r["reason"] for r in result.rejected}
     assert "non-evidence receipt" in reasons["R01"]
-    assert "non-evidence receipt" in reasons["R02"]
     assert "non-evidence receipt" in reasons["R99"]
     assert len(result.receipts) == 1
 
@@ -283,7 +281,7 @@ async def test_tool_call_budget_is_hard_limit(tmp_path):
                 "question_id": "rq01",
                 "resolved": True,
                 "status": "answered",
-                "supports": [{"receipt_id": "R03", "rationale": "relevant"}],
+                "supports": [{"receipt_id": "R02", "rationale": "relevant"}],
                 "remaining_gaps": [],
                 "next_search_terms": [],
                 "confidence_relevance": 1.0,
@@ -300,7 +298,7 @@ async def test_tool_call_budget_is_hard_limit(tmp_path):
         m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
     ]
     assert result.budget_exhausted and len(all_tool_msgs) >= 1
-    assert result.evidence == []
+    assert [e.locus for e in result.evidence] == ["bg:2.47"]
 
 
 async def test_round_limit_stops_a_model_that_never_finishes(tmp_path):
@@ -464,7 +462,7 @@ async def test_receipt_numbering_continues_across_research_passes(tmp_path):
     llm = ScriptedLanguageModel(
         [
             call(0, LOOKUP),
-            call(1, SEARCH),
+            call(1, NETWORK),
             scripted_json(
                 {
                     "question_id": "rq01",
@@ -635,11 +633,13 @@ async def test_empty_search_limit_variation_is_refused_as_low_value_repeat(tmp_p
         ),
     ]
     result, llm, _ = await run_research(script, tmp_path, replay)
-    assert result.tool_calls == 1
+    assert result.tool_calls == 0
     tool_messages = [
         m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
     ]
-    assert any("repeated empty discovery signature" in msg for msg in tool_messages)
+    assert any(
+        "deferred tool while eligible core loop actions remain" in msg for msg in tool_messages
+    )
 
 
 async def test_per_question_budget_prevents_objective_starvation(tmp_path):
@@ -652,8 +652,9 @@ async def test_per_question_budget_prevents_objective_starvation(tmp_path):
     }
     script = [
         call(0, LOOKUP),
-        call(1, SEARCH),
-        call(2, VERSE),
+        call(1, NETWORK),
+        call(2, LOOKUP),
+        call(3, VERSE),
         scripted_json(
             {
                 "question_id": "rq02",
@@ -734,7 +735,7 @@ async def test_local_lookup_entities_discovery_is_logged_and_non_evidence(tmp_pa
 async def test_research_agent_constructor_keeps_positional_limits_compatibility(tmp_path):
     mcp, _ = make_client(Replay())
     await mcp.connect()
-    llm = ScriptedLanguageModel([call(0, LOOKUP), call(1, SEARCH), STOP, conclude("R01")])
+    llm = ScriptedLanguageModel([call(0, LOOKUP), call(1, NETWORK), STOP, conclude("R01")])
     agent = ResearchAgent(
         llm,
         mcp,
@@ -850,7 +851,7 @@ async def test_search_canon_fallback_rejects_long_phrase_query(tmp_path):
     tool_msgs = [
         m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
     ]
-    assert any("fallback requires one focused word query" in msg for msg in tool_msgs)
+    assert any("deferred tool while eligible core loop actions remain" in msg for msg in tool_msgs)
 
 
 async def test_cached_no_progress_turns_trigger_assessment(tmp_path):
@@ -1269,8 +1270,50 @@ async def test_repeated_empty_lookup_does_not_reset_no_progress_guard(tmp_path):
     [report] = result.question_reports
     reasons = [m.get("reason", "") for m in report.get("model_turns", [])]
     assert any("bounded no-progress turns reached" in reason for reason in reasons)
-    assert result.local_lookup_calls == 2
+    assert result.local_lookup_calls == 1
     assert result.live_tool_calls == 0
+
+
+async def test_core_loop_refuses_extra_lookup_until_discovered_candidates_are_used(tmp_path):
+    script = [
+        call(1, LOOKUP),
+        call(2, LOOKUP),
+        call(3, NETWORK),
+        call(4, VERSE),
+        conclude("R02"),
+    ]
+    result, _, _ = await run_research(script, tmp_path)
+    [report] = result.question_reports
+    refusals = [r for r in report["rejected_references"] if r["tool"] == "lookup_entities"]
+    assert any("Expand/retrieve with get_entity_network/get_verse" in r["reason"] for r in refusals)
+    assert [r.tool_name for r in result.receipts] == ["get_entity_network", "get_verse"]
+    assert [e.locus for e in result.evidence] == ["bg:2.47"]
+
+
+async def test_core_loop_blocks_early_finalization_when_eligible_actions_remain(tmp_path):
+    script = [
+        call(1, LOOKUP),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 1.0,
+                "notes": "",
+            }
+        ),
+        call(2, NETWORK),
+        call(3, VERSE),
+        conclude("R02"),
+    ]
+    result, _, _ = await run_research(script, tmp_path)
+    assert result.sufficient
+    assert [r.tool_name for r in result.receipts] == ["get_entity_network", "get_verse"]
+    assert result.rounds >= 3
 
 
 def test_research_budget_defaults_match_30_calls_150k_tokens():
