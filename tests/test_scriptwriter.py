@@ -195,6 +195,16 @@ def test_prepare_script_context_removes_conversational_noise_from_findings():
     assert "If you want" not in findings_text
 
 
+def test_prepare_script_context_preserves_claim_mappings_with_evidence_ids():
+    gita = prepare_script_context(_fixture("gita"))
+    assert gita.claim_mappings
+    first = gita.claim_mappings[0]
+    assert first.claim
+    assert first.rationale
+    assert first.source_receipt_ids
+    assert first.support_evidence_ids
+
+
 def test_prepare_script_context_promotes_verified_supplementary_receipts():
     r1, raw1 = _fake_get_verse_receipt(receipt_id="R01", locus="bg:2.47", mcp_message_id=101)
     r2, raw2 = _fake_get_verse_receipt(receipt_id="R02", locus="bg:12.11", mcp_message_id=102)
@@ -319,6 +329,16 @@ def test_validate_script_draft_warns_when_timing_window_is_missed():
     assert "spoken_words_outside_target_window" in codes
 
 
+def test_validate_script_draft_requires_question_and_target_consistency():
+    gita = prepare_script_context(_fixture("gita"))
+    evidence_id = gita.evidence_candidates[0].evidence_id
+    draft = _base_draft("Different question", gita.episode.target_seconds + 5, evidence_id)
+    issues = validate_script_draft(draft, gita)
+    codes = {i.code for i in issues if i.severity == "fatal"}
+    assert "central_question_mismatch" in codes
+    assert "target_seconds_mismatch" in codes
+
+
 def test_validate_allows_uncited_connective_tissue():
     katha = prepare_script_context(_fixture("katha"))
     evidence_id = katha.evidence_candidates[0].evidence_id
@@ -346,6 +366,55 @@ async def test_scriptwriter_generates_hydrated_gita_draft():
     assert beat["hydrated_quote"]["evidence_id"] == evidence_id
     assert beat["hydrated_quote"]["receipt_id"]
     assert beat["hydrated_quote"]["translation_alignment"] == "verse"
+    assert result.hydrated_script["canonical_spoken_sequence"]["spoken_words_estimate"] > 0
+
+
+async def test_scriptwriter_normalizes_noncanonical_beat_ids_without_retry():
+    gita = prepare_script_context(_fixture("gita"))
+    evidence_id = gita.evidence_candidates[0].evidence_id
+    payload = _base_draft(
+        gita.episode.question,
+        gita.episode.target_seconds,
+        evidence_id,
+    ).model_dump(mode="json")
+    payload["open_gaps"] = list(gita.coverage.essential_missing_claims)
+    payload["story_beats"][0]["beat_id"] = "hook1"
+    payload["story_beats"][1]["beat_id"] = "beat1"
+    payload["story_beats"][2]["beat_id"] = "end"
+    writer = Scriptwriter(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=1)
+    result = await writer.write(gita)
+    assert [b.beat_id for b in result.draft.story_beats] == ["B01", "B02", "B03"]
+    assert result.attempt_records[0]["beat_ids_normalized"] is True
+
+
+def test_hydration_deduplicates_spoken_quotes_in_canonical_sequence():
+    katha = prepare_script_context(_fixture("katha"))
+    evidence_id = katha.evidence_candidates[0].evidence_id
+    draft = _base_draft(katha.episode.question, katha.episode.target_seconds, evidence_id)
+    draft.story_beats[1].quote_reveal = QuoteReveal(
+        evidence_id=evidence_id,
+        display="english_only",
+        spoken_quote=True,
+        translation_excerpt_spec="full",
+        desired_hold_seconds=12,
+    )
+    draft.story_beats[2].quote_reveal = QuoteReveal(
+        evidence_id=evidence_id,
+        display="english_only",
+        spoken_quote=True,
+        translation_excerpt_spec="full",
+        desired_hold_seconds=8,
+    )
+    issues = validate_script_draft(draft, katha)
+    assert any(i.code == "duplicate_spoken_quote_removed" for i in issues)
+    hydrated = hydrate_script_quotes(draft, katha)
+    quote_segments = [
+        row
+        for row in hydrated["canonical_spoken_sequence"]["segments"]
+        if row.get("kind") == "spoken_quote"
+    ]
+    assert len(quote_segments) == 1
+    assert hydrated["story_beats"][2]["hydrated_quote"]["spoken_quote_deduplicated"] is True
 
 
 async def test_scriptwriter_requires_essential_gaps_from_context():

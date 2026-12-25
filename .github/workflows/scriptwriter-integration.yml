@@ -3,6 +3,10 @@ name: M3 scriptwriter integration (manual, paid)
 on:
   workflow_dispatch:
     inputs:
+      input_mode:
+        description: "Input source: m2_artifact (live handoff) or fixture_offline"
+        required: true
+        default: "m2_artifact"
       provider:
         description: "LLM provider"
         required: true
@@ -12,8 +16,24 @@ on:
         required: true
         default: "gpt-4.1-mini"
       fixture:
-        description: "Fixture to run"
+        description: "Fixture to run (only when input_mode=fixture_offline)"
         required: true
+        default: "both"
+      m2_run_id:
+        description: "Completed M2 GitHub Actions run ID to consume"
+        required: false
+        default: "51771934367"
+      m2_provider:
+        description: "Provider used by M2 run (for provider-based artifact name)"
+        required: false
+        default: "azure"
+      m2_artifact_name:
+        description: "Optional explicit M2 artifact name; leave empty to infer from provider+run"
+        required: false
+        default: ""
+      episode_selection:
+        description: "Episodes to consume from M2 artifact (gita, katha, both)"
+        required: false
         default: "both"
       target_seconds:
         description: "M3 target seconds"
@@ -25,10 +45,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   scriptwriter-live:
-    if: ${{ inputs.authorize_paid_calls == 'YES' }}
+    if: ${{ inputs.input_mode == 'm2_artifact' && inputs.authorize_paid_calls == 'YES' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -52,6 +73,35 @@ jobs:
           python-version: '3.12'
           enable-cache: true
       - run: uv sync --locked
+      - name: Resolve M2 artifact name
+        id: artifact_name
+        run: |
+          if [ -n "${{ inputs.m2_artifact_name }}" ]; then
+            echo "name=${{ inputs.m2_artifact_name }}" >> "$GITHUB_OUTPUT"
+          else
+            if [ -z "${{ inputs.m2_run_id }}" ]; then
+              echo "m2_run_id is required when m2_artifact_name is empty."
+              exit 1
+            fi
+            echo "name=${{ inputs.m2_provider }}-live-runs-${{ inputs.m2_run_id }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download selected M2 artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ steps.artifact_name.outputs.name }}
+          run-id: ${{ inputs.m2_run_id }}
+          github-token: ${{ github.token }}
+          path: m2-input
+      - name: Validate downloaded M2 payload
+        run: |
+          if [ ! -f "m2-input/index.jsonl" ]; then
+            echo "Missing m2-input/index.jsonl in downloaded artifact."
+            exit 1
+          fi
+          if [ ! -d "m2-input/artifacts" ]; then
+            echo "Missing m2-input/artifacts directory in downloaded artifact."
+            exit 1
+          fi
       - name: Run M3 scriptwriter
         run: |
           mkdir -p runs
@@ -62,7 +112,9 @@ jobs:
           uv run python scripts/demo_scriptwriter.py \
             --llm "${{ inputs.provider }}" \
             --model "${{ inputs.model }}" \
-            --fixture "${{ inputs.fixture }}" \
+            --research-index m2-input/index.jsonl \
+            --episode-selection "${{ inputs.episode_selection }}" \
+            --m2-run-id "${{ inputs.m2_run_id }}" \
             --target-seconds "${{ inputs.target_seconds }}" \
             --authorize-paid-calls \
             --out runs
@@ -71,6 +123,37 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.provider }}-m3-scriptwriter-runs-${{ github.run_id }}
+          path: |
+            runs/index.jsonl
+            runs/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  scriptwriter-offline-fixture:
+    if: ${{ inputs.input_mode == 'fixture_offline' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Run explicit offline fixture mode
+        run: |
+          mkdir -p runs
+          uv run python scripts/demo_scriptwriter.py \
+            --llm scripted \
+            --fixture-mode \
+            --fixture "${{ inputs.fixture }}" \
+            --target-seconds "${{ inputs.target_seconds }}" \
+            --out runs
+      - name: Upload M3 run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scripted-m3-scriptwriter-runs-${{ github.run_id }}
           path: |
             runs/index.jsonl
             runs/artifacts/**
