@@ -7,7 +7,9 @@ import json
 import httpx2
 import pytest
 from openai import AsyncOpenAI
+from pydantic import BaseModel
 
+from backend.agents.scriptwriter import ScriptDraft
 from backend.core.models import ResearchPlan
 from backend.providers.azure_llm import AzureOpenAIChat, LlmError, strict_json_schema
 
@@ -98,7 +100,32 @@ def test_strict_schema_requires_all_fields_and_forbids_extras():
     assert set(schema["required"]) == set(schema["properties"])
     assert schema["additionalProperties"] is False
     dumped = json.dumps(schema)
-    assert "$ref" not in dumped and "minLength" not in dumped and '"title"' not in dumped
+    assert "$ref" not in dumped and "minLength" not in dumped
+    assert "title" not in schema
+
+
+def test_strict_schema_preserves_scriptdraft_title_field():
+    schema = strict_json_schema(ScriptDraft)
+    assert "title" in schema["properties"]
+    assert "title" in schema["required"]
+
+
+def test_strict_schema_preserves_nested_title_and_default_field_names():
+    class NestedNames(BaseModel):
+        title: str
+        default: str
+
+    class OuterSchema(BaseModel):
+        payload: NestedNames
+
+    schema = strict_json_schema(OuterSchema)
+    nested = schema["properties"]["payload"]
+    assert nested["type"] == "object"
+    assert nested["additionalProperties"] is False
+    assert "title" in nested["properties"]
+    assert "default" in nested["properties"]
+    assert "title" in nested["required"]
+    assert "default" in nested["required"]
 
 
 async def test_rate_limit_is_retried_with_retry_after():
