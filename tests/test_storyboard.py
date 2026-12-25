@@ -184,6 +184,18 @@ def test_validate_storyboard_rejects_wrong_quote_display_mode():
     )
 
 
+def test_validate_storyboard_rejects_asset_prompt_legible_text():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    payload["assets"][0]["image_prompt"] = "Ancient manuscript with legible Sanskrit calligraphy."
+    draft = StoryboardDraft.model_validate(payload)
+    issues = validate_storyboard_draft(draft, context)
+    assert any(
+        item.code == "asset_prompt_requests_legible_text" and item.severity == "fatal"
+        for item in issues
+    )
+
+
 async def test_storyboard_planner_repairs_structural_failure_once():
     context = _context("katha")
     broken = _valid_payload(context)
@@ -215,13 +227,29 @@ async def test_storyboard_accepts_over_180_warning_without_retry():
     context = _context("katha")
     payload = _valid_payload(context)
     for shot in payload["shots"][:8]:
-        shot["extra_hold_seconds"] = 5.0
+        shot["extra_hold_seconds"] = 8.0
         shot["hold_reason"] = "Readability hold for contemplative pacing."
     planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=3)
     result = await planner.create(context)
     warning_codes = {item.code for item in result.issues if item.severity == "warning"}
     assert result.attempts == 1
     assert "duration_requires_human_review" in warning_codes
+    assert "extra_hold_exceeds_advisory" in warning_codes
+
+
+async def test_storyboard_planner_normalizes_short_asset_ids_without_retry():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    for idx, asset in enumerate(payload["assets"], start=1):
+        short_id = f"A{idx:02d}"
+        asset["asset_id"] = short_id
+    for shot in payload["shots"]:
+        if shot["asset_id"]:
+            shot["asset_id"] = shot["asset_id"].replace("A0", "A", 1)
+    planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=3)
+    result = await planner.create(context)
+    assert result.attempts == 1
+    assert all(asset["asset_id"].startswith("A0") for asset in result.storyboard["assets"])
 
 
 async def test_storyboard_narration_join_preserves_segment_boundaries_in_both_examples():
@@ -278,6 +306,14 @@ async def test_persist_storyboard_outputs(tmp_path):
     assert storyboard_json["source"]["script_readiness"]
     assert "script_open_gaps" in storyboard_json["source"]
     assert "Thy right is to work only;" in storyboard_json["shots"][1]["narration_text_exact"]
+    quote_shot = next(
+        shot for shot in storyboard_json["shots"] if shot["verse_overlay"] is not None
+    )
+    assert quote_shot["asset_id"] is None
+    assert (
+        quote_shot["verse_overlay"]["rendering_plan"]["compositor"]
+        == "FFmpeg overlay composition"
+    )
     assert report_json["attempts"] == 1
     assert report_json["script_readiness"]
     assert "script_open_gaps" in report_json
