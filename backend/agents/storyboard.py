@@ -27,6 +27,24 @@ WORD_RE = re.compile(r"[^\W_]+(?:[-'][^\W_]+)*", re.UNICODE)
 _SENTENCE_BOUNDARY = re.compile(r"[.!?:]")
 _DECIMAL_RE = re.compile(r"\d\.\d")
 _URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
+_ASSET_ID_LOOSE_RE = re.compile(r"^A(\d{1,3})$")
+_CLAUSE_BOUNDARY_RE = re.compile(r"[,;:—–-]")
+_CLAUSE_WORD_RE = re.compile(
+    r"\b(and|but|while|yet|so|because|which|that|whereas)\b", re.IGNORECASE
+)
+_TEXT_REQUEST_PATTERNS = [
+    re.compile(r"\b(legible|readable|visible)\s+(text|writing|letters?|lettering|script)\b", re.I),
+    re.compile(
+        r"\b(sanskrit|devanagari|english)\s+(verse|text|writing|lettering|calligraphy)\b",
+        re.I,
+    ),
+    re.compile(r"\b(gold|golden)\s+(lettering|text|script)\b", re.I),
+    re.compile(r"\b(calligraphy|inscription|caption|subtitle)\b", re.I),
+    re.compile(r"\bwritten\s+(sanskrit|english|verse|text)\b", re.I),
+]
+_TEXT_PROHIBITION_RE = re.compile(
+    r"\b(no|without|avoid|exclude|non[-\s]?legible|do not|don't)\b", re.IGNORECASE
+)
 
 
 def _load_runtime_prompt() -> str:
@@ -179,7 +197,7 @@ class DraftShot(_StrictModel):
     transition: Literal["cut", "dissolve", "fade_in", "fade_out"]
     audio_intent: DraftAudioIntent
     verse_overlay: DraftVerseOverlay | None = None
-    extra_hold_seconds: float = Field(ge=0.0, le=5.0)
+    extra_hold_seconds: float = Field(ge=0.0, le=15.0)
     hold_reason: str | None = Field(default=None, min_length=1, max_length=300)
 
     @model_validator(mode="after")
@@ -252,11 +270,13 @@ class StoryboardPlanner:
             issues: list[StoryboardIssue] = []
             draft: StoryboardDraft | None = None
             shot_ids_normalized = False
+            asset_ids_normalized = False
             try:
                 payload = json.loads(raw_content)
                 if not isinstance(payload, dict):
                     raise ValueError("model output must be a JSON object")
                 shot_ids_normalized = _assign_sequential_shot_ids(payload)
+                asset_ids_normalized = _normalize_asset_ids(payload)
                 draft = StoryboardDraft.model_validate(payload)
                 issues = validate_storyboard_draft(draft, context)
             except Exception as exc:  # noqa: BLE001
@@ -270,6 +290,7 @@ class StoryboardPlanner:
                     "attempt": attempt,
                     "parse_failure": parse_failure,
                     "shot_ids_normalized": shot_ids_normalized,
+                    "asset_ids_normalized": asset_ids_normalized,
                     "fatal_issues": [i.model_dump(mode="json") for i in fatals],
                     "all_issues": [i.model_dump(mode="json") for i in issues],
                     "raw_output": raw_content,
@@ -328,6 +349,60 @@ def _assign_sequential_shot_ids(payload: dict[str, Any]) -> bool:
         expected = f"S{idx:03d}"
         if shot.get("shot_id") != expected:
             shot["shot_id"] = expected
+            changed = True
+    return changed
+
+
+def _normalize_asset_ids(payload: dict[str, Any]) -> bool:
+    assets = payload.get("assets")
+    shots = payload.get("shots")
+    if not isinstance(assets, list):
+        return False
+    if not isinstance(shots, list):
+        return False
+    mapping: dict[str, str] = {}
+    seen_targets: dict[str, str] = {}
+    changed = False
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        raw_asset_id = asset.get("asset_id")
+        if not isinstance(raw_asset_id, str):
+            continue
+        match = _ASSET_ID_LOOSE_RE.fullmatch(raw_asset_id)
+        if not match:
+            continue
+        normalized = f"A{int(match.group(1)):03d}"
+        previous = seen_targets.get(normalized)
+        if previous is not None and previous != raw_asset_id:
+            raise ValueError(
+                f"asset_id normalization collision: {previous} and {raw_asset_id} "
+                f"both map to {normalized}"
+            )
+        seen_targets[normalized] = raw_asset_id
+        mapping[raw_asset_id] = normalized
+        if raw_asset_id != normalized:
+            asset["asset_id"] = normalized
+            changed = True
+    normalized_assets = {asset_id for asset_id in mapping.values()}
+    for shot in shots:
+        if not isinstance(shot, dict):
+            continue
+        raw_asset_id = shot.get("asset_id")
+        if raw_asset_id is None:
+            continue
+        if not isinstance(raw_asset_id, str):
+            continue
+        match = _ASSET_ID_LOOSE_RE.fullmatch(raw_asset_id)
+        if not match:
+            continue
+        normalized = f"A{int(match.group(1)):03d}"
+        if normalized not in normalized_assets:
+            raise ValueError(
+                f"shot references unknown asset_id {raw_asset_id} (normalized: {normalized})"
+            )
+        if raw_asset_id != normalized:
+            shot["asset_id"] = normalized
             changed = True
     return changed
 
@@ -397,6 +472,13 @@ def _split_sentences(
         ranges.append((start, end))
     if not ranges:
         return [(0, len(text))]
+    refined: list[tuple[int, int]] = []
+    for start, end in ranges:
+        refined.extend(_split_long_sentence_by_clause(text, start, end, protected_ranges))
+    rebuilt = "".join(text[start:end] for start, end in refined)
+    if rebuilt != text:
+        return ranges
+    ranges = refined
     joined = "".join(text[start:end] for start, end in ranges)
     if joined != text:
         return [(0, len(text))]
@@ -414,6 +496,59 @@ def _find_protected_ranges(text: str, protected_phrases: list[str]) -> list[tupl
             continue
         out.append((start, start + len(phrase)))
     return out
+
+
+def _is_split_allowed(index: int, protected_ranges: list[tuple[int, int]]) -> bool:
+    return not any(start < index < end for start, end in protected_ranges)
+
+
+def _split_long_sentence_by_clause(
+    text: str,
+    start: int,
+    end: int,
+    protected_ranges: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    segment_text = text[start:end]
+    if len(WORD_RE.findall(segment_text)) <= 22:
+        return [(start, end)]
+    candidates: list[int] = []
+    for match in _CLAUSE_BOUNDARY_RE.finditer(segment_text):
+        split_at = start + match.end()
+        while split_at < end and text[split_at].isspace():
+            split_at += 1
+        if split_at <= start or split_at >= end:
+            continue
+        if _is_split_allowed(split_at, protected_ranges):
+            candidates.append(split_at)
+    for match in _CLAUSE_WORD_RE.finditer(segment_text):
+        split_at = start + match.start()
+        if split_at <= start or split_at >= end:
+            continue
+        if _is_split_allowed(split_at, protected_ranges):
+            candidates.append(split_at)
+    candidates = sorted(set(candidates))
+    if not candidates:
+        return [(start, end)]
+    parts: list[tuple[int, int]] = []
+    cursor = start
+    while True:
+        remaining_words = len(WORD_RE.findall(text[cursor:end]))
+        if remaining_words <= 18:
+            break
+        midpoint = cursor + ((end - cursor) // 2)
+        viable = [pos for pos in candidates if cursor + 18 <= pos <= end - 18]
+        if not viable:
+            break
+        split_at = min(viable, key=lambda pos: abs(pos - midpoint))
+        parts.append((cursor, split_at))
+        cursor = split_at
+    parts.append((cursor, end))
+    if len(parts) == 1:
+        return parts
+    rebuilt = "".join(text[s:e] for s, e in parts)
+    if rebuilt != segment_text:
+        return [(start, end)]
+    return parts
 
 
 def _build_timing_units(
@@ -656,6 +791,21 @@ def prepare_storyboard_context(
     )
 
 
+def _is_text_request_negated(prompt: str, index: int) -> bool:
+    window_start = max(0, index - 24)
+    window = prompt[window_start:index]
+    return bool(_TEXT_PROHIBITION_RE.search(window))
+
+
+def _requests_legible_text(prompt: str) -> bool:
+    for pattern in _TEXT_REQUEST_PATTERNS:
+        for match in pattern.finditer(prompt):
+            if _is_text_request_negated(prompt, match.start()):
+                continue
+            return True
+    return False
+
+
 def validate_storyboard_draft(
     draft: StoryboardDraft,
     context: StoryboardContext,
@@ -694,6 +844,18 @@ def validate_storyboard_draft(
                     message=f"{asset.asset_id} image_prompt contains a URL, which is not allowed",
                 )
             )
+        if _requests_legible_text(asset.image_prompt):
+            issues.append(
+                StoryboardIssue(
+                    severity="fatal",
+                    code="asset_prompt_requests_legible_text",
+                    message=(
+                        f"{asset.asset_id} image_prompt requests legible writing/text; "
+                        "verse text must come only from hydrated overlays"
+                    ),
+                )
+            )
+    shot_duration_estimates: list[float] = []
     for shot in draft.shots:
         shot_unit_ids.extend(shot.unit_ids)
         unknown = [uid for uid in shot.unit_ids if uid not in unit_by_id]
@@ -798,6 +960,8 @@ def validate_storyboard_draft(
                             )
                         )
         shot_seconds = sum(unit_by_id[uid].speech_seconds_estimate for uid in shot.unit_ids)
+        shot_duration_estimates.append(shot_seconds)
+        is_quote_shot = any(unit_by_id[uid].kind == "spoken_quote" for uid in shot.unit_ids)
         if shot_seconds > 16.0:
             issues.append(
                 StoryboardIssue(
@@ -805,6 +969,28 @@ def validate_storyboard_draft(
                     code="long_shot_estimate",
                     message=(
                         f"{shot.shot_id} estimated speech duration is long ({shot_seconds:.1f}s)"
+                    ),
+                )
+            )
+        if not is_quote_shot and shot_seconds > 11.0:
+            issues.append(
+                StoryboardIssue(
+                    severity="warning",
+                    code="long_nonquote_shot",
+                    message=(
+                        f"{shot.shot_id} nonquote speech duration is {shot_seconds:.1f}s; "
+                        "consider splitting into contiguous clause-level shots"
+                    ),
+                )
+            )
+        if shot.extra_hold_seconds > 5.0:
+            issues.append(
+                StoryboardIssue(
+                    severity="warning",
+                    code="extra_hold_exceeds_advisory",
+                    message=(
+                        f"{shot.shot_id} extra_hold_seconds={shot.extra_hold_seconds:.1f} "
+                        "exceeds advisory 5.0s; review pacing manually"
                     ),
                 )
             )
@@ -860,13 +1046,32 @@ def validate_storyboard_draft(
             )
         )
     if draft.shots:
-        reuse_ratio = unique_assets / len(draft.shots) if len(draft.shots) else 1.0
-        if reuse_ratio > 0.9 and len(draft.shots) >= 12:
+        canonical_total = float(context.timing.get("total_seconds_estimate") or 0.0)
+        avg_duration = (
+            sum(shot_duration_estimates) / len(shot_duration_estimates)
+            if shot_duration_estimates
+            else 0.0
+        )
+        if canonical_total >= 90.0 and (len(draft.shots) < 8 or avg_duration > 11.0):
             issues.append(
                 StoryboardIssue(
                     severity="warning",
-                    code="low_asset_reuse",
-                    message="asset reuse is low for this shot count; verify continuity intent",
+                    code="sparse_shot_plan",
+                    message=(
+                        f"shot plan may be sparse for {canonical_total:.1f}s "
+                        f"(shots={len(draft.shots)}, avg speech={avg_duration:.1f}s)"
+                    ),
+                )
+            )
+        if len(draft.shots) == len(context.beats) and len(draft.shots) >= 6:
+            issues.append(
+                StoryboardIssue(
+                    severity="warning",
+                    code="one_shot_per_beat_pattern",
+                    message=(
+                        "plan maps almost exactly one nonquote shot per beat; "
+                        "consider viewpoint/composition variation within long beats"
+                    ),
                 )
             )
     return issues
@@ -921,6 +1126,13 @@ def hydrate_storyboard(
                 "source": beat.quote_reveal.hydrated_quote,
                 "desired_hold_seconds": beat.quote_reveal.desired_hold_seconds,
                 "spoken_quote": beat.quote_reveal.spoken_quote,
+                "rendering_plan": {
+                    "stage": "m7_assembly",
+                    "background_policy": "text_free_background_or_null_asset",
+                    "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font",
+                    "compositor": "FFmpeg overlay composition",
+                    "generated_legible_writing_in_art": "forbidden",
+                },
             }
         ordered_unit_ids = sorted(shot.unit_ids, key=lambda uid: unit_order[uid])
         narration_text_exact = _reconstruct_shot_text(
@@ -1088,6 +1300,8 @@ def render_storyboard_markdown(storyboard: dict[str, Any], context: StoryboardCo
                     f"- Sanskrit: {source.get('original_text') or ''}",
                     "- English: "
                     f"{source.get('english_excerpt') or source.get('english_translation') or ''}",
+                    "- Media-stage composition: Pillow + Devanagari shaping for text raster, "
+                    "FFmpeg overlay composition on text-free background.",
                 ]
             )
         lines.append("")

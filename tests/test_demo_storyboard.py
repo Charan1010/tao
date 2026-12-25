@@ -8,9 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.agents.storyboard import prepare_storyboard_context
 from scripts.demo_storyboard import (
     _discover_m3_revisions,
     _load_snapshot,
+    _scripted_storyboard,
     _select_workloads,
     run,
 )
@@ -115,3 +117,23 @@ async def test_artifact_input_path_runs_both_episodes_offline_scripted(tmp_path)
         )
         assert (base / "storyboard.json").exists()
         assert (base / "storyboard_report.json").exists()
+
+
+def test_scripted_storyboard_defaults_quote_cards_to_null_asset():
+    base = M4_FIXTURES / "gita"
+    context = prepare_storyboard_context(
+        script_json_bytes=(base / "script.json").read_bytes(),
+        script_context=json.loads((base / "script_context.json").read_text(encoding="utf-8")),
+        script_report=json.loads((base / "script_report.json").read_text(encoding="utf-8")),
+        source={
+            "mode": "fixture",
+            "m3_run_id": "51839237702",
+            "m3_artifact_name": "fixtures",
+            "m3_artifact_path": str(base),
+        },
+        aspect_ratio="9:16",
+    )
+    payload = _scripted_storyboard(context)
+    quote_shots = [shot for shot in payload["shots"] if shot["verse_overlay"] is not None]
+    assert quote_shots
+    assert all(shot["asset_id"] is None for shot in quote_shots)

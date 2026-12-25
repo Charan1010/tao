@@ -271,11 +271,13 @@ def _scripted_storyboard(context: StoryboardContext) -> dict[str, Any]:
     beat_count = len(context.beats)
     asset_index = 1
     shot_index = 1
+    motif_assets: dict[str, str] = {}
     for idx, beat in enumerate(context.beats):
         unit_ids = units_by_beat.get(beat.beat_id) or []
         if not unit_ids:
             continue
         role = _visual_role(idx, beat_count, beat)
+        motif = str(beat.visual_intent.get("motif") or "").strip().lower()
         if beat.quote_reveal:
             asset_id = None
             verse_overlay = {
@@ -289,44 +291,65 @@ def _scripted_storyboard(context: StoryboardContext) -> dict[str, Any]:
                     "payload and attribution."
                 ),
             }
+            shot_groups = [unit_ids]
         else:
-            asset_id = f"A{asset_index:03d}"
-            assets.append(
+            asset_id = motif_assets.get(motif)
+            if asset_id is None:
+                asset_id = f"A{asset_index:03d}"
+                motif_assets[motif] = asset_id
+                assets.append(
+                    {
+                        "asset_id": asset_id,
+                        "image_prompt": (
+                            f"Vertical cinematic still, {beat.visual_intent.get('description')}; "
+                            "restrained original imagery, text-free surface, "
+                            "no logos, no watermark."
+                        ),
+                        "continuity_note": str(
+                            beat.visual_intent.get("motif") or "Maintain continuity."
+                        ),
+                    }
+                )
+                asset_index += 1
+            verse_overlay = None
+            speech_seconds = sum(
+                row.speech_seconds_estimate for row in context.units if row.beat_id == beat.beat_id
+            )
+            if speech_seconds > 11.0 and len(unit_ids) >= 3:
+                split_idx = max(1, len(unit_ids) // 2)
+                shot_groups = [unit_ids[:split_idx], unit_ids[split_idx:]]
+            else:
+                shot_groups = [unit_ids]
+        for group_idx, group in enumerate(shot_groups):
+            if not group:
+                continue
+            shots.append(
                 {
+                    "shot_id": f"S{shot_index:03d}",
+                    "unit_ids": group,
+                    "visual_role": role,
                     "asset_id": asset_id,
-                    "image_prompt": (
-                        f"Vertical cinematic still, {beat.visual_intent.get('description')}; "
-                        "restrained original imagery, no text, no logos, no watermark."
+                    "framing": (
+                        "Portrait-safe composition with central subject "
+                        "and readable negative space."
                     ),
-                    "continuity_note": str(
-                        beat.visual_intent.get("motif") or "Maintain continuity."
-                    ),
+                    "motion": "static" if group_idx == 0 else "slow_push",
+                    "transition": "cut" if idx else "fade_in",
+                    "audio_intent": {
+                        "delivery": str(
+                            beat.audio_intent.get("delivery") or "calm, clear narration"
+                        ),
+                        "ambience": "Subtle natural ambience; keep speech foreground.",
+                        "music": (
+                            "Optional sparse original atmospheric bed, very low under narration."
+                        ),
+                    },
+                    "verse_overlay": verse_overlay if group_idx == 0 else None,
+                    "extra_hold_seconds": 0.0,
+                    "hold_reason": None,
                 }
             )
-            verse_overlay = None
-            asset_index += 1
-        shots.append(
-            {
-                "shot_id": f"S{shot_index:03d}",
-                "unit_ids": unit_ids,
-                "visual_role": role,
-                "asset_id": asset_id,
-                "framing": (
-                    "Portrait-safe composition with central subject and readable negative space."
-                ),
-                "motion": "static",
-                "transition": "cut" if idx else "fade_in",
-                "audio_intent": {
-                    "delivery": str(beat.audio_intent.get("delivery") or "calm, clear narration"),
-                    "ambience": "Subtle natural ambience; keep speech foreground.",
-                    "music": "Optional sparse original atmospheric bed, very low under narration.",
-                },
-                "verse_overlay": verse_overlay,
-                "extra_hold_seconds": 0.0,
-                "hold_reason": None,
-            }
-        )
-        shot_index += 1
+            shot_index += 1
     return {
         "schema_version": "1",
         "aspect_ratio": context.profile.aspect_ratio,
