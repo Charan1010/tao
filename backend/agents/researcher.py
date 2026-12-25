@@ -676,15 +676,51 @@ class ResearchAgent:
         }
 
     @staticmethod
+    def _is_exact_verse_locus(locus: str) -> bool:
+        clean = locus.strip()
+        if not LOCUS_RE.fullmatch(clean):
+            return False
+        _, _, path = clean.partition(":")
+        if not path or "-" in path or "–" in path:
+            return False
+        parts = [part for part in path.split(".") if part]
+        if not parts:
+            return False
+        numeric_parts = [part for part in parts if part.isdigit()]
+        if not numeric_parts:
+            return False
+        if parts[-1] == "0":
+            return False
+        corpus = clean.split(":", 1)[0].lower()
+        if corpus == "up":
+            if re.fullmatch(r"[a-z0-9-]+\.0", path):
+                return False
+            if len(parts) >= 2 and parts[0].isalpha() and len(numeric_parts) == 2:
+                return False
+            return True
+        return len(numeric_parts) >= 2
+
+    @classmethod
     def _core_loop_priority(
+        cls,
         registry: dict[str, set[str]],
         *,
         expanded_entities: set[str],
         fetched_loci: set[str],
+        attempted_entity_ids: set[str],
+        attempted_verse_loci: set[str],
     ) -> dict[str, list[str]]:
         return {
-            "pending_get_verse_loci": sorted(registry["verse_locus"] - fetched_loci),
-            "pending_get_entity_network_ids": sorted(registry["entity_id"] - expanded_entities),
+            "pending_get_verse_loci": sorted(
+                locus
+                for locus in registry["verse_locus"]
+                if cls._is_exact_verse_locus(locus)
+                and locus not in fetched_loci
+                and locus not in attempted_verse_loci
+            ),
+            "pending_get_entity_network_ids": sorted(
+                registry["entity_id"] - expanded_entities - attempted_entity_ids
+            ),
         }
 
     @staticmethod
@@ -813,7 +849,11 @@ class ResearchAgent:
         if isinstance(node, dict):
             for key, value in node.items():
                 key_l = str(key).lower()
-                if key_l.endswith("locus") and isinstance(value, str) and LOCUS_RE.fullmatch(value):
+                if (
+                    key_l.endswith("locus")
+                    and isinstance(value, str)
+                    and ResearchAgent._is_exact_verse_locus(value)
+                ):
                     loci.add(value.strip())
                 elif isinstance(value, (dict, list)):
                     loci.update(ResearchAgent._structured_locus_candidates(value))
@@ -855,7 +895,7 @@ class ResearchAgent:
                         receipt_id=receipt_id,
                     )
                 locus = str(item.get("locus") or item.get("first_locus") or "").strip()
-                if locus and LOCUS_RE.fullmatch(locus):
+                if locus and self._is_exact_verse_locus(locus):
                     self._append_candidate(
                         candidates,
                         ctype="verse_locus",
@@ -901,7 +941,7 @@ class ResearchAgent:
                         receipt_id=receipt_id,
                     )
                 locus = str(conn.get("locus") or "").strip()
-                if locus and LOCUS_RE.fullmatch(locus):
+                if locus and self._is_exact_verse_locus(locus):
                     self._append_candidate(
                         candidates,
                         ctype="verse_locus",
@@ -911,7 +951,7 @@ class ResearchAgent:
                         receipt_id=receipt_id,
                     )
             first_locus = str(structured.get("first_locus") or "").strip()
-            if first_locus and LOCUS_RE.fullmatch(first_locus):
+            if first_locus and self._is_exact_verse_locus(first_locus):
                 self._append_candidate(
                     candidates,
                     ctype="verse_locus",
@@ -1124,14 +1164,23 @@ class ResearchAgent:
                     }
                 )
             first_locus = str(item.get("first_locus") or "").strip()
-            if first_locus and LOCUS_RE.fullmatch(first_locus):
-                candidates.append(
-                    {
-                        "type": "verse_locus",
-                        "value": first_locus,
-                        "source": "lookup_entities_first_locus",
-                    }
-                )
+            if first_locus:
+                if ResearchAgent._is_exact_verse_locus(first_locus):
+                    candidates.append(
+                        {
+                            "type": "verse_locus",
+                            "value": first_locus,
+                            "source": "lookup_entities_first_locus",
+                        }
+                    )
+                elif LOCUS_RE.fullmatch(first_locus):
+                    candidates.append(
+                        {
+                            "type": "text_anchor",
+                            "value": first_locus,
+                            "source": "lookup_entities_first_locus_anchor",
+                        }
+                    )
         deduped: dict[tuple[str, str], dict[str, str]] = {}
         for cand in candidates:
             deduped.setdefault((cand["type"], cand["value"]), cand)
@@ -1458,6 +1507,8 @@ class ResearchAgent:
             discovered_loci: set[str] = set()
             fetched_loci: set[str] = set(self._retrieved_verses)
             expanded_entities: set[str] = set()
+            attempted_verse_loci: set[str] = set()
+            attempted_entity_ids: set[str] = set()
             seen_lookup_signatures: set[str] = set()
             no_progress_turns = 0
             q_assessment = QuestionAssessment(
@@ -1528,6 +1579,8 @@ class ResearchAgent:
                     merged_for_turn,
                     expanded_entities=expanded_entities,
                     fetched_loci=fetched_loci,
+                    attempted_entity_ids=attempted_entity_ids,
+                    attempted_verse_loci=attempted_verse_loci,
                 )
                 turn_context = {"role": "user", "content": self._turn_context_message(rq, q_report)}
                 turn_messages = [*q_messages, turn_context]
@@ -1617,6 +1670,8 @@ class ResearchAgent:
                         merged_registry,
                         expanded_entities=expanded_entities,
                         fetched_loci=fetched_loci,
+                        attempted_entity_ids=attempted_entity_ids,
+                        attempted_verse_loci=attempted_verse_loci,
                     )
                     if self._should_force_core_loop(q_assessment, priority):
                         prioritized_loci = priority["pending_get_verse_loci"][:5]
@@ -1700,6 +1755,8 @@ class ResearchAgent:
                         merged_before,
                         expanded_entities=expanded_entities,
                         fetched_loci=fetched_loci,
+                        attempted_entity_ids=attempted_entity_ids,
+                        attempted_verse_loci=attempted_verse_loci,
                     )
                     pending_loci = priority["pending_get_verse_loci"]
                     pending_entities = priority["pending_get_entity_network_ids"]
@@ -1830,6 +1887,19 @@ class ResearchAgent:
                         refused_tool_calls += 1
                         q_report["refusals"] += 1
                         break
+                    try:
+                        parsed_core_args = call.parse_arguments()
+                    except ValueError:
+                        parsed_core_args = {}
+                    if isinstance(parsed_core_args, dict):
+                        if call.name == "get_verse":
+                            attempted_locus = str(parsed_core_args.get("locus", "")).strip()
+                            if attempted_locus:
+                                attempted_verse_loci.add(attempted_locus)
+                        elif call.name == "get_entity_network":
+                            attempted_entity = str(parsed_core_args.get("entity_id", "")).strip()
+                            if attempted_entity:
+                                attempted_entity_ids.add(attempted_entity)
                     (
                         text,
                         executed,
@@ -2280,7 +2350,7 @@ class ResearchAgent:
         if call.name == "get_verse":
             locus = str(validated.get("locus", "")).strip()
             known_loci = registry["verse_locus"] | set(self._retrieved_verses)
-            if not LOCUS_RE.fullmatch(locus) or locus not in known_loci:
+            if not self._is_exact_verse_locus(locus) or locus not in known_loci:
                 return (
                     self._refusal_text(
                         call.name,
