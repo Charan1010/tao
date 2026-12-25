@@ -240,7 +240,7 @@ class StoryboardPlanner:
         base_messages = storyboard_messages(context)
         messages = list(base_messages)
         schema = ("storyboard_draft", strict_json_schema(StoryboardDraft))
-        parse_error = "no response"
+        last_error = "no response"
         attempt_records: list[dict[str, Any]] = []
         for attempt in range(1, self._max_attempts + 1):
             response = await self._llm.complete(
@@ -261,8 +261,10 @@ class StoryboardPlanner:
                 issues = validate_storyboard_draft(draft, context)
             except Exception as exc:  # noqa: BLE001
                 parse_failure = str(exc)
-                parse_error = f"schema parse failed: {exc}"
+                last_error = f"schema parse failed: {exc}"
             fatals = [item for item in issues if item.severity == "fatal"]
+            if fatals:
+                last_error = "; ".join(item.message for item in fatals)
             attempt_records.append(
                 {
                     "attempt": attempt,
@@ -288,10 +290,10 @@ class StoryboardPlanner:
                 )
             if attempt >= self._max_attempts:
                 break
-            repair_issues = [parse_error] if parse_failure else [item.message for item in fatals]
+            repair_issues = [last_error] if parse_failure else [item.message for item in fatals]
             messages = _repair_messages(base_messages, raw_content, repair_issues)
         raise StoryboardFailed(
-            f"Storyboard planner did not produce a valid draft: {parse_error}",
+            f"Storyboard planner did not produce a valid draft: {last_error}",
             attempt_records=attempt_records,
             usage=usage,
         )
@@ -485,6 +487,67 @@ def _build_timing_units(
     return units
 
 
+def _quote_candidate_map(script_context: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    rows = script_context.get("evidence_candidates")
+    if not isinstance(rows, list):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        evidence_id = str(row.get("evidence_id") or "").strip()
+        if evidence_id:
+            out[evidence_id] = row
+    return out
+
+
+def _verify_hydrated_quote_against_candidate(
+    *,
+    beat_id: str,
+    evidence_id: str,
+    hydrated: dict[str, Any],
+    candidate: dict[str, Any],
+) -> None:
+    if str(candidate.get("verification_status") or "") != "verified_quote":
+        raise StoryboardFailed(
+            f"quote_reveal in beat {beat_id} uses evidence {evidence_id} that is not verified_quote"
+        )
+    fields = [
+        ("receipt_id", "receipt_id"),
+        ("locus", "locus"),
+        ("work", "work"),
+        ("source_url", "source_url"),
+        ("translator", "translator"),
+        ("translation_license", "translation_license"),
+        ("translation_alignment", "translation_alignment"),
+        ("original_text", "original_text"),
+        ("original_text_iast", "original_text_iast"),
+        ("original_text_source", "original_text_source"),
+        ("original_text_license", "original_text_license"),
+        ("english_translation", "english_translation"),
+    ]
+    for hydrated_key, candidate_key in fields:
+        hydrated_value = hydrated.get(hydrated_key)
+        candidate_value = candidate.get(candidate_key)
+        if hydrated_value != candidate_value:
+            raise StoryboardFailed(
+                f"quote_reveal in beat {beat_id} has hydrated {hydrated_key} mismatch for "
+                f"{evidence_id}: {hydrated_value!r} vs candidate {candidate_value!r}"
+            )
+    english_excerpt = hydrated.get("english_excerpt")
+    english_translation = candidate.get("english_translation")
+    if (
+        isinstance(english_excerpt, str)
+        and english_excerpt
+        and isinstance(english_translation, str)
+        and english_excerpt not in english_translation
+    ):
+        raise StoryboardFailed(
+            f"quote_reveal in beat {beat_id} has english_excerpt not present in verified "
+            f"translation for {evidence_id}"
+        )
+
+
 def prepare_storyboard_context(
     *,
     script_json_bytes: bytes,
@@ -503,6 +566,7 @@ def prepare_storyboard_context(
     if not isinstance(beats, list) or not beats:
         raise StoryboardFailed("script.json missing story_beats")
     beats_by_id: dict[str, dict[str, Any]] = {}
+    quote_candidates = _quote_candidate_map(script_context)
     beat_context: list[StoryboardBeatContext] = []
     for beat in beats:
         if not isinstance(beat, dict):
@@ -530,6 +594,18 @@ def prepare_storyboard_context(
             display_mode = str(reveal.get("display") or "")
             if display_mode not in {"sanskrit_then_english", "english_only", "sanskrit_only"}:
                 raise StoryboardFailed(f"quote_reveal display mode invalid in beat {beat_id}")
+            candidate = quote_candidates.get(evidence_id)
+            if not candidate:
+                raise StoryboardFailed(
+                    f"quote_reveal in beat {beat_id} references unknown evidence_id "
+                    f"{evidence_id} in script_context"
+                )
+            _verify_hydrated_quote_against_candidate(
+                beat_id=beat_id,
+                evidence_id=evidence_id,
+                hydrated=hydrated,
+                candidate=candidate,
+            )
             quote_context = StoryboardQuoteContext(
                 beat_id=beat_id,
                 evidence_id=evidence_id,
@@ -566,6 +642,9 @@ def prepare_storyboard_context(
             "script_target_seconds": script.get("target_seconds"),
             "script_title": script.get("title"),
             "script_central_question": script.get("central_question"),
+            "script_readiness": script.get("readiness"),
+            "script_open_gaps": script.get("open_gaps") or [],
+            "script_editorial_notes": script.get("editorial_notes") or "",
             "script_context_provenance": script_context.get("provenance"),
             "script_report_provenance": script_report.get("provenance"),
             "script_report_run_metadata": script_report.get("run_metadata"),
@@ -800,7 +879,14 @@ def hydrate_storyboard(
     issues: list[StoryboardIssue],
 ) -> dict[str, Any]:
     unit_by_id = {row.unit_id: row for row in context.units}
+    unit_order = {row.unit_id: idx for idx, row in enumerate(context.units)}
     beat_by_id = {row.beat_id: row for row in context.beats}
+    canonical_segments = context.canonical_spoken_sequence.get("segments")
+    if not isinstance(canonical_segments, list):
+        raise StoryboardFailed("canonical_spoken_sequence.segments is missing for hydration")
+    canonical_segment_texts = [str(row.get("text") or "") for row in canonical_segments]
+    canonical_spoken_text = str(context.canonical_spoken_sequence.get("spoken_text") or "")
+    separators = _segment_separators(canonical_segment_texts, canonical_spoken_text)
     beat_last_shot_index: dict[str, int] = {}
     for idx, shot in enumerate(draft.shots):
         if shot.unit_ids:
@@ -836,12 +922,19 @@ def hydrate_storyboard(
                 "desired_hold_seconds": beat.quote_reveal.desired_hold_seconds,
                 "spoken_quote": beat.quote_reveal.spoken_quote,
             }
+        ordered_unit_ids = sorted(shot.unit_ids, key=lambda uid: unit_order[uid])
+        narration_text_exact = _reconstruct_shot_text(
+            ordered_unit_ids,
+            unit_by_id=unit_by_id,
+            canonical_segment_texts=canonical_segment_texts,
+            separators=separators,
+        )
         shots_out.append(
             {
                 "shot_id": shot.shot_id,
                 "beat_id": beat_id,
                 "unit_ids": shot.unit_ids,
-                "narration_text_exact": "".join(unit_by_id[uid].text for uid in shot.unit_ids),
+                "narration_text_exact": narration_text_exact,
                 "visual_role": shot.visual_role,
                 "asset_id": shot.asset_id,
                 "framing": shot.framing,
@@ -919,6 +1012,13 @@ def render_storyboard_markdown(storyboard: dict[str, Any], context: StoryboardCo
         f"- Aspect ratio: {storyboard['profile']['aspect_ratio']} "
         f"({storyboard['profile']['width']}x{storyboard['profile']['height']})",
         f"- Canonical estimate: {storyboard['summary']['canonical_total_seconds_estimate']:.1f}s",
+        f"- Source script readiness: {context.source.get('script_readiness') or 'unknown'}",
+        "- Source open gaps: "
+        + (
+            ", ".join(context.source.get("script_open_gaps") or [])
+            if context.source.get("script_open_gaps")
+            else "None"
+        ),
         "- Timing note: all values below are estimates; M5/M7 determine final timing.",
         "",
         "## Treatment",
@@ -1038,6 +1138,9 @@ async def persist_storyboard_result(
             "issues": [item.model_dump(mode="json") for item in result.issues],
             "source": result.context.source,
             "profile": result.context.profile.model_dump(mode="json"),
+            "script_readiness": result.context.source.get("script_readiness"),
+            "script_open_gaps": result.context.source.get("script_open_gaps") or [],
+            "script_editorial_notes": result.context.source.get("script_editorial_notes") or "",
             "canonical_total_seconds_estimate": result.context.timing.get("total_seconds_estimate"),
             "estimated_total_seconds_with_extra_holds": summary.get(
                 "estimated_total_seconds_with_extra_holds"
@@ -1055,3 +1158,50 @@ async def persist_storyboard_result(
         "storyboard_report": report_key,
         "storyboard_attempts": attempts_key,
     }
+
+
+def _segment_separators(segment_texts: list[str], spoken_text: str) -> dict[int, str]:
+    separators: dict[int, str] = {}
+    if not segment_texts:
+        return separators
+    cursor = 0
+    for idx, text in enumerate(segment_texts):
+        position = spoken_text.find(text, cursor)
+        if position < 0:
+            raise StoryboardFailed(
+                "canonical spoken sequence could not be aligned to derive inter-segment separators"
+            )
+        if idx > 0:
+            separators[idx - 1] = spoken_text[cursor:position]
+        cursor = position + len(text)
+    return separators
+
+
+def _reconstruct_shot_text(
+    ordered_unit_ids: list[str],
+    *,
+    unit_by_id: dict[str, StoryboardTimingUnit],
+    canonical_segment_texts: list[str],
+    separators: dict[int, str],
+) -> str:
+    parts: list[str] = []
+    prev_seg: int | None = None
+    for unit_id in ordered_unit_ids:
+        unit = unit_by_id[unit_id]
+        segment_index = unit.parent_segment_index
+        if segment_index >= len(canonical_segment_texts):
+            raise StoryboardFailed(
+                f"timing unit {unit_id} references unknown canonical segment {segment_index}"
+            )
+        if prev_seg is not None and segment_index != prev_seg:
+            for gap_idx in range(prev_seg, segment_index):
+                parts.append(separators.get(gap_idx, ""))
+        segment_text = canonical_segment_texts[segment_index]
+        slice_text = segment_text[unit.start_char : unit.end_char]
+        if slice_text != unit.text:
+            raise StoryboardFailed(
+                f"timing unit {unit_id} text does not match canonical segment slice"
+            )
+        parts.append(slice_text)
+        prev_seg = segment_index
+    return "".join(parts)

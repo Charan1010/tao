@@ -1,14 +1,18 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import uuid
 from pathlib import Path
 
+import pytest
+
 from backend.agents.storyboard import (
     STORYBOARD_DRAFT_SCHEMA,
     STORYBOARD_SYSTEM,
     StoryboardDraft,
+    StoryboardFailed,
     StoryboardPlanner,
+    _segment_separators,
     persist_storyboard_result,
     prepare_storyboard_context,
     validate_storyboard_draft,
@@ -132,6 +136,28 @@ def test_prepare_storyboard_context_builds_deterministic_units():
     assert context.source["source_script_sha256"]
 
 
+def test_prepare_storyboard_context_rejects_quote_evidence_mismatch():
+    script_bytes, script_context, script_report = _fixture("gita")
+    script_doc = json.loads(script_bytes)
+    for beat in script_doc["story_beats"]:
+        if beat.get("quote_reveal"):
+            beat["hydrated_quote"]["translator"] = "Wrong Translator"
+            break
+    with pytest.raises(StoryboardFailed, match="hydrated translator mismatch"):
+        prepare_storyboard_context(
+            script_json_bytes=json.dumps(script_doc, ensure_ascii=False).encode("utf-8"),
+            script_context=script_context,
+            script_report=script_report,
+            source={
+                "mode": "fixture",
+                "m3_run_id": "51839237702",
+                "m3_artifact_name": "fixtures",
+                "m3_artifact_path": str(FIXTURES / "gita"),
+            },
+            aspect_ratio="9:16",
+        )
+
+
 def test_validate_storyboard_rejects_out_of_order_units():
     context = _context("gita")
     payload = _valid_payload(context)
@@ -173,6 +199,18 @@ async def test_storyboard_planner_repairs_structural_failure_once():
     assert result.storyboard["profile"]["aspect_ratio"] == "9:16"
 
 
+async def test_storyboard_failure_message_not_stale_when_fatal():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    for shot in payload["shots"]:
+        if shot["verse_overlay"] is not None:
+            shot["verse_overlay"]["display_mode"] = "english_only"
+            break
+    planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=1)
+    with pytest.raises(StoryboardFailed, match="requires sanskrit_then_english"):
+        await planner.create(context)
+
+
 async def test_storyboard_accepts_over_180_warning_without_retry():
     context = _context("katha")
     payload = _valid_payload(context)
@@ -184,6 +222,37 @@ async def test_storyboard_accepts_over_180_warning_without_retry():
     warning_codes = {item.code for item in result.issues if item.severity == "warning"}
     assert result.attempts == 1
     assert "duration_requires_human_review" in warning_codes
+
+
+async def test_storyboard_narration_join_preserves_segment_boundaries_in_both_examples():
+    for fixture_name in ("gita", "katha"):
+        context = _context(fixture_name)
+        payload = _valid_payload(context)
+        planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=1)
+        result = await planner.create(context)
+        units_by_id = {row.unit_id: row for row in context.units}
+        segment_texts = [row["text"] for row in context.canonical_spoken_sequence["segments"]]
+        separators = _segment_separators(
+            segment_texts, context.canonical_spoken_sequence["spoken_text"]
+        )
+        unit_order = {row.unit_id: idx for idx, row in enumerate(context.units)}
+        for shot in result.storyboard["shots"]:
+            ordered_unit_ids = sorted(shot["unit_ids"], key=lambda uid: unit_order[uid])
+            expected_parts: list[str] = []
+            prev_segment_index: int | None = None
+            for unit_id in ordered_unit_ids:
+                unit = units_by_id[unit_id]
+                if (
+                    prev_segment_index is not None
+                    and unit.parent_segment_index != prev_segment_index
+                ):
+                    for gap_idx in range(prev_segment_index, unit.parent_segment_index):
+                        expected_parts.append(separators.get(gap_idx, ""))
+                expected_parts.append(
+                    segment_texts[unit.parent_segment_index][unit.start_char : unit.end_char]
+                )
+                prev_segment_index = unit.parent_segment_index
+            assert shot["narration_text_exact"] == "".join(expected_parts)
 
 
 async def test_persist_storyboard_outputs(tmp_path):
@@ -206,7 +275,12 @@ async def test_persist_storyboard_outputs(tmp_path):
     attempts_json = await get_json(store, keys["storyboard_attempts"])
     assert storyboard_json["profile"]["aspect_ratio"] == "9:16"
     assert storyboard_json["shots"][0]["narration_text_exact"]
+    assert storyboard_json["source"]["script_readiness"]
+    assert "script_open_gaps" in storyboard_json["source"]
+    assert "Thy right is to work only;" in storyboard_json["shots"][1]["narration_text_exact"]
     assert report_json["attempts"] == 1
+    assert report_json["script_readiness"]
+    assert "script_open_gaps" in report_json
     assert attempts_json["attempts"]
     assert keys["storyboard_markdown"] == revision_key(
         episode_id, 1, "attempts", "storyboard-01", "storyboard.md"

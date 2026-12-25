@@ -109,6 +109,53 @@ def _discover_m3_revisions(artifact_dir: Path) -> list[Path]:
     return [path.parent for path in paths]
 
 
+def _episode_revision_from_script_attempt_dir(script_attempt_dir: Path) -> tuple[str, int, str]:
+    revision_dir = script_attempt_dir.parents[1]
+    episode_id = revision_dir.parents[1].name
+    revision_token = revision_dir.name
+    if len(revision_token) != 4 or not revision_token.isdigit():
+        raise SystemExit(f"Invalid revision token in M3 path: {revision_dir}")
+    try:
+        uuid.UUID(episode_id)
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(f"Invalid episode id in M3 path: {episode_id!r}") from exc
+    return episode_id, int(revision_token), revision_token
+
+
+def _validate_snapshot_identity(
+    *,
+    episode_id: str,
+    revision_token: str,
+    script_context: dict[str, Any],
+    script_report: dict[str, Any],
+) -> None:
+    context_provenance = script_context.get("provenance")
+    report_provenance = script_report.get("provenance")
+    candidates = []
+    if isinstance(context_provenance, dict):
+        candidates.append(context_provenance.get("source_episode_id"))
+    if isinstance(report_provenance, dict):
+        candidates.append(report_provenance.get("source_episode_id"))
+    mismatched = [value for value in candidates if value and str(value) != episode_id]
+    if mismatched:
+        raise SystemExit(
+            "M3 snapshot episode mismatch: "
+            f"path episode {episode_id} vs provenance values {mismatched}"
+        )
+    expected_fragment = f"/revisions/{revision_token}"
+    revision_paths = []
+    if isinstance(context_provenance, dict):
+        revision_paths.append(context_provenance.get("source_research_revision_dir"))
+    if isinstance(report_provenance, dict):
+        revision_paths.append(report_provenance.get("source_research_revision_dir"))
+    for candidate in revision_paths:
+        if candidate and expected_fragment not in str(candidate).replace("\\", "/"):
+            raise SystemExit(
+                "M3 snapshot revision mismatch: "
+                f"path revision {revision_token} vs provenance path {candidate}"
+            )
+
+
 def _load_snapshot(
     script_attempt_dir: Path, *, m3_run_id: str, artifact_name: str
 ) -> dict[str, Any]:
@@ -122,18 +169,22 @@ def _load_snapshot(
     script_doc = json.loads(script_bytes)
     script_context = json.loads(context_path.read_text(encoding="utf-8"))
     script_report = json.loads(report_path.read_text(encoding="utf-8"))
-    revision_dir = script_attempt_dir.parents[2]
-    episode_id = revision_dir.parents[1].name
-    revision_token = revision_dir.name
-    if len(revision_token) != 4 or not revision_token.isdigit():
-        raise SystemExit(f"Invalid revision token in M3 path: {revision_dir}")
+    episode_id, revision, revision_token = _episode_revision_from_script_attempt_dir(
+        script_attempt_dir
+    )
+    _validate_snapshot_identity(
+        episode_id=episode_id,
+        revision_token=revision_token,
+        script_context=script_context,
+        script_report=script_report,
+    )
     return {
         "family": _classify_family(script_doc, script_context),
         "script_bytes": script_bytes,
         "script_context": script_context,
         "script_report": script_report,
         "episode_id": episode_id,
-        "revision": int(revision_token),
+        "revision": revision,
         "source": {
             "mode": "m3_artifact",
             "m3_run_id": m3_run_id,
@@ -153,23 +204,47 @@ def _select_workloads(
     if episode_selection == "all":
         return snapshots
     need = {"gita", "katha"} if episode_selection == "both" else {episode_selection}
-    selected: dict[str, dict[str, Any]] = {}
+    load_error_rows = [row for row in snapshots if "load_error" in row]
+    selected: dict[str, list[dict[str, Any]]] = {family: [] for family in need}
     for row in snapshots:
         family = str(row.get("family") or "unknown")
-        if family not in need:
-            continue
-        if family in selected:
-            continue
-        selected[family] = row
-        if need.issubset(selected.keys()):
-            break
+        if family in need:
+            selected[family].append(row)
     missing = sorted(need - set(selected.keys()))
+    ambiguous = sorted(family for family in need if len(selected[family]) > 1)
+    if ambiguous:
+        details = []
+        for family in ambiguous:
+            ids = [
+                f"{item.get('episode_id')}@{item.get('revision')}"
+                for item in selected[family]
+            ]
+            details.append(f"{family}: {ids}")
+        raise SystemExit(
+            "Ambiguous episode selection; multiple snapshots match requested families: "
+            + "; ".join(details)
+        )
+    missing = sorted(family for family in need if not selected[family])
     if missing:
+        if load_error_rows:
+            ordered = [
+                selected[key][0]
+                for key in ("gita", "katha")
+                if key in selected and selected[key]
+            ]
+            seen = {(row.get("episode_id"), row.get("revision")) for row in ordered}
+            for row in load_error_rows:
+                marker = (row.get("episode_id"), row.get("revision"))
+                if marker in seen:
+                    continue
+                ordered.append(row)
+                seen.add(marker)
+            return ordered
         raise SystemExit(
             "Requested episode_selection "
             f"{episode_selection}, but missing episodes: {', '.join(missing)}"
         )
-    return [selected[key] for key in ("gita", "katha") if key in selected]
+    return [selected[key][0] for key in ("gita", "katha") if key in selected]
 
 
 def _visual_role(idx: int, total: int, beat: StoryboardBeatContext) -> str:
@@ -322,6 +397,47 @@ async def _persist_failure(
     }
 
 
+async def _persist_preflight_failure(
+    store: LocalArtifactStore,
+    episode_id: str,
+    revision: int,
+    attempt: int,
+    *,
+    message: str,
+    run_metadata: dict[str, Any],
+    stage: str,
+) -> dict[str, str]:
+    prefix = ("attempts", f"storyboard-{attempt:02d}")
+    failure_key = revision_key(episode_id, revision, *prefix, "storyboard_failure.json")
+    attempts_key = revision_key(episode_id, revision, *prefix, "storyboard_attempts.json")
+    await put_json(
+        store,
+        failure_key,
+        {
+            "error": message,
+            "stage": stage,
+            "run_metadata": run_metadata,
+        },
+    )
+    await put_json(
+        store,
+        attempts_key,
+        {
+            "attempts": [
+                {
+                    "attempt": attempt,
+                    "stage": stage,
+                    "error": message,
+                }
+            ]
+        },
+    )
+    return {
+        "storyboard_failure": failure_key,
+        "storyboard_attempts": attempts_key,
+    }
+
+
 async def run_one(
     *,
     workload: dict[str, Any],
@@ -331,18 +447,6 @@ async def run_one(
     aspect_ratio: str,
     run_mode: str,
 ) -> int:
-    context = prepare_storyboard_context(
-        script_json_bytes=workload["script_bytes"],
-        script_context=workload["script_context"],
-        script_report=workload["script_report"],
-        source=workload["source"],
-        aspect_ratio=aspect_ratio,  # type: ignore[arg-type]
-    )
-    model = llm
-    if llm_kind == "scripted":
-        model = _scripted_model_for(context)
-    assert model is not None
-    planner = StoryboardPlanner(model)
     store = LocalArtifactStore(out_dir)
     episode_id = str(workload["episode_id"])
     revision = int(workload["revision"])
@@ -358,8 +462,36 @@ async def run_one(
         "m3_run_id": workload["source"].get("m3_run_id"),
         "m3_artifact_name": workload["source"].get("m3_artifact_name"),
     }
+    if "load_error" in workload:
+        keys = await _persist_preflight_failure(
+            store,
+            episode_id,
+            revision,
+            1,
+            message=str(workload["load_error"]),
+            run_metadata=run_metadata,
+            stage="input_load",
+        )
+        print(
+            f"FAIL mode={run_mode} provider={llm_kind} episode={episode_id} "
+            f"aspect={aspect_ratio} error={workload['load_error']}"
+        )
+        print(f"failure artifacts: {keys}")
+        return 1
     started = time.perf_counter()
     try:
+        context = prepare_storyboard_context(
+            script_json_bytes=workload["script_bytes"],
+            script_context=workload["script_context"],
+            script_report=workload["script_report"],
+            source=workload["source"],
+            aspect_ratio=aspect_ratio,  # type: ignore[arg-type]
+        )
+        model = llm
+        if llm_kind == "scripted":
+            model = _scripted_model_for(context)
+        assert model is not None
+        planner = StoryboardPlanner(model)
         result = await planner.create(context)
         elapsed = time.perf_counter() - started
         keys = await persist_storyboard_result(
@@ -387,6 +519,23 @@ async def run_one(
             context,
             exc,
             run_metadata={**run_metadata, "elapsed_seconds": elapsed},
+        )
+        print(
+            f"FAIL mode={run_mode} provider={llm_kind} episode={episode_id} "
+            f"aspect={aspect_ratio} error={exc}"
+        )
+        print(f"failure artifacts: {keys}")
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        elapsed = time.perf_counter() - started
+        keys = await _persist_preflight_failure(
+            store,
+            episode_id,
+            revision,
+            1,
+            message=str(exc),
+            run_metadata={**run_metadata, "elapsed_seconds": elapsed},
+            stage="input_validation_or_provider",
         )
         print(
             f"FAIL mode={run_mode} provider={llm_kind} episode={episode_id} "
@@ -424,13 +573,37 @@ async def run(args: argparse.Namespace) -> int:
         artifact_name = args.m3_artifact_name or f"azure-m3-scriptwriter-runs-{args.m3_run_id}"
         snapshots: list[dict[str, Any]] = []
         for script_attempt_dir in _discover_m3_revisions(artifact_dir):
-            snapshots.append(
-                _load_snapshot(
-                    script_attempt_dir,
-                    m3_run_id=args.m3_run_id,
-                    artifact_name=artifact_name,
+            try:
+                snapshots.append(
+                    _load_snapshot(
+                        script_attempt_dir,
+                        m3_run_id=args.m3_run_id,
+                        artifact_name=artifact_name,
+                    )
                 )
-            )
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    episode_id, revision, _ = _episode_revision_from_script_attempt_dir(
+                        script_attempt_dir
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                snapshots.append(
+                    {
+                        "family": "unknown",
+                        "episode_id": episode_id,
+                        "revision": revision,
+                        "source": {
+                            "mode": "m3_artifact",
+                            "m3_run_id": args.m3_run_id,
+                            "m3_artifact_name": artifact_name,
+                            "m3_artifact_path": str(script_attempt_dir),
+                            "m3_episode_id": episode_id,
+                            "m3_revision": revision,
+                        },
+                        "load_error": str(exc),
+                    }
+                )
         workloads.extend(_select_workloads(snapshots, episode_selection=args.episode_selection))
     else:
         raise SystemExit("Provide --fixture-mode or --m3-artifact-dir")
