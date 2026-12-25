@@ -334,6 +334,87 @@ async def test_storyboard_text_request_warning_does_not_trigger_retry():
     assert "asset_prompt_requests_legible_text" in warning_codes
 
 
+async def test_storyboard_accepts_empty_hold_reason_when_extra_hold_zero():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    payload["shots"][0]["extra_hold_seconds"] = 0.0
+    payload["shots"][0]["hold_reason"] = ""
+    planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=3)
+    result = await planner.create(context)
+    assert result.attempts == 1
+    assert result.storyboard["shots"][0]["hold_reason"] is None
+
+
+async def test_storyboard_preserves_long_treatment_concept_without_retry():
+    context = _context("katha")
+    payload = _valid_payload(context)
+    long_concept = " ".join(["philosophical continuity through lived practice"] * 60)
+    payload["treatment"]["concept"] = long_concept
+    planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=3)
+    result = await planner.create(context)
+    assert result.attempts == 1
+    assert result.storyboard["treatment"]["concept"] == long_concept
+
+
+def test_validate_storyboard_requires_at_least_one_quote_overlay_per_quote_beat():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    for shot in payload["shots"]:
+        if shot["verse_overlay"] is not None:
+            shot["verse_overlay"] = None
+            break
+    draft = StoryboardDraft.model_validate(payload)
+    issues = validate_storyboard_draft(draft, context)
+    assert any(
+        item.code == "quote_overlay_count_mismatch" and item.severity == "fatal" for item in issues
+    )
+
+
+async def test_storyboard_allows_repeated_quote_overlay_and_counts_hold_once():
+    context = _context("gita")
+    payload = _valid_payload(context)
+    quote_index = next(
+        i for i, shot in enumerate(payload["shots"]) if shot["verse_overlay"] is not None
+    )
+    quote_shot = payload["shots"][quote_index]
+    unit_ids = quote_shot["unit_ids"]
+    if len(unit_ids) < 2:
+        pytest.skip("fixture quote shot has fewer than two timing units")
+    split_at = max(1, len(unit_ids) // 2)
+    first_units = unit_ids[:split_at]
+    second_units = unit_ids[split_at:]
+    if not second_units:
+        second_units = first_units[-1:]
+        first_units = first_units[:-1]
+    first_shot = dict(quote_shot)
+    second_shot = dict(quote_shot)
+    first_shot["unit_ids"] = first_units
+    second_shot["unit_ids"] = second_units
+    payload["shots"][quote_index : quote_index + 1] = [first_shot, second_shot]
+    for idx, shot in enumerate(payload["shots"], start=1):
+        shot["shot_id"] = f"S{idx:03d}"
+    planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=3)
+    result = await planner.create(context)
+    assert result.attempts == 1
+    warning_codes = {item.code for item in result.issues if item.severity == "warning"}
+    assert "quote_overlay_repeated" in warning_codes
+    quote_beat_id = first_shot["unit_ids"][0]
+    beat_for_unit = {unit.unit_id: unit.beat_id for unit in context.units}
+    quote_beat = beat_for_unit[quote_beat_id]
+    quote_hold_sum = sum(
+        shot["timing_estimate"]["quote_hold_seconds"]
+        for shot in result.storyboard["shots"]
+        if shot["beat_id"] == quote_beat
+    )
+    quote_context = next(
+        beat.quote_reveal
+        for beat in context.beats
+        if beat.beat_id == quote_beat and beat.quote_reveal is not None
+    )
+    expected_hold = 0.0 if quote_context.spoken_quote else float(quote_context.desired_hold_seconds)
+    assert quote_hold_sum == pytest.approx(float(expected_hold), rel=0, abs=1e-6)
+
+
 async def test_storyboard_planner_normalizes_short_asset_ids_without_retry():
     context = _context("gita")
     payload = _valid_payload(context)
