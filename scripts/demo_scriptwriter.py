@@ -242,13 +242,17 @@ def _load_revision_input(revision_dir: Path, evidence_rel: str, index_rel: str) 
         raise SystemExit(
             "Missing receipt blobs for receipt IDs: " + ", ".join(missing_receipts[:10])
         )
+    episode_id = _episode_id_from_revision_dir(revision_dir)
+    revision = _revision_from_revision_dir(revision_dir)
     return {
         "evidence": payload,
         "index": index_doc,
         "blobs": receipt_blobs,
         "metadata": {
             "source_run": str(payload.get("source_run") or ""),
-            "episode_id": str(payload.get("episode_id") or ""),
+            "embedded_episode_id": str(payload.get("episode_id") or ""),
+            "episode_id": episode_id,
+            "research_revision": revision,
             "research_revision_dir": str(revision_dir),
             "receipts_index_key": index_rel,
             "evidence_key": evidence_rel,
@@ -296,6 +300,63 @@ def _classify_episode(entry: dict[str, Any], evidence_doc: dict[str, Any]) -> st
     return "unknown"
 
 
+def _episode_id_from_revision_dir(revision_dir: Path) -> str:
+    parts = list(revision_dir.parts)
+    if "artifacts" not in parts or "revisions" not in parts:
+        raise SystemExit(f"Revision directory is not under artifacts/.../revisions: {revision_dir}")
+    try:
+        artifacts_idx = parts.index("artifacts")
+        revisions_idx = parts.index("revisions", artifacts_idx + 1)
+    except ValueError as exc:
+        raise SystemExit(
+            f"Revision directory is not under artifacts/.../revisions: {revision_dir}"
+        ) from exc
+    if revisions_idx - artifacts_idx != 2:
+        raise SystemExit(f"Cannot derive episode id from revision path: {revision_dir}")
+    episode_id = parts[artifacts_idx + 1]
+    try:
+        uuid.UUID(episode_id)
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(
+            f"Invalid episode id {episode_id!r} in revision path {revision_dir}"
+        ) from exc
+    return episode_id
+
+
+def _revision_from_revision_dir(revision_dir: Path) -> int:
+    parts = list(revision_dir.parts)
+    if "revisions" not in parts:
+        raise SystemExit(f"Cannot derive revision from path: {revision_dir}")
+    idx = parts.index("revisions")
+    if idx + 1 >= len(parts):
+        raise SystemExit(f"Cannot derive revision from path: {revision_dir}")
+    token = parts[idx + 1]
+    if len(token) != 4 or not token.isdigit():
+        raise SystemExit(f"Revision token must be 4 digits in path: {revision_dir}")
+    revision = int(token)
+    if revision < 1:
+        raise SystemExit(f"Revision must be >=1 in path: {revision_dir}")
+    return revision
+
+
+def _validate_source_run(
+    *,
+    expected_source_run: str | None,
+    embedded_source_run: str,
+    family: str | None,
+) -> str:
+    if expected_source_run:
+        if embedded_source_run and embedded_source_run != expected_source_run:
+            raise SystemExit(
+                f"Mismatched source_run for {family or 'unknown'}: "
+                f"expected {expected_source_run}, got {embedded_source_run}"
+            )
+        return expected_source_run
+    if embedded_source_run:
+        return embedded_source_run
+    return ""
+
+
 def _resolve_workloads_from_index(
     index_path: Path,
     *,
@@ -308,7 +369,7 @@ def _resolve_workloads_from_index(
 ]:
     entries = _read_index_entries(index_path)
     base_dir = index_path.parent
-    selected: dict[str, tuple[dict[str, Any], Path]] = {}
+    selected: dict[str, tuple[dict[str, Any], Path, str]] = {}
     need = {"gita", "katha"} if episode_selection == "both" else {episode_selection}
 
     for entry in reversed(entries):
@@ -318,18 +379,23 @@ def _resolve_workloads_from_index(
         revision_dir = (base_dir / rel).resolve()
         loaded = _load_revision_input(revision_dir, evidence_rel, receipts_index_rel)
         evidence = loaded["evidence"]
+        entry_episode_id = str(entry.get("episode_id") or "").strip()
+        if entry_episode_id and entry_episode_id != loaded["metadata"]["episode_id"]:
+            raise SystemExit(
+                f"Episode ID mismatch in index entry vs path: {entry_episode_id} vs "
+                f"{loaded['metadata']['episode_id']}"
+            )
         family = _classify_episode(entry, evidence)
         if episode_selection != "all" and family not in need:
             continue
         if family in selected:
             continue
-        source_run = str(evidence.get("source_run") or "")
-        if expected_source_run and source_run != expected_source_run:
-            raise SystemExit(
-                f"Mismatched source_run for {family or 'unknown'}: "
-                f"expected {expected_source_run}, got {source_run}"
-            )
-        selected[family] = (entry, revision_dir)
+        validated_source_run = _validate_source_run(
+            expected_source_run=expected_source_run,
+            embedded_source_run=str(evidence.get("source_run") or ""),
+            family=family,
+        )
+        selected[family] = (entry, revision_dir, validated_source_run)
         if episode_selection != "all" and need.issubset(selected.keys()):
             break
 
@@ -349,8 +415,9 @@ def _resolve_workloads_from_index(
         row = selected.get(family)
         if row is None:
             continue
-        _, revision_dir = row
+        _, revision_dir, validated_source_run = row
         loaded = _load_revision_input(revision_dir, evidence_rel, receipts_index_rel)
+        loaded["metadata"]["source_run"] = validated_source_run
         workloads.append(
             (
                 family if family in {"gita", "katha"} else None,
@@ -450,8 +517,22 @@ async def run_one(
     writer = Scriptwriter(model)
     started = time.perf_counter()
     store = LocalArtifactStore(out_dir)
-    episode_id = evidence_payload.get("episode_id") or str(uuid.uuid4())
-    revision = await _next_revision(store, episode_id)
+    source_episode_id = str((source_metadata or {}).get("episode_id") or "").strip()
+    if not source_episode_id:
+        source_episode_id = str(evidence_payload.get("episode_id") or "").strip()
+    if not source_episode_id:
+        raise SystemExit("Missing episode_id in source metadata and evidence payload")
+    try:
+        uuid.UUID(source_episode_id)
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(f"Invalid episode_id {source_episode_id!r}") from exc
+    episode_id = source_episode_id
+    source_revision = (source_metadata or {}).get("research_revision")
+    revision = (
+        int(source_revision)
+        if source_revision is not None
+        else await _next_revision(store, episode_id)
+    )
     run_metadata = {
         "mode": run_mode,
         "provider": llm_kind,
@@ -538,12 +619,12 @@ async def run(args: argparse.Namespace) -> int:
         )
         if args.m2_run_id:
             expected_source_run = f"https://github.com/Charan1010/tao/actions/runs/{args.m2_run_id}"
-            actual_source_run = str(loaded["metadata"].get("source_run") or "")
-            if actual_source_run != expected_source_run:
-                raise SystemExit(
-                    f"Mismatched source_run for research revision: expected "
-                    f"{expected_source_run}, got {actual_source_run}"
-                )
+            embedded_source_run = str(loaded["metadata"].get("source_run") or "")
+            loaded["metadata"]["source_run"] = _validate_source_run(
+                expected_source_run=expected_source_run,
+                embedded_source_run=embedded_source_run,
+                family=None,
+            )
         workloads.append(
             (None, loaded["evidence"], loaded["index"], loaded["blobs"], loaded["metadata"])
         )

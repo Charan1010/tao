@@ -292,6 +292,73 @@ def test_prepare_script_context_records_revalidation_failure_on_hash_mismatch():
     assert any("raw bytes do not match receipt hash" in item for item in failures)
 
 
+def test_prepare_script_context_excludes_failed_revalidated_evidence():
+    r1, raw1 = _fake_get_verse_receipt(receipt_id="R01", locus="bg:2.47", mcp_message_id=101)
+    r2, raw2 = _fake_get_verse_receipt(receipt_id="R02", locus="bg:12.11", mcp_message_id=102)
+    bad_hash = dict(r1)
+    bad_hash["content_sha256"] = "0" * 64
+    evidence_doc = {
+        "episode_id": str(uuid.uuid4()),
+        "scriptwriter_handoff": {
+            "original_question": "How can we act without attachment to results?",
+            "topic": "How can we act without attachment to results?",
+            "angle": "Karma Yoga for beginners",
+            "target_seconds": 75,
+            "readiness": "partial_budget_limited",
+            "essential_missing_claims": [],
+            "nonessential_gaps": [],
+            "questions": [],
+            "claim_to_evidence": [],
+        },
+        "evidence": [
+            {
+                "evidence_id": "E01",
+                "receipt_id": "R01",
+                "locus": "bg:2.47",
+                "work": "Bhagavad Gītā",
+                "speaker": "Śrī Kṛṣṇa",
+                "original_text": "कर्मण्येवाधिकारस्ते मा फलेषु कदाचन ।",
+                "original_text_iast": "karmaṇyevādhikāraste mā phaleṣu kadācana |",
+                "english_translation": (
+                    "Thy right is to work only; but never to the fruits thereof."
+                ),
+                "translator": "Swami Swarupananda",
+                "translation_alignment": "verse",
+                "translation_status": "auto",
+                "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+                "original_text_source": "The Gita Initiative: gita/gita",
+                "original_text_license": "Unlicense",
+                "translation_license": "Public domain (published 1909)",
+                "verification_status": "verified_quote",
+                "narrative_role_hint": "central teaching",
+            }
+        ],
+        "supplementary_retrieved_passages": [
+            {
+                "receipt_id": "R02",
+                "locus": "bg:12.11",
+                "book": "Bhagavad Gītā",
+                "label": "Bhagavad Gītā 12.11",
+                "translation": "If thou art unable to do even this...",
+                "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/12?v=bg:12.11",
+                "status": "supplementary_successful_receipt_requires_canonical_evidence_validation",
+            }
+        ],
+    }
+    context = prepare_script_context(
+        evidence_doc,
+        receipts_index={"receipts": [bad_hash, r2]},
+        receipt_blobs={"R01": raw1, "R02": raw2},
+        target_seconds_override=90,
+    )
+    loci = {row.locus for row in context.evidence_candidates}
+    assert "bg:2.47" not in loci
+    assert "bg:12.11" in loci
+    rejected = context.provenance["revalidation_rejected_evidence"]
+    assert rejected and rejected[0]["evidence_id"] == "E01"
+    assert rejected[0]["locus"] == "bg:2.47"
+
+
 def test_validate_script_draft_rejects_unknown_evidence():
     katha = prepare_script_context(_fixture("katha"))
     draft = _base_draft(
@@ -415,6 +482,31 @@ def test_hydration_deduplicates_spoken_quotes_in_canonical_sequence():
     ]
     assert len(quote_segments) == 1
     assert hydrated["story_beats"][2]["hydrated_quote"]["spoken_quote_deduplicated"] is True
+
+
+def test_hydration_avoids_same_beat_narration_quote_duplication():
+    katha = prepare_script_context(_fixture("katha"))
+    evidence_id = katha.evidence_candidates[0].evidence_id
+    quote_text = katha.evidence_candidates[0].english_translation or ""
+    draft = _base_draft(katha.episode.question, katha.episode.target_seconds, evidence_id)
+    draft.story_beats[
+        1
+    ].narration = f'Nachiketas hears it directly: "{quote_text}" and sits with that challenge.'
+    draft.story_beats[1].quote_reveal = QuoteReveal(
+        evidence_id=evidence_id,
+        display="english_only",
+        spoken_quote=True,
+        translation_excerpt_spec="full",
+        desired_hold_seconds=12,
+    )
+    hydrated = hydrate_script_quotes(draft, katha)
+    quote_segments = [
+        row
+        for row in hydrated["canonical_spoken_sequence"]["segments"]
+        if row.get("kind") == "spoken_quote"
+    ]
+    assert not quote_segments
+    assert hydrated["story_beats"][1]["hydrated_quote"]["spoken_quote_deduplicated"] is True
 
 
 async def test_scriptwriter_requires_essential_gaps_from_context():
