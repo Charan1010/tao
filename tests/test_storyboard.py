@@ -311,8 +311,7 @@ async def test_persist_storyboard_outputs(tmp_path):
     )
     assert quote_shot["asset_id"] is None
     assert (
-        quote_shot["verse_overlay"]["rendering_plan"]["compositor"]
-        == "FFmpeg overlay composition"
+        quote_shot["verse_overlay"]["rendering_plan"]["compositor"] == "FFmpeg overlay composition"
     )
     assert report_json["attempts"] == 1
     assert report_json["script_readiness"]
