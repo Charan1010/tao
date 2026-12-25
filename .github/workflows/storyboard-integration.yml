@@ -1,0 +1,147 @@
+name: M4 storyboard integration (manual, paid)
+
+on:
+  workflow_dispatch:
+    inputs:
+      input_mode:
+        description: "Input source: m3_artifact (live handoff) or fixture_offline"
+        required: true
+        default: "m3_artifact"
+      model:
+        description: "Azure model/deployment"
+        required: true
+        default: "gpt-4.1-mini"
+      m3_run_id:
+        description: "Completed M3 GitHub Actions run ID to consume (required in m3_artifact mode)"
+        required: false
+        default: "51839237702"
+      m3_artifact_name:
+        description: "Optional explicit M3 artifact name; leave empty to infer azure-m3-scriptwriter-runs-{m3_run_id}"
+        required: false
+        default: ""
+      episode_selection:
+        description: "Episodes to consume from M3 artifact (gita, katha, both)"
+        required: false
+        default: "both"
+      aspect_ratio:
+        description: "Storyboard profile aspect ratio (9:16 or 16:9)"
+        required: true
+        default: "9:16"
+      allow_paid_calls:
+        description: "Type YES to authorize billed model requests"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  storyboard-live:
+    if: ${{ inputs.input_mode == 'm3_artifact' && inputs.allow_paid_calls == 'YES' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LLM_PROVIDER: azure
+      AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_DEPLOYMENT: ${{ inputs.model }}
+      LLM_MAX_CALLS: "12"
+      LLM_MAX_TOTAL_TOKENS: "60000"
+      LLM_MAX_OUTPUT_TOKENS: "4000"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Validate live mode inputs
+        run: |
+          if [ -z "${{ inputs.m3_run_id }}" ]; then
+            echo "m3_run_id is required when input_mode=m3_artifact."
+            exit 1
+          fi
+          if [ "${{ inputs.aspect_ratio }}" != "9:16" ] && [ "${{ inputs.aspect_ratio }}" != "16:9" ]; then
+            echo "aspect_ratio must be 9:16 or 16:9."
+            exit 1
+          fi
+      - name: Resolve M3 artifact name
+        id: artifact_name
+        run: |
+          if [ -n "${{ inputs.m3_artifact_name }}" ]; then
+            echo "name=${{ inputs.m3_artifact_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=azure-m3-scriptwriter-runs-${{ inputs.m3_run_id }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download selected M3 artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ steps.artifact_name.outputs.name }}
+          run-id: ${{ inputs.m3_run_id }}
+          github-token: ${{ github.token }}
+          path: m3-input
+      - name: Validate downloaded M3 payload
+        run: |
+          count=$(find m3-input/artifacts -path '*/attempts/script-01/script.json' | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "No M3 script snapshots found in downloaded artifact."
+            exit 1
+          fi
+      - name: Run M4 storyboard planner (live Azure)
+        run: |
+          mkdir -p runs
+          uv run python scripts/demo_storyboard.py \
+            --llm azure \
+            --model "${{ inputs.model }}" \
+            --m3-artifact-dir m3-input \
+            --m3-run-id "${{ inputs.m3_run_id }}" \
+            --m3-artifact-name "${{ steps.artifact_name.outputs.name }}" \
+            --episode-selection "${{ inputs.episode_selection }}" \
+            --aspect-ratio "${{ inputs.aspect_ratio }}" \
+            --authorize-paid-calls \
+            --out runs
+      - name: Upload M4 run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: azure-m4-storyboard-runs-${{ github.run_id }}
+          path: |
+            runs/index.jsonl
+            runs/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  storyboard-offline-fixture:
+    if: ${{ inputs.input_mode == 'fixture_offline' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Run explicit offline fixture mode
+        run: |
+          mkdir -p runs
+          if [ "${{ inputs.aspect_ratio }}" != "9:16" ] && [ "${{ inputs.aspect_ratio }}" != "16:9" ]; then
+            echo "aspect_ratio must be 9:16 or 16:9."
+            exit 1
+          fi
+          uv run python scripts/demo_storyboard.py \
+            --llm scripted \
+            --fixture-mode \
+            --fixture "${{ inputs.episode_selection }}" \
+            --aspect-ratio "${{ inputs.aspect_ratio }}" \
+            --out runs
+      - name: Upload M4 run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scripted-m4-storyboard-runs-${{ github.run_id }}
+          path: |
+            runs/index.jsonl
+            runs/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14

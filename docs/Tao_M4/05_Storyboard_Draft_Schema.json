@@ -1,0 +1,287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tao.local/storyboard-draft-v1.json",
+  "title": "Tao M4 Director Storyboard Draft",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": [
+        "1"
+      ]
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "enum": [
+        "9:16",
+        "16:9"
+      ]
+    },
+    "treatment": {
+      "type": "object",
+      "properties": {
+        "concept": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "palette": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "lighting": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "continuity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 700
+        },
+        "mood": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "soundscape": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      },
+      "required": [
+        "concept",
+        "palette",
+        "lighting",
+        "continuity",
+        "mood",
+        "soundscape"
+      ],
+      "additionalProperties": false
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "pattern": "^A[0-9]{3}$"
+          },
+          "image_prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1800
+          },
+          "continuity_note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "asset_id",
+          "image_prompt",
+          "continuity_note"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 48
+    },
+    "shots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "shot_id": {
+            "type": "string",
+            "pattern": "^S[0-9]{3}$"
+          },
+          "unit_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^U[0-9]{3}$"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "visual_role": {
+            "type": "string",
+            "enum": [
+              "human_dilemma",
+              "context",
+              "verse_card",
+              "reflection",
+              "metaphor",
+              "application",
+              "closing"
+            ]
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^A[0-9]{3}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "framing": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "motion": {
+            "type": "string",
+            "enum": [
+              "static",
+              "slow_push",
+              "slow_pull",
+              "slow_pan_left",
+              "slow_pan_right",
+              "slow_pan_up",
+              "slow_pan_down"
+            ]
+          },
+          "transition": {
+            "type": "string",
+            "enum": [
+              "cut",
+              "dissolve",
+              "fade_in",
+              "fade_out"
+            ]
+          },
+          "audio_intent": {
+            "type": "object",
+            "properties": {
+              "delivery": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "ambience": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "music": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "delivery",
+              "ambience",
+              "music"
+            ],
+            "additionalProperties": false
+          },
+          "verse_overlay": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "evidence_id": {
+                    "type": "string",
+                    "pattern": "^E[0-9]{2,3}$"
+                  },
+                  "display_mode": {
+                    "type": "string",
+                    "enum": [
+                      "sanskrit_then_english",
+                      "english_only",
+                      "sanskrit_only"
+                    ]
+                  },
+                  "layout": {
+                    "type": "string",
+                    "enum": [
+                      "dark_card",
+                      "darkened_background",
+                      "sequential_cards"
+                    ]
+                  },
+                  "reading_intent": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "evidence_id",
+                  "display_mode",
+                  "layout",
+                  "reading_intent"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "extra_hold_seconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "hold_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "shot_id",
+          "unit_ids",
+          "visual_role",
+          "asset_id",
+          "framing",
+          "motion",
+          "transition",
+          "audio_intent",
+          "verse_overlay",
+          "extra_hold_seconds",
+          "hold_reason"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 64
+    },
+    "editorial_notes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "minItems": 0,
+      "maxItems": 12
+    }
+  },
+  "required": [
+    "schema_version",
+    "aspect_ratio",
+    "treatment",
+    "assets",
+    "shots",
+    "editorial_notes"
+  ],
+  "additionalProperties": false
+}
