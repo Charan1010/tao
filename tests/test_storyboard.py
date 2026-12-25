@@ -252,6 +252,21 @@ def test_validate_storyboard_rejects_gold_lettering_request():
     )
 
 
+def test_validate_storyboard_warns_on_live_run_script_translation_prompt():
+    context = _context("katha")
+    payload = _valid_payload(context)
+    payload["assets"][0]["image_prompt"] = (
+        "Closeup of an ancient Indian manuscript page showing delicate Sanskrit script "
+        "and faint English translation side by side"
+    )
+    draft = StoryboardDraft.model_validate(payload)
+    issues = validate_storyboard_draft(draft, context)
+    assert any(
+        item.code == "asset_prompt_requests_legible_text" and item.severity == "warning"
+        for item in issues
+    )
+
+
 def test_validate_storyboard_allows_blank_verse_card_background_phrase():
     context = _context("katha")
     payload = _valid_payload(context)
@@ -303,6 +318,20 @@ async def test_storyboard_accepts_over_180_warning_without_retry():
     assert result.attempts == 1
     assert "duration_requires_human_review" in warning_codes
     assert "extra_hold_exceeds_advisory" in warning_codes
+
+
+async def test_storyboard_text_request_warning_does_not_trigger_retry():
+    context = _context("katha")
+    payload = _valid_payload(context)
+    payload["assets"][0]["image_prompt"] = (
+        "Closeup of an ancient Indian manuscript page showing delicate Sanskrit script "
+        "and faint English translation side by side"
+    )
+    planner = StoryboardPlanner(ScriptedLanguageModel([scripted_json(payload)]), max_attempts=3)
+    result = await planner.create(context)
+    warning_codes = {item.code for item in result.issues if item.severity == "warning"}
+    assert result.attempts == 1
+    assert "asset_prompt_requests_legible_text" in warning_codes
 
 
 async def test_storyboard_planner_normalizes_short_asset_ids_without_retry():

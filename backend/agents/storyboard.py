@@ -35,7 +35,7 @@ _CLAUSE_WORD_RE = re.compile(
 _TEXT_REQUEST_PATTERNS = [
     re.compile(r"\b(legible|readable|visible)\s+(text|writing|letters?|lettering|script)\b", re.I),
     re.compile(
-        r"\b(sanskrit|devanagari|english)\s+(verse|text|writing|lettering|calligraphy)\b",
+        r"\b(sanskrit|devanagari|english)\s+(verse|text|writing|lettering|calligraphy|script|translation)\b",
         re.I,
     ),
     re.compile(r"\b(gold|golden)\s+(lettering|text|script)\b", re.I),
