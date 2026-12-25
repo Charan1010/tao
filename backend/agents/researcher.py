@@ -1675,10 +1675,7 @@ class ResearchAgent:
                     validated,
                     True,
                 )
-            if (
-                ":hub/" not in concept
-                and not concept.startswith("canon:")
-            ):
+            if ":hub/" not in concept and not concept.startswith("canon:"):
                 return (
                     "Refused: compare_concept requires a discovered cross-text hub/canonical "
                     "concept identifier.",
