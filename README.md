@@ -15,7 +15,8 @@ change to the original design).
 | M2 — LLM adapter, catalog + planner, research agent, receipts, evidence | Done, tested offline + live MCP (scripted model) |
 | M2 follow-up — planner/research redesign, semantic catalog, provider-neutral LLM (Azure/Ollama/Groq/xAI) | Done, tested offline |
 | M3 — scriptwriter (curation, grounded beat draft, quote hydration, report persistence) | Done, fixture-validated offline |
-| M4–M9 | Not started. No Azure resources exist; no paid calls have been made. |
+| M4 — storyboard planner (director draft + deterministic validation/hydration + artifacts) | Implemented and fixture-validated offline; manual paid Azure workflow ready |
+| M5–M9 | Not started. No Azure resources exist; no paid calls have been made. |
 
 ## Prerequisites (Windows PowerShell)
 
@@ -64,6 +65,10 @@ uv run python scripts/demo_scriptwriter.py --llm scripted --fixture-mode --fixtu
 #   explicit offline fixture mode (deterministic, no paid calls)
 uv run python scripts/demo_scriptwriter.py --llm azure --model gpt-4.1-mini --research-index runs/index.jsonl --episode-selection both --m2-run-id 51771934367 --target-seconds 90 --authorize-paid-calls
 #   manual live mode (paid) from real M2 artifacts; no fixture fallback
+uv run python scripts/demo_storyboard.py --llm scripted --fixture-mode --fixture both --aspect-ratio 9:16
+#   explicit offline M4 fixture mode (deterministic, no paid calls)
+uv run python scripts/demo_storyboard.py --llm azure --model gpt-4.1-mini --m3-artifact-dir m3-input --m3-run-id 51839237702 --episode-selection both --aspect-ratio 9:16 --authorize-paid-calls
+#   manual live M4 mode (paid) from downloaded M3 artifact snapshots
 $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
 #   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
 $env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"
@@ -112,6 +117,7 @@ Same conventions as `ai-logistics-assistant`:
 `STUDIO_MODE=demo`, animation off, hard budgets in `.env.example`. Never commit `.env`. Nothing
 here provisions Azure resources or calls billed models.
 
-Manual paid CI: run **LLM integration (manual, paid)** from Actions with `authorize_paid_calls=YES`.
-It executes one supplied question or the default two review questions on Groq and uploads `runs/`
-as a workflow artifact.
+Manual paid CI:
+- Run **LLM integration (manual, paid)** with `authorize_paid_calls=YES` for live M2 checks.
+- Run **M3 scriptwriter integration (manual, paid)** to produce M3 script snapshots from an explicit M2 run.
+- Run **M4 storyboard integration (manual, paid)** with `allow_paid_calls=YES` and explicit `m3_run_id` to consume selected M3 snapshots and produce storyboard artifacts.
