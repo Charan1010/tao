@@ -88,7 +88,9 @@ def scripted_model() -> ScriptedLanguageModel:
         [
             scripted_json(DEMO_PLAN),
             scripted_tool_call(
-                "call_1", "search_canon", {"query": "karma", "text": "bhagavad-gita", "limit": 5}
+                "call_1",
+                "lookup_entities",
+                {"query": "nishkama karma", "corpus": "bhagavad-gita", "limit": 5},
             ),
             scripted_tool_call(
                 "call_2", "get_entity_network", {"entity_id": "gita:concept/nishkama-karma"}

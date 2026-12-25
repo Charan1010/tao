@@ -172,6 +172,10 @@ SINGLE_WORD_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 TEXT_ANCHOR_KINDS = frozenset({"text", "book", "episode", "chapter", "section", "story"})
 VERSE_LIKE_KINDS = frozenset({"verse", "mantra", "sutra"})
 NETWORK_EXPANSION_LIMIT = 5
+CORE_RESEARCH_TOOLS = frozenset({"lookup_entities", "get_entity_network", "get_verse"})
+DEFERRED_RESEARCH_TOOLS = frozenset(
+    {"search_canon", "compare_concept", "find_sutra_path", "trace_karma_chain"}
+)
 
 
 class _Selection(BaseModel):
@@ -432,6 +436,7 @@ class ResearchAgent:
         self._seen_calls: dict[str, ToolReceipt] = {}
         self._seen_refusals: dict[str, str] = {}
         self._empty_search_signatures: dict[str, int] = {}
+        self._empty_lookup_signatures: dict[str, int] = {}
         self._episode_registry = self._candidate_registry()
         self._retrieved_verses: dict[str, str] = {}
         self._call_outcomes: dict[str, str] = {}
@@ -454,15 +459,16 @@ class ResearchAgent:
             [
                 "- lookup_entities(query, corpus?, kind?, limit?): LOCAL first-step discovery; "
                 "use named entity/concept terms and preserve meaningful multiword names.",
-                "- search_canon(query, text?, kind?, limit?): LIVE fallback only for unresolved "
-                "discovery gaps; query must be one focused word.",
+                "- Primary M2 loop: lookup_entities → get_entity_network → get_verse. "
+                "When discovered entities/loci remain, complete this loop before deferred tools "
+                "or finalization.",
+                "- search_canon(query, text?, kind?, limit?): DEFERRED for this M2 pass while "
+                "eligible core loop actions remain.",
                 "- get_entity_network(entity_id, limit?): expand a resolved entity id or "
                 "ordinary concept id; default limit is 5, capped to 5.",
                 "- get_verse(locus): fetch exact verse text for citation.",
-                "- compare_concept(concept): compare ONE resolved cross-text concept/hub only.",
-                "- trace_karma_chain(query_or_id): use discovered chain ids or focused chain "
-                "keywords when objective needs karmic relationships.",
-                "- find_sutra_path(from, to): use only when two resolved endpoints are available.",
+                "- compare_concept / trace_karma_chain / find_sutra_path: DEFERRED while "
+                "eligible core loop actions remain.",
             ]
         )
 
@@ -531,6 +537,13 @@ class ResearchAgent:
         text = str(arguments.get("text", "")).strip().lower()
         kind = str(arguments.get("kind", "")).strip().lower()
         return json.dumps({"query": query, "text": text, "kind": kind}, sort_keys=True)
+
+    @staticmethod
+    def _lookup_signature(arguments: dict[str, Any]) -> str:
+        query = " ".join(str(arguments.get("query", "")).lower().split())
+        corpus = str(arguments.get("corpus", "")).strip().lower()
+        kind = str(arguments.get("kind", "")).strip().lower()
+        return json.dumps({"query": query, "corpus": corpus, "kind": kind}, sort_keys=True)
 
     @staticmethod
     def _search_result_count(result: ToolCallResult) -> int:
@@ -662,6 +675,34 @@ class ResearchAgent:
             for key in self._episode_registry
         }
 
+    @staticmethod
+    def _core_loop_priority(
+        registry: dict[str, set[str]],
+        *,
+        expanded_entities: set[str],
+        fetched_loci: set[str],
+    ) -> dict[str, list[str]]:
+        return {
+            "pending_get_verse_loci": sorted(registry["verse_locus"] - fetched_loci),
+            "pending_get_entity_network_ids": sorted(registry["entity_id"] - expanded_entities),
+        }
+
+    @staticmethod
+    def _should_force_core_loop(
+        assessment: QuestionAssessment, priority: dict[str, list[str]]
+    ) -> bool:
+        pending_loci = bool(priority.get("pending_get_verse_loci"))
+        pending_entities = bool(priority.get("pending_get_entity_network_ids"))
+        if not (pending_loci or pending_entities):
+            return False
+        if assessment.status == "needs_more_research":
+            return True
+        if assessment.status != "answered":
+            return False
+        if not assessment.supports:
+            return True
+        return assessment.confidence_coverage < 0.75
+
     def _turn_context_message(
         self, rq: ResearchPlan.ResearchQuestion, q_report: dict[str, Any]
     ) -> str:
@@ -677,6 +718,7 @@ class ResearchAgent:
                 "grounded_findings": self._shared_findings[-6:],
                 "known_search_terms": q_report.get("search_terms", []),
                 "known_lookup_queries": q_report.get("lookup_queries", []),
+                "core_loop_priority": q_report.get("core_loop_priority", {}),
             },
             ensure_ascii=False,
         )
@@ -1415,6 +1457,8 @@ class ResearchAgent:
             }
             discovered_loci: set[str] = set()
             fetched_loci: set[str] = set(self._retrieved_verses)
+            expanded_entities: set[str] = set()
+            seen_lookup_signatures: set[str] = set()
             no_progress_turns = 0
             q_assessment = QuestionAssessment(
                 question_id=rq.id,
@@ -1478,6 +1522,12 @@ class ResearchAgent:
                     [EntityCatalogue.tool_definition()]
                     if first_discovery_turn
                     else [EntityCatalogue.tool_definition(), *self._mcp.function_definitions()]
+                )
+                merged_for_turn = self._merged_registry(q_registry)
+                q_report["core_loop_priority"] = self._core_loop_priority(
+                    merged_for_turn,
+                    expanded_entities=expanded_entities,
+                    fetched_loci=fetched_loci,
                 )
                 turn_context = {"role": "user", "content": self._turn_context_message(rq, q_report)}
                 turn_messages = [*q_messages, turn_context]
@@ -1562,6 +1612,38 @@ class ResearchAgent:
                             "supports": [s.receipt_id for s in q_assessment.supports],
                         }
                     )
+                    merged_registry = self._merged_registry(q_registry)
+                    priority = self._core_loop_priority(
+                        merged_registry,
+                        expanded_entities=expanded_entities,
+                        fetched_loci=fetched_loci,
+                    )
+                    if self._should_force_core_loop(q_assessment, priority):
+                        prioritized_loci = priority["pending_get_verse_loci"][:5]
+                        prioritized_entities = priority["pending_get_entity_network_ids"][:5]
+                        q_messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Use the primary loop before finalizing. Prioritize eligible "
+                                    "core actions now: "
+                                    f"get_verse for {prioritized_loci} and/or get_entity_network "
+                                    f"for {prioritized_entities}. Do not switch to deferred tools."
+                                ),
+                            }
+                        )
+                        q_assessment = q_assessment.model_copy(
+                            update={
+                                "resolved": False,
+                                "status": "needs_more_research",
+                                "remaining_gaps": [
+                                    "Eligible lookup→network→verse actions remain and must be "
+                                    "evaluated before finalizing"
+                                ],
+                                "next_search_terms": [],
+                            }
+                        )
+                        continue
                     unexplored_loci = sorted(discovered_loci - fetched_loci)
                     if (
                         q_assessment.status == "answered"
@@ -1613,6 +1695,14 @@ class ResearchAgent:
                     turn_attempted_calls += 1
                     attempted_tool_calls += 1
                     q_report["attempted_tool_calls"] += 1
+                    merged_before = self._merged_registry(q_registry)
+                    priority = self._core_loop_priority(
+                        merged_before,
+                        expanded_entities=expanded_entities,
+                        fetched_loci=fetched_loci,
+                    )
+                    pending_loci = priority["pending_get_verse_loci"]
+                    pending_entities = priority["pending_get_entity_network_ids"]
                     if first_discovery_turn and call.name != "lookup_entities":
                         refusal = "Refused: first discovery turn only allows lookup_entities."
                         q_messages.append(
@@ -1642,6 +1732,87 @@ class ResearchAgent:
                         refused_tool_calls += 1
                         q_report["refusals"] += 1
                         continue
+                    if call.name in DEFERRED_RESEARCH_TOOLS and (pending_loci or pending_entities):
+                        refusal = (
+                            "Refused: deferred tool while eligible core loop actions remain. "
+                            "Use lookup_entities → get_entity_network → get_verse first."
+                        )
+                        q_messages.append(tool_result_message(call.id, refusal))
+                        q_report["rejected_references"].append(
+                            {"tool": call.name, "arguments": {}, "reason": refusal}
+                        )
+                        q_report["tool_calls"].append(
+                            {
+                                "receipt_id": None,
+                                "tool": call.name,
+                                "arguments": {},
+                                "is_error": True,
+                                "latency_ms": None,
+                                "candidate_types": [],
+                                "status": "refused",
+                            }
+                        )
+                        refused_tool_calls += 1
+                        q_report["refusals"] += 1
+                        continue
+                    if call.name == "lookup_entities" and (pending_loci or pending_entities):
+                        refusal = (
+                            "Refused: eligible discovered entities/loci remain. Expand/retrieve "
+                            "with get_entity_network/get_verse before another lookup."
+                        )
+                        q_messages.append(tool_result_message(call.id, refusal))
+                        q_report["rejected_references"].append(
+                            {"tool": call.name, "arguments": {}, "reason": refusal}
+                        )
+                        q_report["tool_calls"].append(
+                            {
+                                "receipt_id": None,
+                                "tool": call.name,
+                                "arguments": {},
+                                "is_error": True,
+                                "latency_ms": None,
+                                "candidate_types": [],
+                                "status": "refused",
+                            }
+                        )
+                        refused_tool_calls += 1
+                        q_report["refusals"] += 1
+                        continue
+                    if call.name == "lookup_entities":
+                        try:
+                            parsed_lookup_args = call.parse_arguments()
+                        except ValueError:
+                            parsed_lookup_args = {}
+                        if isinstance(parsed_lookup_args, dict):
+                            lookup_sig = self._lookup_signature(parsed_lookup_args)
+                            if lookup_sig in seen_lookup_signatures:
+                                refusal = (
+                                    "Refused: repeated lookup_entities signature. Use a "
+                                    "materially new query/subquestion or continue with eligible "
+                                    "network/verse actions."
+                                )
+                                q_messages.append(tool_result_message(call.id, refusal))
+                                q_report["rejected_references"].append(
+                                    {
+                                        "tool": call.name,
+                                        "arguments": parsed_lookup_args,
+                                        "reason": refusal,
+                                    }
+                                )
+                                q_report["tool_calls"].append(
+                                    {
+                                        "receipt_id": None,
+                                        "tool": call.name,
+                                        "arguments": parsed_lookup_args,
+                                        "is_error": True,
+                                        "latency_ms": None,
+                                        "candidate_types": [],
+                                        "status": "refused",
+                                    }
+                                )
+                                refused_tool_calls += 1
+                                q_report["refusals"] += 1
+                                continue
                     if (
                         calls_used >= total_tool_budget
                         or question_calls_used >= question_tool_budget
@@ -1659,7 +1830,6 @@ class ResearchAgent:
                         refused_tool_calls += 1
                         q_report["refusals"] += 1
                         break
-                    merged_before = self._merged_registry(q_registry)
                     (
                         text,
                         executed,
@@ -1710,6 +1880,8 @@ class ResearchAgent:
                     )
                     if call_name == "lookup_entities":
                         local_lookup_calls += 1
+                        if not call_error:
+                            seen_lookup_signatures.add(self._lookup_signature(call_args))
                     if executed:
                         live_tool_calls += 1
                         q_report["live_mcp_calls"] += 1
@@ -1725,6 +1897,10 @@ class ResearchAgent:
                             fetched_loci.add(locus)
                             self._retrieved_verses.setdefault(locus, receipt.receipt_id)
                             await self._cache_evidence_from_receipt(receipt)
+                    if call_name == "get_entity_network" and not call_error:
+                        expanded_id = str(call_args.get("entity_id", "")).strip()
+                        if expanded_id:
+                            expanded_entities.add(expanded_id)
                     if call_name == "search_canon":
                         query = str(call_args.get("query", "")).strip()
                         if query:
@@ -1908,6 +2084,18 @@ class ResearchAgent:
             query = str(arguments.get("query", "")).strip()
             corpus = arguments.get("corpus")
             kind = arguments.get("kind")
+            lookup_signature = self._lookup_signature(arguments)
+            if self._empty_lookup_signatures.get(lookup_signature, 0) >= 1:
+                return (
+                    "Refused: repeated empty lookup_entities signature. Use a materially "
+                    "different query/subquestion or continue with eligible network/verse actions.",
+                    False,
+                    None,
+                    [],
+                    call.name,
+                    arguments,
+                    True,
+                )
             try:
                 limit = int(arguments.get("limit", 20))
             except (TypeError, ValueError):
@@ -1919,6 +2107,10 @@ class ResearchAgent:
                 limit=limit,
             )
             candidates = self._extract_lookup_candidates(structured)
+            if not candidates:
+                self._empty_lookup_signatures[lookup_signature] = (
+                    self._empty_lookup_signatures.get(lookup_signature, 0) + 1
+                )
             body = json.dumps(structured, ensure_ascii=False)
             note = (
                 "\n[candidates] "
