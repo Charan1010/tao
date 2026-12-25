@@ -359,29 +359,17 @@ class Scriptwriter:
                 parse_failure = str(exc)
                 parse_error = f"schema parse failed: {exc}"
             fatals = [item for item in issues if item.severity == "fatal"]
-            has_overrun = draft is not None and _has_material_overrun(draft, context)
-            repairable_warnings = (
-                [
-                    item
-                    for item in issues
-                    if item.code
-                    in {"spoken_words_outside_target_window", "duration_outside_target_window"}
-                ]
-                if has_overrun
-                else []
-            )
             attempt_records.append(
                 {
                     "attempt": attempt,
                     "parse_failure": parse_failure,
                     "beat_ids_normalized": beat_ids_normalized,
                     "fatal_issues": [i.model_dump(mode="json") for i in fatals],
-                    "repairable_warnings": [i.model_dump(mode="json") for i in repairable_warnings],
                     "all_issues": [i.model_dump(mode="json") for i in issues],
                     "raw_output": raw_content,
                 }
             )
-            if draft is not None and not fatals and not repairable_warnings:
+            if draft is not None and not fatals:
                 hydrated = hydrate_script_quotes(draft, context)
                 return ScriptwriterResult(
                     context=context,
@@ -399,7 +387,7 @@ class Scriptwriter:
             if parse_failure:
                 repair_issues = [parse_error]
             else:
-                repair_issues = [i.message for i in [*fatals, *repairable_warnings]]
+                repair_issues = [i.message for i in fatals]
             messages = _repair_messages(base_messages, raw_content, repair_issues)
         raise ScriptwriterFailed(
             f"Scriptwriter did not produce a valid grounded draft: {parse_error}",
@@ -1014,15 +1002,6 @@ def _spoken_word_bounds(context: ScriptContext, profile: dict[str, Any]) -> tupl
     return expected_words_low, expected_words_high
 
 
-def _has_material_overrun(draft: ScriptDraft, context: ScriptContext) -> bool:
-    profile = _spoken_profile(draft, context)
-    _, words_high = _spoken_word_bounds(context, profile)
-    duration_high = context.episode.target_seconds * 1.10
-    return bool(
-        profile["spoken_words"] > words_high or profile["total_seconds_estimate"] > duration_high
-    )
-
-
 def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[ScriptIssue]:
     issues: list[ScriptIssue] = []
     evidence_by_id = {row.evidence_id: row for row in context.evidence_candidates}
@@ -1210,8 +1189,8 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
                 ),
             )
         )
-    lower = context.episode.target_seconds * 0.90
-    upper = context.episode.target_seconds * 1.10
+    lower = context.episode.target_seconds * (60 / 90)
+    upper = context.episode.target_seconds * (120 / 90)
     if profile["total_seconds_estimate"] < lower or profile["total_seconds_estimate"] > upper:
         issues.append(
             ScriptIssue(
@@ -1221,6 +1200,14 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
                     f"estimated total duration {profile['total_seconds_estimate']:.1f}s is outside "
                     f"{lower:.1f}-{upper:.1f}s for target {context.episode.target_seconds}s"
                 ),
+            )
+        )
+    if profile["total_seconds_estimate"] > 180.0:
+        issues.append(
+            ScriptIssue(
+                severity="warning",
+                code="duration_requires_human_review",
+                message=("estimated total duration exceeds ~180s; keep for human editorial review"),
             )
         )
     if profile["duplicate_spoken_quotes"]:

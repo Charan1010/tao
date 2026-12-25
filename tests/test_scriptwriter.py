@@ -396,6 +396,19 @@ def test_validate_script_draft_warns_when_timing_window_is_missed():
     assert "spoken_words_outside_target_window" in codes
 
 
+def test_validate_script_draft_flags_over_180s_for_review():
+    gita = prepare_script_context(_fixture("gita"))
+    evidence_id = gita.evidence_candidates[0].evidence_id
+    draft = _base_draft(gita.episode.question, gita.episode.target_seconds, evidence_id)
+    long_narration = " ".join(["calm"] * 140)
+    draft.story_beats[0].narration = long_narration
+    draft.story_beats[1].narration = long_narration
+    draft.story_beats[2].narration = long_narration
+    issues = validate_script_draft(draft, gita)
+    codes = {i.code for i in issues if i.severity == "warning"}
+    assert "duration_requires_human_review" in codes
+
+
 def test_validate_script_draft_requires_question_and_target_consistency():
     gita = prepare_script_context(_fixture("gita"))
     evidence_id = gita.evidence_candidates[0].evidence_id
@@ -452,6 +465,25 @@ async def test_scriptwriter_normalizes_noncanonical_beat_ids_without_retry():
     result = await writer.write(gita)
     assert [b.beat_id for b in result.draft.story_beats] == ["B01", "B02", "B03"]
     assert result.attempt_records[0]["beat_ids_normalized"] is True
+
+
+async def test_scriptwriter_keeps_valid_long_draft_without_retry():
+    gita = prepare_script_context(_fixture("gita"))
+    evidence_id = gita.evidence_candidates[0].evidence_id
+    draft = _base_draft(gita.episode.question, gita.episode.target_seconds, evidence_id)
+    long_narration = " ".join(["calm"] * 140)
+    draft.story_beats[0].narration = long_narration
+    draft.story_beats[1].narration = long_narration
+    draft.story_beats[2].narration = long_narration
+    draft = draft.model_copy(update={"open_gaps": list(gita.coverage.essential_missing_claims)})
+    writer = Scriptwriter(
+        ScriptedLanguageModel([scripted_json(draft.model_dump(mode="json"))]),
+        max_attempts=3,
+    )
+    result = await writer.write(gita)
+    codes = {issue.code for issue in result.issues if issue.severity == "warning"}
+    assert result.attempts == 1
+    assert "duration_requires_human_review" in codes
 
 
 def test_hydration_deduplicates_spoken_quotes_in_canonical_sequence():
