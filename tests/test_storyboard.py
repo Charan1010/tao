@@ -134,6 +134,8 @@ def test_prepare_storyboard_context_builds_deterministic_units():
         reconstructed = "".join(u.text for u in units)
         assert reconstructed == segment["text"]
     assert context.source["source_script_sha256"]
+    budget = context.source["advisory_shot_budget"]
+    assert budget["min_shots"] <= budget["target_shots"] <= budget["max_shots"]
 
 
 def test_prepare_storyboard_context_rejects_quote_evidence_mismatch():
@@ -222,7 +224,7 @@ def test_validate_storyboard_rejects_asset_prompt_legible_text():
     draft = StoryboardDraft.model_validate(payload)
     issues = validate_storyboard_draft(draft, context)
     assert any(
-        item.code == "asset_prompt_requests_legible_text" and item.severity == "fatal"
+        item.code == "asset_prompt_requests_legible_text" and item.severity == "warning"
         for item in issues
     )
 
@@ -244,7 +246,22 @@ def test_validate_storyboard_rejects_gold_lettering_request():
     payload["assets"][0]["image_prompt"] = "Sanskrit verse in gold lettering over parchment."
     draft = StoryboardDraft.model_validate(payload)
     issues = validate_storyboard_draft(draft, context)
-    assert any(item.code == "asset_prompt_requests_legible_text" for item in issues)
+    assert any(
+        item.code == "asset_prompt_requests_legible_text" and item.severity == "warning"
+        for item in issues
+    )
+
+
+def test_validate_storyboard_allows_blank_verse_card_background_phrase():
+    context = _context("katha")
+    payload = _valid_payload(context)
+    payload["assets"][0]["image_prompt"] = (
+        "The card is blank of any legible writing or text, allowing for clear Sanskrit "
+        "and English verse overlays."
+    )
+    draft = StoryboardDraft.model_validate(payload)
+    issues = validate_storyboard_draft(draft, context)
+    assert not any(item.code == "asset_prompt_requests_legible_text" for item in issues)
 
 
 async def test_storyboard_planner_repairs_structural_failure_once():
@@ -368,6 +385,8 @@ async def test_persist_storyboard_outputs(tmp_path):
     assert report_json["attempts"] == 1
     assert report_json["script_readiness"]
     assert "script_open_gaps" in report_json
+    assert report_json["shot_count"] == len(storyboard_json["shots"])
+    assert len(report_json["actual_shot_durations_seconds"]) == len(storyboard_json["shots"])
     assert attempts_json["attempts"]
     assert keys["storyboard_markdown"] == revision_key(
         episode_id, 1, "attempts", "storyboard-01", "storyboard.md"

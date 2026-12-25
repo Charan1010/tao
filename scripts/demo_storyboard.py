@@ -264,6 +264,7 @@ def _visual_role(idx: int, total: int, beat: StoryboardBeatContext) -> str:
 
 def _scripted_storyboard(context: StoryboardContext) -> dict[str, Any]:
     units_by_beat: dict[str, list[str]] = {}
+    unit_by_id = {unit.unit_id: unit for unit in context.units}
     for unit in context.units:
         units_by_beat.setdefault(unit.beat_id, []).append(unit.unit_id)
     assets: list[dict[str, Any]] = []
@@ -312,14 +313,25 @@ def _scripted_storyboard(context: StoryboardContext) -> dict[str, Any]:
                 )
                 asset_index += 1
             verse_overlay = None
-            speech_seconds = sum(
-                row.speech_seconds_estimate for row in context.units if row.beat_id == beat.beat_id
-            )
-            if speech_seconds > 11.0 and len(unit_ids) >= 3:
-                split_idx = max(1, len(unit_ids) // 2)
-                shot_groups = [unit_ids[:split_idx], unit_ids[split_idx:]]
-            else:
-                shot_groups = [unit_ids]
+            shot_groups = []
+            group: list[str] = []
+            group_seconds = 0.0
+            for unit_id in unit_ids:
+                unit = unit_by_id[unit_id]
+                projected = group_seconds + unit.speech_seconds_estimate
+                if group and projected > 8.0:
+                    shot_groups.append(group)
+                    group = [unit_id]
+                    group_seconds = unit.speech_seconds_estimate
+                    continue
+                group.append(unit_id)
+                group_seconds = projected
+                if group_seconds >= 6.5:
+                    shot_groups.append(group)
+                    group = []
+                    group_seconds = 0.0
+            if group:
+                shot_groups.append(group)
         for group_idx, group in enumerate(shot_groups):
             if not group:
                 continue
@@ -374,7 +386,12 @@ def _scripted_storyboard(context: StoryboardContext) -> dict[str, Any]:
         "shots": shots,
         "editorial_notes": [
             "Scripted deterministic draft for offline regression; live mode must use "
-            "provider output."
+            "provider output.",
+            (
+                "Pacing advisory shots budget: "
+                f"{(context.source.get('advisory_shot_budget') or {}).get('min_shots', '?')}-"
+                f"{(context.source.get('advisory_shot_budget') or {}).get('max_shots', '?')}."
+            ),
         ],
     }
 
