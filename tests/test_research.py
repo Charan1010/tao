@@ -1117,7 +1117,7 @@ async def test_get_verse_rejects_undiscovered_and_section_loci_but_accepts_disco
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
     )
     registry = agent._candidate_registry()
-    registry["verse_locus"].update({"bg:2.47", "up:katha.1.2.1"})
+    registry["verse_locus"].update({"bg:2.47", "up:katha.1.2.1", "up:katha.1.2"})
 
     ok = ToolCall("call_ok", "get_verse", '{"locus":"bg:2.47"}')
     _, executed, _, _, _, _, call_error = await agent._execute(ok, registry)
@@ -1132,6 +1132,41 @@ async def test_get_verse_rejects_undiscovered_and_section_loci_but_accepts_disco
     text, executed, _, _, _, _, call_error = await agent._execute(invented, registry)
     assert not executed and call_error
     assert "discover it first via lookup_entities/search_canon" in text
+
+
+def test_lookup_candidate_classification_keeps_text_anchors_out_of_verse_queue():
+    structured = {
+        "results": [
+            {"id": "upan:text/katha", "kind": "text", "first_locus": "up:katha.0"},
+            {"id": "gita:concept/karma", "kind": "concept", "first_locus": "bg:2.47"},
+        ]
+    }
+    candidates = ResearchAgent._extract_lookup_candidates(structured)
+    typed = {(c["type"], c["value"]) for c in candidates}
+    assert ("text_anchor", "up:katha.0") in typed
+    assert ("verse_locus", "up:katha.0") not in typed
+    assert ("verse_locus", "bg:2.47") in typed
+
+
+def test_core_loop_priority_excludes_attempted_failed_candidates():
+    registry = {
+        "entity_id": {"gita:concept/nishkama-karma"},
+        "hub_id": set(),
+        "concept_or_hub": set(),
+        "karma_chain": set(),
+        "verse_locus": {"bg:2.47", "up:katha.0"},
+        "text_anchor": set(),
+        "endpoint_pair": set(),
+    }
+    priority = ResearchAgent._core_loop_priority(
+        registry,
+        expanded_entities=set(),
+        fetched_loci=set(),
+        attempted_entity_ids={"gita:concept/nishkama-karma"},
+        attempted_verse_loci={"bg:2.47"},
+    )
+    assert priority["pending_get_entity_network_ids"] == []
+    assert priority["pending_get_verse_loci"] == []
 
 
 async def test_registry_extraction_uses_structured_shapes_for_all_tools_and_skips_error_payloads(
@@ -1288,6 +1323,90 @@ async def test_core_loop_refuses_extra_lookup_until_discovered_candidates_are_us
     assert any("Expand/retrieve with get_entity_network/get_verse" in r["reason"] for r in refusals)
     assert [r.tool_name for r in result.receipts] == ["get_entity_network", "get_verse"]
     assert [e.locus for e in result.evidence] == ["bg:2.47"]
+
+
+async def test_katha_text_anchor_lookup_does_not_block_fresh_lookup(tmp_path):
+    index = {
+        "ent_cols": ["id", "label", "kind", "rank", "first", "hub", "cited", "aka"],
+        "kinds": ["text", "concept"],
+        "hubs": [],
+        "ents": [
+            ["upan:text/katha", "Katha Upanishad", 0, 1000, "up:katha.0", None, 1, "katha"],
+            [
+                "upan:concept/shreyas",
+                "Śreyas",
+                1,
+                950,
+                "up:katha.1.2.1",
+                None,
+                3,
+                "shreyas",
+            ],
+        ],
+    }
+    catalog = EntityCatalogue.from_snapshot_document(
+        {
+            "metadata": {"source_url": "x", "retrieved_at": "y", "content_sha256": "z"},
+            "index": index,
+        }
+    )
+    script = [
+        call(1, ("lookup_entities", {"query": "katha", "corpus": "upan", "limit": 5})),
+        call(2, ("lookup_entities", {"query": "shreyas", "corpus": "upan", "limit": 5})),
+        conclude(sufficient=False),
+    ]
+    result, _, _ = await run_research(script, tmp_path, entity_catalog=catalog)
+    [report] = result.question_reports
+    assert result.local_lookup_calls == 2
+    assert report["lookup_queries"] == ["katha", "shreyas"]
+    refusals = [r for r in report["rejected_references"] if r["tool"] == "lookup_entities"]
+    assert not refusals
+
+
+async def test_failed_registered_verse_is_not_left_pending_and_lookup_can_continue(tmp_path):
+    fail_key = 'tools/call:get_verse:{"locus": "bg:2.47"}'
+
+    def fail_verse(_, body):
+        return httpx2.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "content": [{"type": "text", "text": "Verse not available"}],
+                    "structuredContent": {"error": "verse unavailable"},
+                    "isError": True,
+                },
+            },
+        )
+
+    catalog = EntityCatalogue.from_snapshot_document(
+        {
+            "metadata": {"source_url": "x", "retrieved_at": "y", "content_sha256": "z"},
+            "index": {
+                "ent_cols": ["id", "label", "kind", "rank", "first", "hub", "cited", "aka"],
+                "kinds": ["text"],
+                "hubs": [],
+                "ents": [["gita:text/bg", "Bhagavad Gita", 0, 1000, "bg:2.47", None, 1, "gita"]],
+            },
+        }
+    )
+    script = [
+        call(1, ("lookup_entities", {"query": "gita", "corpus": "bhagavad-gita", "limit": 5})),
+        call(2, ("get_verse", {"locus": "bg:2.47"})),
+        call(3, ("lookup_entities", {"query": "karma", "corpus": "bhagavad-gita", "limit": 5})),
+        conclude("R02", sufficient=False),
+    ]
+    result, _, _ = await run_research(
+        script,
+        tmp_path,
+        replay=Replay({fail_key: fail_verse}),
+        entity_catalog=catalog,
+    )
+    [report] = result.question_reports
+    assert result.local_lookup_calls == 2
+    assert report["lookup_queries"] == ["gita", "karma"]
+    assert any(r.tool_name == "get_verse" and r.is_tool_error for r in result.receipts)
 
 
 async def test_core_loop_blocks_early_finalization_when_eligible_actions_remain(tmp_path):
