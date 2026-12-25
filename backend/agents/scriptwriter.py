@@ -684,10 +684,12 @@ def prepare_script_context(
     seen_keys: set[tuple[str, str | None, str | None]] = set()
     revalidated: list[str] = []
     revalidation_failures: list[str] = []
+    revalidation_rejected_evidence: list[dict[str, str]] = []
     for row in evidence_rows:
         candidate = ScriptEvidence.model_validate(row)
         receipt = receipts.get(candidate.receipt_id)
         blob = receipt_blobs.get(candidate.receipt_id)
+        verification_attempted = False
         if receipt and blob:
             tool_receipt = receipt.to_tool_receipt()
             if tool_receipt is None:
@@ -695,6 +697,7 @@ def prepare_script_context(
                     f"{candidate.evidence_id}: missing tool receipt fields for verification"
                 )
             else:
+                verification_attempted = True
                 try:
                     record_seed = EvidenceRecord(
                         evidence_id=candidate.evidence_id,
@@ -735,6 +738,16 @@ def prepare_script_context(
                     revalidation_failures.append(
                         f"{candidate.evidence_id}/{candidate.receipt_id}: {exc}"
                     )
+                    revalidation_rejected_evidence.append(
+                        {
+                            "evidence_id": candidate.evidence_id,
+                            "receipt_id": candidate.receipt_id,
+                            "locus": candidate.locus,
+                            "reason": str(exc),
+                        }
+                    )
+        if verification_attempted and candidate.evidence_id not in revalidated:
+            continue
         key = _evidence_key(candidate)
         if key in seen_keys:
             continue
@@ -798,6 +811,10 @@ def prepare_script_context(
             evidence_candidates.append(candidate)
 
     evidence_candidates = _rank_evidence(evidence_candidates, question_rows, handoff)
+    if not evidence_candidates:
+        raise ScriptwriterFailed(
+            "No quote-eligible evidence remained after canonical receipt verification"
+        )
     by_receipt = {row.receipt_id: row.evidence_id for row in evidence_candidates}
     support_map = _support_receipts_to_evidence(question_rows, by_receipt)
     claim_mappings = _map_claims_to_evidence(
@@ -876,6 +893,11 @@ def prepare_script_context(
         "promoted_supplementary_evidence_ids": promoted,
         "revalidated_evidence_ids": revalidated,
         "revalidation_failures": revalidation_failures,
+        "revalidation_rejected_evidence": revalidation_rejected_evidence,
+        "selected_evidence_loci": [row.locus for row in evidence_candidates],
+        "promoted_evidence_loci": [
+            row.locus for row in evidence_candidates if row.evidence_id in promoted
+        ],
     }
     return ScriptContext(
         episode=episode,
@@ -939,16 +961,21 @@ def _spoken_profile(draft: ScriptDraft, context: ScriptContext) -> dict[str, Any
                     else:
                         spoken = reveal.translation_excerpt_spec.exact_substring
                     quote_key = (reveal.evidence_id, spoken.strip())
+                    narration_text = beat.narration.strip()
+                    narration_contains_spoken = bool(
+                        spoken.strip() and spoken.strip() in narration_text
+                    )
                     if spoken.strip() and quote_key not in seen_spoken_quotes:
                         seen_spoken_quotes.add(quote_key)
-                        spoken_segments.append(
-                            {
-                                "beat_id": beat.beat_id,
-                                "kind": "spoken_quote",
-                                "text": spoken,
-                            }
-                        )
-                        words += len(WORD_RE.findall(spoken))
+                        if not narration_contains_spoken:
+                            spoken_segments.append(
+                                {
+                                    "beat_id": beat.beat_id,
+                                    "kind": "spoken_quote",
+                                    "text": spoken,
+                                }
+                            )
+                            words += len(WORD_RE.findall(spoken))
                     elif spoken.strip():
                         duplicate_spoken_quotes.append(
                             {
@@ -982,8 +1009,8 @@ def _spoken_word_bounds(context: ScriptContext, profile: dict[str, Any]) -> tupl
         - float(profile["pause_seconds_estimate"])
         - float(profile["quote_hold_seconds_estimate"]),
     )
-    expected_words_low = int(speech_budget_seconds * (110 / 60))
-    expected_words_high = int(speech_budget_seconds * (130 / 60))
+    expected_words_low = int(speech_budget_seconds * (125 / 60))
+    expected_words_high = int(speech_budget_seconds * (145 / 60))
     return expected_words_low, expected_words_high
 
 
@@ -1133,6 +1160,28 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
                         message=f"{beat.beat_id} spoken quote needs a verified translation",
                     )
                 )
+            if q.spoken_quote and ev.english_translation:
+                spoken_text = (
+                    ev.english_translation
+                    if q.translation_excerpt_spec == "full"
+                    else q.translation_excerpt_spec.exact_substring
+                )
+                narration_has_direct_quote = any(ch in beat.narration for ch in ['"', "“", "”"])
+                if (
+                    narration_has_direct_quote
+                    and spoken_text.strip()
+                    and spoken_text.strip() not in beat.narration
+                ):
+                    issues.append(
+                        ScriptIssue(
+                            severity="fatal",
+                            code="spoken_quote_not_verbatim_in_narration",
+                            message=(
+                                f"{beat.beat_id} includes a direct quote in narration that does "
+                                "not match the verified spoken quote text"
+                            ),
+                        )
+                    )
             if not (ev.source_url and ev.translation_license):
                 issues.append(
                     ScriptIssue(
@@ -1216,9 +1265,14 @@ def hydrate_script_quotes(draft: ScriptDraft, context: ScriptContext) -> dict[st
         spoken_quote_deduplicated = False
         if reveal.get("spoken_quote"):
             key = (evidence_id, (english_excerpt or "").strip())
+            narration_text = str(beat.get("narration") or "")
+            narration_contains_spoken = bool(key[1] and key[1] in narration_text)
             if key[1] and key not in seen_spoken_quotes:
                 seen_spoken_quotes.add(key)
-                spoken_quote_text = english_excerpt
+                if not narration_contains_spoken:
+                    spoken_quote_text = english_excerpt
+                else:
+                    spoken_quote_deduplicated = True
             elif key[1]:
                 spoken_quote_deduplicated = True
         beat["hydrated_quote"] = {

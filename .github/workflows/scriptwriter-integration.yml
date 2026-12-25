@@ -109,15 +109,67 @@ jobs:
             echo "Unsupported provider: ${{ inputs.provider }}"
             exit 1
           fi
-          uv run python scripts/demo_scriptwriter.py \
-            --llm "${{ inputs.provider }}" \
-            --model "${{ inputs.model }}" \
-            --research-index m2-input/index.jsonl \
-            --episode-selection "${{ inputs.episode_selection }}" \
-            --m2-run-id "${{ inputs.m2_run_id }}" \
-            --target-seconds "${{ inputs.target_seconds }}" \
-            --authorize-paid-calls \
-            --out runs
+          python - <<'PY' > m2-input/selected_revisions.txt
+          import json
+          from pathlib import Path
+
+          base = Path("m2-input")
+          idx = base / "index.jsonl"
+          selection = "${{ inputs.episode_selection }}"
+          need = {"gita", "katha"} if selection == "both" else {selection}
+          selected = {}
+          entries = [json.loads(line) for line in idx.read_text(encoding="utf-8").splitlines() if line.strip()]
+          for row in reversed(entries):
+              rel = str(row.get("path") or "").strip()
+              if not rel:
+                  continue
+              rev_dir = (base / rel).resolve()
+              evidence_path = rev_dir / "attempts" / "research-01" / "evidence.json"
+              if not evidence_path.exists():
+                  continue
+              evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+              loci = [str(x.get("locus") or "") for x in (evidence.get("evidence") or []) if isinstance(x, dict)]
+              probe = " ".join(
+                  [
+                      str(row.get("question") or ""),
+                      str(evidence.get("question") or ""),
+                      str((evidence.get("scriptwriter_handoff") or {}).get("topic") or ""),
+                  ]
+              ).lower()
+              if "gita" in probe or any(l.startswith("bg:") for l in loci):
+                  family = "gita"
+              elif "katha" in probe or "upanishad" in probe or any(l.startswith("up:katha.") for l in loci):
+                  family = "katha"
+              else:
+                  family = "unknown"
+              if selection != "all" and family not in need:
+                  continue
+              if family in selected:
+                  continue
+              selected[family] = str(rev_dir)
+              if selection != "all" and need.issubset(selected.keys()):
+                  break
+          if selection != "all":
+              missing = sorted(need - set(selected.keys()))
+              if missing:
+                  raise SystemExit(f"Missing requested episodes: {', '.join(missing)}")
+          if not selected:
+              raise SystemExit("No matching episodes found in M2 index.jsonl")
+          for key in ("gita", "katha", "unknown"):
+              if key in selected:
+                  print(selected[key])
+          PY
+          while IFS= read -r revision_dir; do
+            [ -n "$revision_dir" ] || continue
+            uv run python scripts/demo_scriptwriter.py \
+              --llm "${{ inputs.provider }}" \
+              --model "${{ inputs.model }}" \
+              --research-revision "$revision_dir" \
+              --m2-run-id "${{ inputs.m2_run_id }}" \
+              --target-seconds "${{ inputs.target_seconds }}" \
+              --authorize-paid-calls \
+              --out runs
+          done < m2-input/selected_revisions.txt
       - name: Upload M3 run artifacts
         if: always()
         uses: actions/upload-artifact@v4
