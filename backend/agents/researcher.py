@@ -14,7 +14,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -207,6 +207,27 @@ class QuestionAssessment(BaseModel):
     notes: str = Field(default="", max_length=1000)
 
 
+class _PackageClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    claim: str = Field(min_length=3, max_length=400)
+    receipt_ids: list[Annotated[str, Field(pattern=RECEIPT_ID.pattern)]] = Field(
+        default_factory=list, max_length=6
+    )
+    rationale: str = Field(min_length=3, max_length=500)
+
+
+class PackageAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    readiness: Literal["ready_for_scripting", "partial_needs_review", "partial_budget_limited"]
+    central_question_supported: bool
+    essential_claims_supported: bool
+    essential_missing_claims: list[str] = Field(default_factory=list, max_length=8)
+    nonessential_gaps: list[str] = Field(default_factory=list, max_length=8)
+    claims: list[_PackageClaim] = Field(default_factory=list, max_length=12)
+    confidence: float = Field(ge=0.0, le=1.0)
+    notes: str = Field(default="", max_length=1200)
+
+
 class ResearchFailed(Exception):
     """Research could not run (e.g. Visvarupa unavailable). Never produce unsourced output."""
 
@@ -237,6 +258,11 @@ class ResearchResult:
     rounds: int
     tool_calls: int
     budget_exhausted: bool
+    attempted_tool_calls: int = 0
+    live_tool_calls: int = 0
+    cache_hits: int = 0
+    local_lookup_calls: int = 0
+    refused_tool_calls: int = 0
     usage: Usage = field(default_factory=Usage)
     transcript: list[Message] = field(default_factory=list)
     assessments: list[dict[str, Any]] = field(default_factory=list)
@@ -245,6 +271,7 @@ class ResearchResult:
     topic: str = ""
     angle: str = ""
     target_seconds: int = 0
+    package_assessment: dict[str, Any] = field(default_factory=dict)
 
     def evidence_document(self) -> dict[str, Any]:
         handoff_questions: list[dict[str, Any]] = []
@@ -271,11 +298,23 @@ class ResearchResult:
                         "rationale": sup.get("rationale"),
                     }
                 )
+        curated_claims = self.package_assessment.get("claims") or []
+        if curated_claims:
+            claim_map = [
+                {
+                    "claim": row.get("claim"),
+                    "receipt_ids": row.get("receipt_ids", []),
+                    "rationale": row.get("rationale"),
+                }
+                for row in curated_claims
+            ]
         readiness = (
             "ready_for_scripting"
             if self.sufficient
             else ("partial_budget_limited" if self.budget_exhausted else "partial_needs_review")
         )
+        if self.package_assessment.get("readiness"):
+            readiness = str(self.package_assessment["readiness"])
         return {
             "sufficient": self.sufficient,
             "notes": self.notes,
@@ -285,9 +324,15 @@ class ResearchResult:
                 "rounds": self.rounds,
                 "tool_calls": self.tool_calls,
                 "exhausted": self.budget_exhausted,
+                "attempted_tool_calls": self.attempted_tool_calls,
+                "live_mcp_calls": self.live_tool_calls,
+                "cache_hits": self.cache_hits,
+                "local_lookup_calls": self.local_lookup_calls,
+                "refused_tool_calls": self.refused_tool_calls,
             },
             "llm_usage": vars(self.usage),
             "assessments": self.assessments,
+            "package_assessment": self.package_assessment,
             "research_archive": {
                 "original_question": self.original_question,
                 "topic": self.topic,
@@ -304,6 +349,10 @@ class ResearchResult:
                 "claim_to_evidence": claim_map,
                 "verified_evidence_ids": [e.evidence_id for e in self.evidence],
                 "readiness": readiness,
+                "essential_missing_claims": self.package_assessment.get(
+                    "essential_missing_claims", []
+                ),
+                "nonessential_gaps": self.package_assessment.get("nonessential_gaps", []),
             },
         }
 
@@ -378,16 +427,25 @@ class ResearchAgent:
         )
         self._limits = limits
         self.usage = Usage()
+        self._llm_usage_baseline = self._extract_llm_usage()
         self._seen_calls: dict[str, ToolReceipt] = {}
         self._empty_search_signatures: dict[str, int] = {}
         self._episode_registry = self._candidate_registry()
         self._retrieved_verses: dict[str, str] = {}
         self._call_outcomes: dict[str, str] = {}
+        self._evidence_cache_by_receipt: dict[str, EvidenceRecord] = {}
+        self._shared_findings: list[dict[str, Any]] = []
 
     async def _complete(self, messages: list[Message], **kwargs: Any) -> LlmResponse:
         response = await self._llm.complete(messages, **kwargs)
         self.usage.add(response.usage)
         return response
+
+    def _extract_llm_usage(self) -> Usage:
+        usage = getattr(self._llm, "usage", None)
+        if isinstance(usage, Usage):
+            return Usage(usage.calls, usage.input_tokens, usage.output_tokens)
+        return Usage()
 
     def _format_tools_for_prompt(self) -> str:
         return "\n".join(
@@ -480,15 +538,31 @@ class ResearchAgent:
         return name + json.dumps(normalized, sort_keys=True, ensure_ascii=False)
 
     def _llm_tokens_used(self) -> int:
+        global_usage = self._extract_llm_usage()
+        if global_usage.calls > 0:
+            return global_usage.input_tokens + global_usage.output_tokens
         return self.usage.input_tokens + self.usage.output_tokens
 
     def _remaining_llm_budget(self) -> dict[str, int]:
-        used_tokens = self._llm_tokens_used()
+        global_usage = self._extract_llm_usage()
+        baseline = self._llm_usage_baseline
+        if global_usage.calls > 0:
+            used_calls = global_usage.calls
+            used_tokens = global_usage.input_tokens + global_usage.output_tokens
+            baseline_calls = baseline.calls
+            baseline_tokens = baseline.input_tokens + baseline.output_tokens
+        else:
+            used_calls = self.usage.calls
+            used_tokens = self._llm_tokens_used()
+            baseline_calls = 0
+            baseline_tokens = 0
         return {
-            "calls_remaining": max(0, self._limits.max_llm_calls - self.usage.calls),
+            "calls_remaining": max(0, self._limits.max_llm_calls - used_calls),
             "tokens_remaining": max(0, self._limits.max_llm_total_tokens - used_tokens),
-            "calls_used": self.usage.calls,
+            "calls_used": used_calls,
             "tokens_used": used_tokens,
+            "calls_used_before_research": baseline_calls,
+            "tokens_used_before_research": baseline_tokens,
         }
 
     def _estimated_input_tokens(
@@ -557,16 +631,59 @@ class ResearchAgent:
         self, rq: ResearchPlan.ResearchQuestion, q_report: dict[str, Any]
     ) -> str:
         budget = self._remaining_llm_budget()
+        reused_evidence = self._existing_evidence_snapshot()
         return "Turn context:\n" + json.dumps(
             {
                 "objective": {"id": rq.id, "text": rq.objective},
                 "budget": budget,
                 "registry": self._registry_snapshot(),
+                "already_fetched_loci": [row["locus"] for row in reused_evidence],
+                "reused_evidence": reused_evidence,
+                "grounded_findings": self._shared_findings[-6:],
                 "known_search_terms": q_report.get("search_terms", []),
                 "known_lookup_queries": q_report.get("lookup_queries", []),
             },
             ensure_ascii=False,
         )
+
+    @staticmethod
+    def _objective_tokens(text: str) -> set[str]:
+        return {tok for tok in re.findall(r"[a-z0-9]{3,}", text.lower())}
+
+    def _existing_evidence_snapshot(self) -> list[dict[str, str]]:
+        out: list[dict[str, str]] = []
+        for locus, rid in sorted(self._retrieved_verses.items()):
+            record = self._evidence_cache_by_receipt.get(rid)
+            if not record:
+                continue
+            out.append(
+                {
+                    "receipt_id": rid,
+                    "locus": locus,
+                    "work": record.work,
+                    "quote": (record.english_translation or record.original_text or "")[:320],
+                }
+            )
+        return out[:8]
+
+    def _objective_precovered(
+        self,
+        objective: str,
+        answered_objectives: list[dict[str, Any]],
+    ) -> bool:
+        tokens = self._objective_tokens(objective)
+        if not tokens:
+            return False
+        if not self._existing_evidence_snapshot():
+            return False
+        for item in answered_objectives:
+            prev = self._objective_tokens(str(item.get("objective", "")))
+            if not prev:
+                continue
+            overlap = len(tokens & prev) / max(1, len(tokens | prev))
+            if overlap >= 0.45:
+                return True
+        return False
 
     def _extract_candidates(self, result: ToolCallResult) -> list[dict[str, str]]:
         candidates: list[dict[str, str]] = []
@@ -746,6 +863,141 @@ class ResearchAgent:
             notes="[harness] invalid question assessment",
         )
 
+    def _objective_priority(self, plan: ResearchPlan) -> dict[str, str]:
+        seen: list[tuple[str, set[str]]] = []
+        priorities: dict[str, str] = {}
+        for rq in plan.research_questions:
+            tokens = self._objective_tokens(rq.objective)
+            overlap = 0.0
+            for _, prev_tokens in seen:
+                common = len(tokens & prev_tokens)
+                union = len(tokens | prev_tokens)
+                score = common / max(1, union)
+                overlap = max(overlap, score)
+            priorities[rq.id] = "supplementary" if overlap >= 0.5 else "essential"
+            seen.append((rq.id, tokens))
+        return priorities
+
+    async def _assess_package(
+        self,
+        *,
+        plan: ResearchPlan,
+        original_question: str,
+        assessments: list[dict[str, Any]],
+        question_reports: list[dict[str, Any]],
+        evidence: list[EvidenceRecord],
+        budget_exhausted: bool,
+    ) -> PackageAssessment:
+        priority = self._objective_priority(plan)
+        schema = ("package_assessment", strict_json_schema(PackageAssessment))
+        prompt = {
+            "task": "Assess whole research package for script readiness",
+            "original_question": original_question,
+            "topic": plan.topic,
+            "angle": plan.angle,
+            "target_seconds": plan.target_seconds,
+            "objective_priority": priority,
+            "budget_exhausted": budget_exhausted,
+            "question_assessments": assessments,
+            "question_findings": [
+                {
+                    "question_id": row.get("question_id"),
+                    "objective": row.get("objective"),
+                    "findings": row.get("assistant_findings", []),
+                    "skipped_leads": row.get("skipped_leads", []),
+                }
+                for row in question_reports
+            ],
+            "verified_evidence": [
+                {
+                    "evidence_id": e.evidence_id,
+                    "receipt_id": e.receipt_id,
+                    "locus": e.locus,
+                    "work": e.work,
+                    "quote": (e.english_translation or e.original_text or ""),
+                    "translator": e.translator,
+                    "status": e.verification_status,
+                }
+                for e in evidence
+            ],
+            "rules": [
+                "Judge package-level coverage of central question and angle.",
+                "Do not fail solely because budget is exhausted or an objective was not executed.",
+                "Treat non-overlapping objectives as essential unless marked supplementary.",
+                "Interpretive claims must be grounded in cited passages, not quote presence alone.",
+            ],
+        }
+        messages: list[Message] = [
+            {
+                "role": "system",
+                "content": (
+                    "You are the finalization assessor. Output only schema-valid JSON. "
+                    "No tool calls."
+                ),
+            },
+            {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)},
+        ]
+        if not self._can_make_model_call(
+            messages=messages,
+            response_schema=schema,
+            estimated_output_tokens=self._limits.estimated_finalization_output_tokens,
+            preserve_finalization_reserve=False,
+        ):
+            return PackageAssessment(
+                readiness="partial_budget_limited",
+                central_question_supported=False,
+                essential_claims_supported=False,
+                essential_missing_claims=["Finalization assessment budget unavailable"],
+                nonessential_gaps=[],
+                claims=[],
+                confidence=0.0,
+                notes="Final package assessment skipped because reserved budget was unavailable.",
+            )
+        try:
+            response = await self._complete(
+                messages,
+                response_schema=schema,
+                max_output_tokens=self._limits.estimated_finalization_output_tokens,
+            )
+            return PackageAssessment.model_validate_json(response.content or "")
+        except (LlmBudgetExceeded, LlmError, ValidationError):
+            answered = [a for a in assessments if a.get("status") == "answered"]
+            has_quote = any(e.verification_status == "verified_quote" for e in evidence)
+            essential_answered = all(
+                any(
+                    a.get("question_id") == rq.id and a.get("status") == "answered"
+                    for a in answered
+                )
+                for rq in plan.research_questions
+                if priority.get(rq.id) == "essential"
+            )
+            return PackageAssessment(
+                readiness=(
+                    "ready_for_scripting"
+                    if has_quote and essential_answered
+                    else ("partial_budget_limited" if budget_exhausted else "partial_needs_review")
+                ),
+                central_question_supported=has_quote and essential_answered,
+                essential_claims_supported=essential_answered,
+                essential_missing_claims=(
+                    []
+                    if essential_answered
+                    else [
+                        rq.objective
+                        for rq in plan.research_questions
+                        if priority.get(rq.id) == "essential"
+                        and not any(
+                            a.get("question_id") == rq.id and a.get("status") == "answered"
+                            for a in answered
+                        )
+                    ]
+                ),
+                nonessential_gaps=[],
+                claims=[],
+                confidence=0.4 if has_quote else 0.1,
+                notes="Fallback package assessment due to assessor failure.",
+            )
+
     async def _context_for_question(
         self,
         objective: str,
@@ -769,8 +1021,13 @@ class ResearchAgent:
         question_reports: list[dict[str, Any]] = []
         selected_receipts: list[str] = []
         calls_used = rounds = 0
+        attempted_tool_calls = 0
+        live_tool_calls = 0
+        cache_hits = 0
+        local_lookup_calls = 0
+        refused_tool_calls = 0
         budget_exhausted = False
-        completed_questions = 0
+        answered_objectives: list[dict[str, Any]] = []
         prompt_tools = self._format_tools_for_prompt()
         question_count = max(1, len(plan.research_questions))
         total_tool_budget = min(
@@ -836,9 +1093,15 @@ class ResearchAgent:
                 "assistant_findings": [],
                 "model_turns": [],
                 "skipped_leads": [],
+                "objective_precheck": {},
+                "attempted_tool_calls": 0,
+                "live_mcp_calls": 0,
+                "cache_hits": 0,
+                "refusals": 0,
             }
             discovered_loci: set[str] = set()
             fetched_loci: set[str] = set(self._retrieved_verses)
+            no_progress_turns = 0
             q_assessment = QuestionAssessment(
                 question_id=rq.id,
                 resolved=False,
@@ -850,6 +1113,46 @@ class ResearchAgent:
                 confidence_coverage=0.0,
                 notes="",
             )
+            precovered = self._objective_precovered(rq.objective, answered_objectives)
+            q_report["objective_precheck"] = {
+                "precovered_from_existing_evidence": precovered,
+                "remaining_budget": self._remaining_llm_budget(),
+                "remaining_leads": sorted(discovered_loci - fetched_loci),
+            }
+            if precovered:
+                q_messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "This objective appears to overlap with already fetched evidence. "
+                            "Assess using existing evidence first; only request new retrieval if "
+                            "a specific unresolved claim remains."
+                        ),
+                    }
+                )
+                q_assessment = await self._assess_question(
+                    rq.id, q_messages, self._limits.max_evidence
+                )
+                q_report["model_turns"].append(
+                    {
+                        "phase": "assessment",
+                        "status": q_assessment.status,
+                        "reason": "objective precheck marked as covered by existing evidence",
+                        "supports": [s.receipt_id for s in q_assessment.supports],
+                    }
+                )
+                if q_assessment.resolved:
+                    assessments.append(q_assessment.model_dump(mode="json"))
+                    for sup in q_assessment.supports:
+                        selected_receipts.append(sup.receipt_id)
+                    if q_assessment.status == "answered" and q_assessment.supports:
+                        answered_objectives.append(
+                            {"question_id": rq.id, "objective": rq.objective}
+                        )
+                    q_report["assessment"] = q_assessment.model_dump(mode="json")
+                    question_reports.append(q_report)
+                    all_messages.extend(q_messages)
+                    continue
             while (
                 rounds < self._limits.max_rounds
                 and calls_used < total_tool_budget
@@ -923,6 +1226,7 @@ class ResearchAgent:
                 if response.content and not response.tool_calls:
                     q_report["assistant_findings"].append(response.content.strip()[:4000])
                 if not response.tool_calls:
+                    no_progress_turns = 0
                     first_discovery_turn = False
                     try:
                         parsed = QuestionAssessment.model_validate_json(response.content or "")
@@ -989,7 +1293,12 @@ class ResearchAgent:
                     )
                     continue
 
+                turn_attempted_calls = 0
+                turn_no_progress = True
                 for call in response.tool_calls:
+                    turn_attempted_calls += 1
+                    attempted_tool_calls += 1
+                    q_report["attempted_tool_calls"] += 1
                     if first_discovery_turn and call.name != "lookup_entities":
                         q_messages.append(
                             tool_result_message(
@@ -1005,8 +1314,11 @@ class ResearchAgent:
                                 "is_error": True,
                                 "latency_ms": None,
                                 "candidate_types": [],
+                                "status": "refused",
                             }
                         )
+                        refused_tool_calls += 1
+                        q_report["refusals"] += 1
                         continue
                     if (
                         calls_used >= total_tool_budget
@@ -1016,6 +1328,8 @@ class ResearchAgent:
                         q_messages.append(
                             tool_result_message(call.id, "Refused: research tool budget exhausted.")
                         )
+                        refused_tool_calls += 1
+                        q_report["refusals"] += 1
                         break
                     (
                         text,
@@ -1056,11 +1370,25 @@ class ResearchAgent:
                             ),
                         }
                     )
+                    if call_name == "lookup_entities":
+                        local_lookup_calls += 1
+                        turn_no_progress = False
+                    if executed:
+                        live_tool_calls += 1
+                        q_report["live_mcp_calls"] += 1
+                        turn_no_progress = False
+                    elif receipt is not None:
+                        cache_hits += 1
+                        q_report["cache_hits"] += 1
+                    elif call_error:
+                        refused_tool_calls += 1
+                        q_report["refusals"] += 1
                     if call_name == "get_verse" and receipt and not receipt.is_tool_error:
                         locus = str(call_args.get("locus", "")).strip()
                         if locus:
                             fetched_loci.add(locus)
                             self._retrieved_verses.setdefault(locus, receipt.receipt_id)
+                            await self._cache_evidence_from_receipt(receipt)
                     if call_name == "search_canon":
                         query = str(call_args.get("query", "")).strip()
                         if query:
@@ -1069,6 +1397,23 @@ class ResearchAgent:
                         query = str(call_args.get("query", "")).strip()
                         if query:
                             q_report["lookup_queries"].append(query)
+                if turn_attempted_calls > 0 and turn_no_progress:
+                    no_progress_turns += 1
+                else:
+                    no_progress_turns = 0
+                if no_progress_turns >= 2:
+                    q_assessment = await self._assess_question(
+                        rq.id, q_messages, self._limits.max_evidence
+                    )
+                    q_report["model_turns"].append(
+                        {
+                            "phase": "assessment",
+                            "status": q_assessment.status,
+                            "reason": "bounded no-progress turns reached",
+                            "supports": [s.receipt_id for s in q_assessment.supports],
+                        }
+                    )
+                    break
                 first_discovery_turn = False
             if (
                 rounds >= self._limits.max_rounds
@@ -1085,7 +1430,7 @@ class ResearchAgent:
             for sup in q_assessment.supports:
                 selected_receipts.append(sup.receipt_id)
             if q_assessment.status == "answered" and q_assessment.supports:
-                completed_questions += 1
+                answered_objectives.append({"question_id": rq.id, "objective": rq.objective})
             pending_leads = sorted(discovered_loci - fetched_loci)
             if pending_leads:
                 reason = (
@@ -1100,6 +1445,15 @@ class ResearchAgent:
             q_report["search_terms"] = list(dict.fromkeys(q_report["search_terms"]))
             q_report["lookup_queries"] = list(dict.fromkeys(q_report["lookup_queries"]))
             question_reports.append(q_report)
+            self._shared_findings.append(
+                {
+                    "question_id": rq.id,
+                    "objective": rq.objective,
+                    "status": q_assessment.status,
+                    "supports": [s.receipt_id for s in q_assessment.supports],
+                    "findings": q_report.get("assistant_findings", [])[-2:],
+                }
+            )
             all_messages.extend(q_messages)
 
         if not selected_receipts and budget_exhausted:
@@ -1119,28 +1473,27 @@ class ResearchAgent:
                         }
                     )
 
-        has_quote = any(e.verification_status == "verified_quote" for e in evidence)
-        essential_count = len(plan.research_questions)
-        sufficient = completed_questions >= essential_count and has_quote and not budget_exhausted
-        assessed_supports = sum(
-            len(a.get("supports", [])) for a in assessments if a.get("status") == "answered"
+        package_assessment = await self._assess_package(
+            plan=plan,
+            original_question=original_question or plan.topic,
+            assessments=assessments,
+            question_reports=question_reports,
+            evidence=evidence,
+            budget_exhausted=budget_exhausted,
         )
-        if plan.target_seconds >= 120 and len(evidence) < 2 and assessed_supports < 2:
-            sufficient = False
+        has_quote = any(e.verification_status == "verified_quote" for e in evidence)
+        sufficient = (
+            package_assessment.readiness == "ready_for_scripting"
+            and package_assessment.central_question_supported
+            and package_assessment.essential_claims_supported
+        )
         notes: list[str] = []
         if not has_quote:
             notes.append("[harness] No verified quotation was found.")
-        if completed_questions < essential_count:
-            notes.append(
-                "[harness] Only "
-                f"{completed_questions}/{essential_count} objectives were adequately answered."
-            )
         if budget_exhausted:
-            notes.append("[harness] Research budget exhausted; marked insufficient.")
-        if plan.target_seconds >= 120 and len(evidence) < 2 and assessed_supports < 2:
-            notes.append(
-                "[harness] Evidence breadth is too narrow for the configured episode duration."
-            )
+            notes.append("[harness] Research budget exhausted during discovery.")
+        if package_assessment.notes:
+            notes.append(package_assessment.notes)
         return ResearchResult(
             evidence=evidence,
             rejected=rejected,
@@ -1150,6 +1503,11 @@ class ResearchAgent:
             rounds=rounds,
             tool_calls=calls_used,
             budget_exhausted=budget_exhausted,
+            attempted_tool_calls=attempted_tool_calls,
+            live_tool_calls=live_tool_calls,
+            cache_hits=cache_hits,
+            local_lookup_calls=local_lookup_calls,
+            refused_tool_calls=refused_tool_calls,
             usage=self.usage,
             transcript=all_messages,
             assessments=assessments,
@@ -1158,6 +1516,7 @@ class ResearchAgent:
             topic=plan.topic,
             angle=plan.angle,
             target_seconds=plan.target_seconds,
+            package_assessment=package_assessment.model_dump(mode="json"),
         )
 
     async def _execute(
@@ -1281,9 +1640,10 @@ class ResearchAgent:
                 )
         if call.name == "get_entity_network":
             entity_id = str(validated.get("entity_id", "")).strip()
-            if entity_id not in registry["entity_id"] and not ENTITY_ID_RE.fullmatch(entity_id):
+            if entity_id not in registry["entity_id"]:
                 return (
-                    "Refused: get_entity_network requires a discovered or valid entity id.",
+                    "Refused: get_entity_network requires a discovered entity id from trusted "
+                    "results.",
                     False,
                     None,
                     [],
@@ -1315,14 +1675,10 @@ class ResearchAgent:
                     validated,
                     True,
                 )
-            if (
-                ":hub/" not in concept
-                and ":concept/" not in concept
-                and not concept.startswith("canon:")
-            ):
+            if ":hub/" not in concept and not concept.startswith("canon:"):
                 return (
-                    "Refused: unsupported compare_concept call; "
-                    "value is not a resolved hub/concept id.",
+                    "Refused: compare_concept requires a discovered cross-text hub/canonical "
+                    "concept identifier.",
                     False,
                     None,
                     [],
@@ -1334,6 +1690,18 @@ class ResearchAgent:
             qid = str(validated.get("query_or_id", "")).strip()
             token_count = len(qid.split())
             discovered_chain = qid in registry["karma_chain"]
+            is_chain_like = "chain-" in qid
+            if is_chain_like and not discovered_chain:
+                return (
+                    "Refused: trace_karma_chain chain id must come from discovered trusted "
+                    "results.",
+                    False,
+                    None,
+                    [],
+                    call.name,
+                    validated,
+                    True,
+                )
             if not discovered_chain and token_count > 3:
                 return (
                     "Refused: trace_karma_chain requires a discovered chain id "
@@ -1365,9 +1733,10 @@ class ResearchAgent:
                 )
         if call.name == "get_verse":
             locus = str(validated.get("locus", "")).strip()
-            if not LOCUS_RE.fullmatch(locus):
+            known_loci = registry["verse_locus"] | set(self._retrieved_verses)
+            if not LOCUS_RE.fullmatch(locus) or locus not in known_loci:
                 return (
-                    "Refused: get_verse requires a valid exact verse locus.",
+                    "Refused: get_verse requires a previously discovered exact verse locus.",
                     False,
                     None,
                     [],
@@ -1480,6 +1849,18 @@ class ResearchAgent:
             seen_loci.add(record.locus)
             evidence.append(record)
         return evidence, rejected
+
+    async def _cache_evidence_from_receipt(self, receipt: ToolReceipt) -> None:
+        if receipt.tool_name != "get_verse" or receipt.is_tool_error:
+            return
+        if receipt.receipt_id in self._evidence_cache_by_receipt:
+            return
+        raw = await self._ledger.raw_bytes(receipt)
+        try:
+            probe = evidence_from_verse("E00", receipt, raw)
+        except EvidenceRejected:
+            return
+        self._evidence_cache_by_receipt[receipt.receipt_id] = probe
 
 
 async def persist_research(

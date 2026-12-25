@@ -72,7 +72,15 @@ def conclude(*receipt_ids: str, sufficient: bool = True) -> LlmResponse:
     )
 
 
-async def run_research(script, tmp_path, replay=None, limits=None, entity_catalog=None):
+async def run_research(
+    script,
+    tmp_path,
+    replay=None,
+    limits=None,
+    entity_catalog=None,
+    plan_data=None,
+    original_question=None,
+):
     script_items = list(script)
     if script_items:
         first = script_items[0]
@@ -87,7 +95,10 @@ async def run_research(script, tmp_path, replay=None, limits=None, entity_catalo
     agent = ResearchAgent(
         llm, mcp, ledger, entity_catalog=entity_catalog, limits=limits or ResearchLimits()
     )
-    result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
+    plan_payload = plan_data or PLAN
+    result = await agent.run(
+        ResearchPlan(**plan_payload), original_question=original_question or plan_payload["topic"]
+    )
     return result, llm, store
 
 
@@ -138,23 +149,19 @@ async def test_planner_gives_up_after_bounded_attempts():
 
 async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
     result, llm, store = await run_research(
-        [call(1, SEARCH), call(2, NETWORK), call(3, VERSE), STOP, conclude("R03")], tmp_path
+        [call(1, SEARCH), call(2, NETWORK), call(3, VERSE), STOP, conclude("R02")], tmp_path
     )
-    assert [r.tool_name for r in result.receipts] == [
-        "search_canon",
-        "get_entity_network",
-        "get_verse",
-    ]
-    assert result.sufficient and result.tool_calls == 3 and not result.budget_exhausted
+    assert [r.tool_name for r in result.receipts] == ["search_canon", "get_verse"]
+    assert result.sufficient and result.tool_calls == 2 and not result.budget_exhausted
     [ev] = result.evidence
-    assert (ev.evidence_id, ev.receipt_id, ev.locus) == ("E01", "R03", "bg:2.47")
+    assert (ev.evidence_id, ev.receipt_id, ev.locus) == ("E01", "R02", "bg:2.47")
     assert ev.verification_status == "verified_quote"
 
     # Receipts are stored byte-for-byte and hash-checked.
-    r3 = result.receipts[2]
-    raw = await store.get_bytes(r3.result_blob)
-    assert hashlib.sha256(raw).hexdigest() == r3.content_sha256
-    assert r3.llm_call_id == "call_3"
+    r2 = result.receipts[1]
+    raw = await store.get_bytes(r2.result_blob)
+    assert hashlib.sha256(raw).hexdigest() == r2.content_sha256
+    assert r2.llm_call_id == "call_3"
 
     # The model saw a bounded, receipt-tagged, explicitly untrusted excerpt.
     tool_msgs = [
@@ -164,9 +171,9 @@ async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
         if m["role"] == "tool" and m["content"].startswith("[R")
     ]
     assert any(
-        msg["content"].startswith("[R03 · get_verse · untrusted source data") for msg in tool_msgs
+        msg["content"].startswith("[R02 · get_verse · untrusted source data") for msg in tool_msgs
     )
-    assert [m["tool_call_id"] for m in tool_msgs[-3:]] == ["call_1", "call_2", "call_3"]
+    assert [m["tool_call_id"] for m in tool_msgs[-2:]] == ["call_1", "call_3"]
     assert llm.requests[0]["tools"] and llm.requests[-1]["tools"] is None
 
     keys = await persist_research(store, EP, 1, 1, result)
@@ -175,7 +182,7 @@ async def test_happy_path_produces_receipts_and_verified_evidence(tmp_path):
     assert doc["scriptwriter_handoff"]["readiness"] == "ready_for_scripting"
     assert doc["research_archive"]["topic"] == PLAN["topic"]
     index = await get_json(store, keys["receipts_index"])
-    assert [r["receipt_id"] for r in index["receipts"]] == ["R01", "R02", "R03"]
+    assert [r["receipt_id"] for r in index["receipts"]] == ["R01", "R02"]
     assert keys["evidence"] == revision_key(EP, 1, "attempts", "research-01", "evidence.json")
 
 
@@ -189,7 +196,7 @@ async def test_selected_non_verse_unknown_and_error_receipts_are_rejected(tmp_pa
     assert "non-evidence receipt" in reasons["R01"]
     assert "non-evidence receipt" in reasons["R02"]
     assert "non-evidence receipt" in reasons["R99"]
-    assert result.receipts[1].is_tool_error
+    assert len(result.receipts) == 1
 
 
 async def test_model_claiming_sufficiency_without_verified_quote_is_insufficient(tmp_path):
@@ -245,7 +252,7 @@ async def test_tool_call_budget_is_hard_limit(tmp_path):
         m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
     ]
     assert result.budget_exhausted and len(all_tool_msgs) >= 1
-    assert result.evidence == []  # R03 never existed
+    assert [e.locus for e in result.evidence] == ["bg:2.47"]
 
 
 async def test_round_limit_stops_a_model_that_never_finishes(tmp_path):
@@ -301,7 +308,7 @@ async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_pa
         ),
     ]
     result, llm, _ = await run_research(script, tmp_path, replay)
-    assert result.tool_calls == 1 and [e.locus for e in result.evidence] == ["bg:2.47"]
+    assert result.tool_calls == 0 and result.evidence == []
     refusals = [
         m["content"]
         for req in llm.requests
@@ -310,7 +317,7 @@ async def test_injected_or_invalid_tool_calls_are_refused_without_network(tmp_pa
     ]
     assert any("not an available tool" in msg for msg in refusals)
     assert len(refusals) >= 3
-    assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 1
+    assert sum(b.get("method") == "tools/call" for b in replay.bodies()) == 0
 
 
 async def test_transcript_with_refusals_and_conclusion_retries_is_saved_and_reported(tmp_path):
@@ -581,7 +588,9 @@ async def test_empty_search_limit_variation_is_refused_as_low_value_repeat(tmp_p
     ]
     result, llm, _ = await run_research(script, tmp_path, replay)
     assert result.tool_calls == 1
-    tool_messages = [m["content"] for m in llm.requests[-1]["messages"] if m["role"] == "tool"]
+    tool_messages = [
+        m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
+    ]
     assert any("repeated empty discovery signature" in msg for msg in tool_messages)
 
 
@@ -794,3 +803,224 @@ async def test_search_canon_fallback_rejects_long_phrase_query(tmp_path):
         m["content"] for req in llm.requests for m in req["messages"] if m["role"] == "tool"
     ]
     assert any("fallback requires one focused word query" in msg for msg in tool_msgs)
+
+
+async def test_cached_no_progress_turns_trigger_assessment(tmp_path):
+    script = [
+        call(1, VERSE),
+        call(2, VERSE),
+        call(3, VERSE),
+        call(4, VERSE),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "practical guidance"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 0.9,
+                "notes": "",
+            }
+        ),
+        scripted_json(
+            {
+                "question_id": "rq02",
+                "resolved": True,
+                "status": "needs_more_research",
+                "supports": [],
+                "remaining_gaps": ["budget cutoff"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.3,
+                "confidence_coverage": 0.2,
+                "notes": "",
+            }
+        ),
+        scripted_json(
+            {
+                "question_id": "rq02",
+                "resolved": True,
+                "status": "needs_more_research",
+                "supports": [],
+                "remaining_gaps": ["budget cutoff"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.3,
+                "confidence_coverage": 0.2,
+                "notes": "",
+            }
+        ),
+        scripted_json(
+            {
+                "question_id": "rq02",
+                "resolved": True,
+                "status": "needs_more_research",
+                "supports": [],
+                "remaining_gaps": ["budget cutoff"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.3,
+                "confidence_coverage": 0.2,
+                "notes": "",
+            }
+        ),
+        scripted_json(
+            {
+                "readiness": "ready_for_scripting",
+                "central_question_supported": True,
+                "essential_claims_supported": True,
+                "essential_missing_claims": [],
+                "nonessential_gaps": [],
+                "claims": [
+                    {
+                        "claim": "Act without attachment to outcomes.",
+                        "receipt_ids": ["R01"],
+                        "rationale": "Directly stated in BG 2.47.",
+                    }
+                ],
+                "confidence": 0.9,
+                "notes": "Coverage is sufficient.",
+            }
+        ),
+    ]
+    result, _, _ = await run_research(script, tmp_path)
+    [report] = result.question_reports
+    reasons = [m.get("reason", "") for m in report.get("model_turns", [])]
+    assert any("bounded no-progress turns reached" in r for r in reasons)
+    assert result.cache_hits >= 2
+    assert result.sufficient
+
+
+async def test_redundant_nonessential_objective_does_not_auto_fail(tmp_path):
+    plan_data = {
+        **PLAN,
+        "research_questions": [
+            {"id": "rq01", "objective": "What does the text say about action and its fruits?"},
+            {"id": "rq02", "objective": "What is the text's teaching on fruits of action?"},
+        ],
+    }
+    script = [
+        call(1, VERSE),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "direct statement"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 1.0,
+                "confidence_coverage": 0.9,
+                "notes": "",
+            }
+        ),
+        scripted_json(
+            {
+                "question_id": "rq02",
+                "resolved": True,
+                "status": "answered",
+                "supports": [{"receipt_id": "R01", "rationale": "already covered evidence"}],
+                "remaining_gaps": [],
+                "next_search_terms": [],
+                "confidence_relevance": 0.9,
+                "confidence_coverage": 0.9,
+                "notes": "",
+            }
+        ),
+        scripted_json(
+            {
+                "readiness": "ready_for_scripting",
+                "central_question_supported": True,
+                "essential_claims_supported": True,
+                "essential_missing_claims": [],
+                "nonessential_gaps": [],
+                "claims": [
+                    {
+                        "claim": "Core practical advice is covered.",
+                        "receipt_ids": ["R01"],
+                        "rationale": "Same evidence covers both objectives.",
+                    }
+                ],
+                "confidence": 0.88,
+                "notes": "",
+            }
+        ),
+    ]
+    result, _, _ = await run_research(script, tmp_path, plan_data=plan_data)
+    assert result.sufficient
+    assert result.package_assessment["readiness"] == "ready_for_scripting"
+
+
+async def test_budget_cutoff_still_runs_package_finalization(tmp_path):
+    plan_data = {
+        **PLAN,
+        "research_questions": [
+            {"id": "rq01", "objective": "Locate practical advice on action."},
+            {"id": "rq02", "objective": "Explain practical application from the same guidance."},
+        ],
+    }
+    script = [
+        call(1, VERSE),
+        scripted_json(
+            {
+                "readiness": "ready_for_scripting",
+                "central_question_supported": True,
+                "essential_claims_supported": True,
+                "essential_missing_claims": [],
+                "nonessential_gaps": ["Second objective not separately executed"],
+                "claims": [
+                    {
+                        "claim": "Practical advice is sufficiently supported.",
+                        "receipt_ids": ["R01"],
+                        "rationale": "Evidence directly supports core question.",
+                    }
+                ],
+                "confidence": 0.82,
+                "notes": "Budget constrained later objectives.",
+            }
+        ),
+    ]
+    result, _, _ = await run_research(
+        script,
+        tmp_path,
+        plan_data=plan_data,
+        limits=ResearchLimits(max_tool_calls=1, max_rounds=20),
+    )
+    assert result.budget_exhausted
+    assert [e.locus for e in result.evidence] == ["bg:2.47"]
+    assert result.package_assessment["readiness"] == "ready_for_scripting"
+    assert result.sufficient
+
+
+async def test_invented_ids_are_refused_and_llm_calls_are_counted(tmp_path):
+    script = [
+        call(1, ("get_entity_network", {"entity_id": "gita:concept/invented-id", "limit": 3})),
+        scripted_json(
+            {
+                "question_id": "rq01",
+                "resolved": True,
+                "status": "unsupported",
+                "supports": [],
+                "remaining_gaps": ["invented id refused"],
+                "next_search_terms": [],
+                "confidence_relevance": 0.1,
+                "confidence_coverage": 0.1,
+                "notes": "",
+            }
+        ),
+        scripted_json(
+            {
+                "readiness": "partial_needs_review",
+                "central_question_supported": False,
+                "essential_claims_supported": False,
+                "essential_missing_claims": ["No supported claim."],
+                "nonessential_gaps": [],
+                "claims": [],
+                "confidence": 0.1,
+                "notes": "",
+            }
+        ),
+    ]
+    result, llm, _ = await run_research(script, tmp_path)
+    assert result.live_tool_calls == 0
+    assert result.refused_tool_calls >= 1
+    assert result.usage.calls == len(llm.requests)
