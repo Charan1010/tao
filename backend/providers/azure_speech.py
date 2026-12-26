@@ -6,6 +6,7 @@ import io
 import re
 import wave
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -184,44 +185,65 @@ class AzureSpeechSynthesizer:
                 "azure-cognitiveservices-speech is required for live synthesis"
             ) from exc
 
-        speech_config = speechsdk.SpeechConfig(subscription=self._key, region=self._region)
-        speech_config.speech_synthesis_voice_name = self._voice
-        speech_config.set_speech_synthesis_output_format(
-            speechsdk.SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm
-        )
-        audio_config = speechsdk.audio.AudioOutputConfig(use_default_speaker=False)
-        synthesizer = speechsdk.SpeechSynthesizer(
-            speech_config=speech_config,
-            audio_config=audio_config,
-        )
+        try:
+            speech_config = speechsdk.SpeechConfig(subscription=self._key, region=self._region)
+            speech_config.speech_synthesis_voice_name = self._voice
+            speech_config.set_speech_synthesis_output_format(
+                speechsdk.SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm
+            )
+            synthesizer = speechsdk.SpeechSynthesizer(
+                speech_config=speech_config,
+                audio_config=None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise SpeechSynthesisError("Azure Speech initialization failed") from exc
         events: list[SpeechEvent] = []
+        callback_errors: list[str] = []
 
         def _on_bookmark(evt: Any) -> None:
-            events.append(
-                SpeechEvent(
-                    event_type="bookmark",
-                    marker_id=str(getattr(evt, "text", "") or None),
-                    offset_ticks=int(getattr(evt, "audio_offset", 0) or 0),
-                    duration_ticks=None,
+            try:
+                events.append(
+                    SpeechEvent(
+                        event_type="bookmark",
+                        marker_id=str(getattr(evt, "text", "") or None),
+                        offset_ticks=int(getattr(evt, "audio_offset", 0) or 0),
+                        duration_ticks=None,
+                    )
                 )
-            )
+            except Exception as exc:  # noqa: BLE001
+                callback_errors.append(f"bookmark callback: {exc.__class__.__name__}")
 
         def _on_word(evt: Any) -> None:
-            events.append(
-                SpeechEvent(
-                    event_type="word_boundary",
-                    marker_id=None,
-                    offset_ticks=int(getattr(evt, "audio_offset", 0) or 0),
-                    duration_ticks=int(getattr(evt, "duration", 0) or 0),
+            try:
+                events.append(
+                    SpeechEvent(
+                        event_type="word_boundary",
+                        marker_id=None,
+                        offset_ticks=int(getattr(evt, "audio_offset", 0) or 0),
+                        duration_ticks=_duration_to_ticks(getattr(evt, "duration", None)),
+                    )
                 )
-            )
+            except Exception as exc:  # noqa: BLE001
+                callback_errors.append(f"word boundary callback: {exc.__class__.__name__}")
 
-        synthesizer.bookmark_reached.connect(_on_bookmark)
-        synthesizer.synthesis_word_boundary.connect(_on_word)
-        result = synthesizer.speak_ssml_async(ssml).get()
+        try:
+            synthesizer.bookmark_reached.connect(_on_bookmark)
+            synthesizer.synthesis_word_boundary.connect(_on_word)
+        except Exception as exc:  # noqa: BLE001
+            raise SpeechSynthesisError("Azure Speech callback registration failed") from exc
+        try:
+            result = synthesizer.speak_ssml_async(ssml).get()
+        except Exception as exc:  # noqa: BLE001
+            raise SpeechSynthesisError("Azure Speech synthesis invocation failed") from exc
+        if callback_errors:
+            details = "; ".join(callback_errors)
+            raise SpeechSynthesisError(f"Azure Speech callback handling failed: {details}")
         if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
-            details = speechsdk.CancellationDetails(result)
-            detail_text = f"{details.reason} {details.error_details or ''}".strip()
+            try:
+                details = speechsdk.CancellationDetails(result)
+                detail_text = f"{details.reason} {details.error_details or ''}".strip()
+            except Exception:  # noqa: BLE001
+                detail_text = "unknown cancellation details"
             raise SpeechSynthesisError(f"Azure Speech synthesis failed: {detail_text}")
         wav_bytes = bytes(result.audio_data or b"")
         if not wav_bytes:
@@ -249,3 +271,14 @@ _TAG_RE = re.compile(r"<[^>]+>")
 
 def _strip_xml_tags(text: str) -> str:
     return _TAG_RE.sub("", text)
+
+
+def _duration_to_ticks(duration: Any) -> int | None:
+    if duration is None:
+        return None
+    if isinstance(duration, timedelta):
+        return int(round(duration.total_seconds() * 10_000_000))
+    try:
+        return int(duration)
+    except Exception:  # noqa: BLE001
+        return None
