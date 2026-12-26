@@ -627,9 +627,37 @@ async def run_visual_pipeline(
         if cinematic_plan is not None:
             for target in cinematic_plan.material_repairs:
                 aid = target.asset_id
+                # A post-batch replacement must not invalidate the actual bytes
+                # which previously conditioned selected descendants. Preserve the
+                # anchor and surface the unresolved defect instead of claiming
+                # stale-reference continuity (a resumed pass can re-render the chain).
+                dependents = [
+                    other_id
+                    for other_id, asset in assets.items()
+                    if other_id != aid
+                    and other_id in image_data
+                    and any(
+                        ref["asset_id"] == aid and ref["sha256"] == assets[aid]["sha256"]
+                        for ref in asset.get("reference_hashes", [])
+                    )
+                ]
+                if dependents:
+                    sequence_repair_results.append(
+                        {
+                            "asset_id": aid,
+                            "status": "deferred_dependency",
+                            "dependent_asset_ids": dependents,
+                            "reason": target.reason,
+                        }
+                    )
+                    continue
                 if repairs >= limits.max_repairs or attempted_images >= limits.max_images:
                     sequence_repair_results.append(
-                        {"asset_id": aid, "status": "deferred_budget_or_mode"}
+                        {
+                            "asset_id": aid,
+                            "status": "deferred_budget_or_mode",
+                            "reason": target.reason,
+                        }
                     )
                     continue
                 # Keep accepted bytes if a proposed replacement is worse or fails.
@@ -647,7 +675,9 @@ async def run_visual_pipeline(
                     cinematic_changes.extend(changes)
                     sequence_repair_results.append({"asset_id": aid, "status": "replaced"})
                 else:
-                    sequence_repair_results.append({"asset_id": aid, "status": "retained_original"})
+                    sequence_repair_results.append(
+                        {"asset_id": aid, "status": "retained_original", "reason": target.reason}
+                    )
                     plan = previous_plan
                     assets[aid] = previous_asset
                     image_data[aid] = previous_image
@@ -838,7 +868,9 @@ async def run_visual_pipeline(
                 prefix + "/cinematic_final_attempts.json",
                 {"attempts": final_review.attempts},
             )
-            final_sequence_ok = final_review.assessment is not None
+            final_sequence_ok = final_review.assessment is not None and all(
+                item["status"] == "replaced" for item in sequence_repair_results
+            )
             await _save_json(
                 store,
                 prefix + "/cinematic_sequence_manifest.json",

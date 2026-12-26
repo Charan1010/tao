@@ -345,7 +345,7 @@ async def test_fresh_single_workflow_no_prior_with_sequence_repair_and_cap(tmp_p
         ids,
         repairs=[
             {
-                "asset_id": ids[1],
+                "asset_id": ids[-1],
                 "reason": "Improve cut from both neighboring actual images",
                 "revised_image_prompt": "Adjacent-match shot, natural hand, quiet palette.",
             }
@@ -366,9 +366,9 @@ async def test_fresh_single_workflow_no_prior_with_sequence_repair_and_cap(tmp_p
     assert result.report["status"] == "ready_for_review"
     assert result.report["cinematic_first_pass"] is True
     assert result.report["resumed_from_run_id"] is None
-    assert [r.asset_id for r in provider.calls] == [*ids, ids[1]]
+    assert [r.asset_id for r in provider.calls] == [*ids, ids[-1]]
     assert result.report["new_images"] == len(ids) + 1
-    assert result.report["sequence_repairs"] == [{"asset_id": ids[1], "status": "replaced"}]
+    assert result.report["sequence_repairs"] == [{"asset_id": ids[-1], "status": "replaced"}]
     assert f"scene {ids[2]}" in provider.calls[2].prompt
     assert [r.asset_id for r in provider.calls[2].references] == [ids[0], ids[1]]
     assert any(p["type"] == "image_url" for p in director.requests[3]["messages"][1]["content"])
@@ -471,3 +471,47 @@ async def test_scene_adaptation_failure_keeps_validated_global_plan(tmp_path):
     assert [r.asset_id for r in provider.calls] == ids
     assert result.report["status"] == "ready_for_review"
     assert provider.calls[0].prompt.startswith(p["asset_directions"][0]["image_prompt"])
+
+
+@pytest.mark.asyncio
+async def test_post_batch_anchor_repair_does_not_invalidate_selected_descendants(tmp_path):
+    c = measured_fixture()
+    p = anchor_plan(c)
+    ids = [a["asset_id"] for a in c.assets]
+    director = ScriptedLanguageModel(
+        [
+            scripted_json(p),
+            *[scripted_json(scene_response(a)) for a in ids],
+        ]
+    )
+    cues = base_cues(c)
+    first = response_for(
+        cues,
+        ids,
+        repairs=[
+            {
+                "asset_id": ids[0],
+                "reason": "Material anchor defect",
+                "revised_image_prompt": "Replacement with a corrected physical gesture.",
+            }
+        ],
+    )
+    final = response_for(cues, ids)
+    reviewer = ScriptedLanguageModel([scripted_json(first), scripted_json(final)])
+    provider = CountingFixture()
+    result = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path),
+        director=director,
+        provider=provider,
+        review_model=reviewer,
+        limits=VisualLimits(max_images=len(ids) + 1, max_repairs=1),
+        cinematic_refine=True,
+    )
+    assert [r.asset_id for r in provider.calls] == ids
+    deferred = result.report["sequence_repairs"][0]
+    assert deferred["status"] == "deferred_dependency" and ids[1] in deferred["dependent_asset_ids"]
+    assert result.report["status"] == "partial"
+    assert not result.report["cinematic_sequence_review_ready"]
+    selected = result.manifest["assets"]
+    assert selected[1]["reference_hashes"][0]["sha256"] == selected[0]["sha256"]

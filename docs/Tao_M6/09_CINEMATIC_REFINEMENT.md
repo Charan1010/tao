@@ -17,7 +17,10 @@ No M2–M5 edits, no new approved M4 shot IDs or rewriting the audio.
   and record the fallback; actual-image sequence review still runs.
 - Obvious extra limbs, duplicated bodies, impossible object contact and legible generated text
   are quality defects, not just aesthetic scoring preferences. Bounded repair is concrete and
-  targeted; base-image budget is reserved first.
+  targeted; base-image budget is reserved first. Post-batch repair of an anchor that has already
+  physically conditioned selected descendants is deferred and marked needs review, rather than
+  replacing it silently and claiming those descendants match its new bytes. Failed or budget-
+  deferred material repairs preserve the original and remain unresolved in the final manifest.
 - First sequence vision pass sees the actual ordered selected stills, M3 beat purpose and claims,
   M2 curated research, M4 shot treatment/framing/motion and M5 delivery/timing. It returns strict
   geometry/transition advice, at most two material repairs, and at most two optional close/detail
