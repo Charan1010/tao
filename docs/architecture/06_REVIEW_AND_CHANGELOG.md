@@ -12,13 +12,6 @@ All of 00–05 were reviewed before coding. **The architecture is sound and is a
 
 Still **unverified** (to be checked at their milestones, per the spec): GPT-5.6 Luna deployment/parameters (M2), Azure Speech SDK on Linux + Entra auth (M4), FLUX.2 Pro request/response shape (M4), MiniMax fal route (M6), Container Apps Jobs start API version/template schema (M8).
 
-## 26 Dec 2026 — M5 narration/timing implementation update
-
-- Added M5 narration pipeline implementation (`backend/agents/audio.py`) that joins approved M3 + M4 artifacts by episode/revision and source hashes, compiles exact canonical narration into SSML, synthesizes one coherent WAV, and emits measured sample-clock timing artifacts.
-- Added provider adapter (`backend/providers/azure_speech.py`) with deterministic offline fake synthesis for CI plus optional live Azure Speech integration loaded lazily at runtime.
-- Added manual workflow (`.github/workflows/audio-integration.yml`) for explicit paid live runs using downloaded M4 artifacts and opt-in authorization gate.
-- M5 remains narration-only: no music/SFX generation, no M6 image generation, no M7 FFmpeg assembly in this milestone.
-
 ---
 
 ## A. Verified facts about the Visvarupa MCP server
@@ -180,6 +173,17 @@ An external review of the merged M0/M1 code asked for eight fixes before M2. Non
 | D2 | `strict_json_schema()` derives the structured-output schema from the Pydantic model, inlining `$ref`s, requiring every field and dropping length/range keywords; Pydantic re-validates the full constraints afterwards. Planner and conclusion each get one bounded repair attempt. | Strict mode accepts only a JSON-Schema subset; the real contract stays in code. |
 | D3 | The planner gets `build_catalog()` (capability names + one-line summaries, corpus selectors, channel scope, ≤30 previous topics, compatibility notes) — never tool schemas. The owner's `target_seconds` overrides whatever the model returns. | 02 §2; the budget is the owner's decision. |
 | D4 | Research loop: tool results go back to the model as `[Rnn · tool · untrusted source data …]` + excerpt bounded to 8,000 chars (full bytes stay in the receipt). Every tool call gets a tool reply, including refusals (unknown tool, invalid/malformed args, budget exhausted). Refusals cost a round but not an MCP call. An MCP transport/protocol failure raises `ResearchFailed` — no unsourced fallback. | 02 §4.3, §6; prompt-injection hardening. |
+
+## E. M5 implementation note (26 Dec 2026)
+
+M5 offline implementation now exists in code:
+- deterministic `prepare_audio_context` joins M3/M4 fixtures with hash/provenance checks,
+- deterministic expressive `audio_direction` spans,
+- SSML compilation from canonical text with shot/span bookmarks and pause/hold deduping,
+- measured sample-clock timeline builder and persisted M5 artifacts,
+- offline fixture driver `scripts/demo_audio.py`.
+
+No paid Azure Speech calls were added to default CI/test flows. Live synthesis remains opt-in.
 | D5 | When the loop ends, a separate structured call makes the model **select receipt IDs only** (`ResearchConclusion`). Python builds and re-verifies evidence from each selected `get_verse` receipt (C6), dedupes loci, caps at 8 and records rejected selections with reasons. `sufficient` is true only if the model says so **and** at least one `verified_quote` exists. | The LLM can never supply quote text or attribution. |
 | D6 | Receipts are numbered continuously per revision (`ReceiptLedger`, so later review-driven research passes continue R04, R05…) and stored byte-for-byte at `receipts/Rnn.json`. Each research pass writes `attempts/research-NN/{mcp_receipts_index.json, evidence.json}`; promoting the accepted pass to the canonical `evidence.json` belongs to the M3 draft workflow. | 04 §3 immutability; reviewing → researching loops (04 §5). |
 | D7 | `LocalArtifactStore`: keys validated segment-by-segment; create-only writes via temp file + hard link (atomic, cross-process); identical re-write is idempotent; different bytes raise `ArtifactExists`; brief retry on Windows `PermissionError`. | 04 §5, 06 B8. |
