@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from backend.agents.visual_cinematic import cut_candidates, enforce_anchors  # noqa: E402
 from backend.agents.visual_context import (  # noqa: E402
     M3_FILES,
     M4_FILES,
@@ -159,6 +160,8 @@ async def run(args: argparse.Namespace) -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     summary = {"input_mode": args.input_mode, "director_mode": args.director_mode, "results": []}
     try:
+        if args.cinematic_refine and args.input_mode != "artifact":
+            raise VisualFailed("Cinematic refinement requires live artifact mode")
         if (args.resume_snapshot_root or args.resume_run_id) and args.input_mode != "artifact":
             raise VisualFailed("Resume is supported only for artifact input")
         if args.input_mode == "fixture":
@@ -219,6 +222,19 @@ async def run(args: argparse.Namespace) -> int:
                 resumes[context.episode_id] = await prepare_resume(
                     context, previous, provider, run_id=args.resume_run_id, mode=args.director_mode
                 )
+        mandatory_changes = {}
+        if args.cinematic_refine:
+            if not resumes or args.director_mode != "llm" or args.review_mode == "human":
+                raise VisualFailed("Cinematic refinement requires a prior M6 run, LLM and review")
+            for context in contexts:
+                cut_candidates(context)
+                if len(resumes[context.episode_id].records) != len(context.assets):
+                    raise VisualFailed("Cinematic refinement requires complete prior base assets")
+                _, changes = enforce_anchors(context, resumes[context.episode_id].plan, [])
+                mandatory_changes[context.episode_id] = len(changes)
+            if sum(mandatory_changes.values()) > args.max_images:
+                raise VisualFailed("Image budget below mandatory continuity repairs")
+
         # Existing cached candidates do not consume a new image submission.
         if not resumes and sum(len(c.assets) for c in contexts) > args.max_images:
             raise VisualFailed("Image budget below the number of selected unique assets")
@@ -249,6 +265,7 @@ async def run(args: argparse.Namespace) -> int:
                 else len(c.assets)
                 for c in contexts[i + 1 :]
             )
+            reserve += sum(mandatory_changes.get(c.episode_id, 0) for c in contexts[i + 1 :])
             limit = max(0, remaining - reserve)
             result = await run_visual_pipeline(
                 context,
@@ -262,6 +279,7 @@ async def run(args: argparse.Namespace) -> int:
                 ),
                 attempt=args.attempt,
                 resume=resumes.get(context.episode_id),
+                cinematic_refine=args.cinematic_refine,
             )
             remaining -= result.report.get("attempted_images", 0)
             summary["results"].append(result.report)
@@ -322,6 +340,7 @@ def main() -> int:
     for stage in ["m2", "m3", "m4", "m5"]:
         p.add_argument(f"--{stage}-snapshot-root", type=Path)
         p.add_argument(f"--{stage}-run-id")
+    p.add_argument("--cinematic-refine", action="store_true")
     p.add_argument("--resume-snapshot-root", type=Path)
     p.add_argument("--resume-run-id")
     p.add_argument("--authorize-paid-calls", action="store_true")

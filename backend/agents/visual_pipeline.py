@@ -11,6 +11,13 @@ from dataclasses import dataclass
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
+from backend.agents.visual_cinematic import (
+    assess_sequence,
+    base_cues,
+    cut_candidates,
+    enforce_anchors,
+    reference_prompt,
+)
 from backend.agents.visual_context import VisualContext, VisualFailed, canonical_bytes, sha256
 from backend.agents.visual_director import (
     DirectionResult,
@@ -135,6 +142,8 @@ async def prepare_resume(
             "request_key": key,
             "sha256": asset["sha256"],
             "review": asset.get("review", {}),
+            "reference_hashes": reservation["request"]["references"],
+            "direction_sha256": request["direction_sha256"],
         }
     return ResumeVisual(previous, plan, records, run_id)
 
@@ -289,8 +298,13 @@ async def run_visual_pipeline(
     limits: VisualLimits | None = None,
     attempt: int = 1,
     resume: ResumeVisual | None = None,
+    cinematic_refine: bool = False,
 ) -> VisualResult:
     limits = limits or VisualLimits()
+    if cinematic_refine and (
+        resume is None or review_model is None or director is None or mode != "llm"
+    ):
+        raise VisualFailed("Cinematic refinement needs prior M6, measured M5, and LLM review")
     if attempt < 1:
         raise VisualFailed("Attempt must be positive")
     if limits.max_repairs and (review_model is None or director is None or mode != "llm"):
@@ -325,11 +339,57 @@ async def run_visual_pipeline(
         await _save_json(store, prefix + "/visual_report.json", report)
         return VisualResult(report, {}, {})
     plan = outcome.plan
+    usage = Usage()
+    cinematic_plan = None
+    cinematic_changes = []
+    candidates = []
+    if cinematic_refine:
+        assert resume is not None and review_model is not None
+        candidates = cut_candidates(context)
+        if set(resume.records) != {a["asset_id"] for a in context.assets}:
+            raise VisualFailed("Cinematic refinement requires a completed prior base image set")
+        previous_images = {}
+        for aid, record in resume.records.items():
+            cache = revision_key(
+                context.episode_id, context.revision, "visual-cache", record["request_key"]
+            )
+            raw = await resume.store.get_bytes(cache + "/image")
+            if sha256(raw) != record["sha256"]:
+                raise VisualFailed("Prior selected image hash mismatch")
+            previous_images[aid] = raw
+        assessed = await assess_sequence(
+            context, plan, base_cues(context), previous_images, review_model, final=False
+        )
+        usage.add(assessed.usage)
+        await _save_json(
+            store, prefix + "/cinematic_planning_attempts.json", {"attempts": assessed.attempts}
+        )
+        if assessed.assessment is None:
+            report = {
+                "status": "failed",
+                "reason": "cinematic_sequence_plan_validation",
+                "director": outcome.report,
+                "new_images": 0,
+                "episode_id": context.episode_id,
+            }
+            await _save_json(store, prefix + "/visual_report.json", report)
+            return VisualResult(report, {}, {})
+        cinematic_plan = assessed.assessment
+        plan, cinematic_changes = enforce_anchors(context, plan, cinematic_plan.material_repairs)
+        await _save_json(
+            store,
+            prefix + "/cinematic_plan.json",
+            {
+                "sequence_assessment": cinematic_plan.model_dump(),
+                "changes": cinematic_changes,
+                "measured_cut_candidates": candidates,
+                "source": context.payload["source"],
+            },
+        )
     await _save_json(store, prefix + "/visual_direction.json", plan)
     assets: dict[str, dict] = {}
     image_data: dict[str, bytes] = {}
     contact: list[tuple[str, bytes]] = []
-    usage = Usage()
     new_images = repairs = cache_hits = attempted_images = 0
     image_results: list[dict] = []
     # Canonical order is topological by validation. Review anchors before their descendants.
@@ -347,10 +407,24 @@ async def run_visual_pipeline(
                 ReferenceImage(r["asset_id"], r["role"], image_data[r["asset_id"]])
                 for r in row["references"]
             )
+            prior = resume.records.get(aid) if resume else None
+            current_refs = [
+                {"asset_id": r.asset_id, "role": r.role, "sha256": r.sha256} for r in ref_bytes
+            ]
+            if (
+                cinematic_refine
+                and row["references"]
+                and (
+                    prior is None
+                    or trial > 0
+                    or prior["reference_hashes"] != current_refs
+                    or prior["direction_sha256"] != sha256(canonical_bytes(row))
+                )
+            ):
+                row["image_prompt"] = reference_prompt(row["image_prompt"], row["references"])
             prompt = row["image_prompt"]
             if not prompt.lower().endswith("no readable writing, text, logos or watermarks."):
                 prompt += " No readable writing, text, logos or watermarks."
-            prior = resume.records.get(aid) if resume else None
             seed_parts = [source_key, aid, trial]
             if resume and trial > 0:
                 seed_parts.append(resume.run_id)
@@ -466,10 +540,16 @@ async def run_visual_pipeline(
                     usage.add(repair_usage)
                     await _save_json(store, ap + "/repair_direction.json", details)
                     if revised is not None:
+                        if cinematic_refine:
+                            revised, _ = enforce_anchors(context, revised, [])
                         revised_row = next(
                             r for r in revised["asset_directions"] if r["asset_id"] == aid
                         )
                         if all(r["asset_id"] in image_data for r in revised_row["references"]):
+                            if cinematic_refine and revised_row["references"]:
+                                revised_row["image_prompt"] = reference_prompt(
+                                    revised_row["image_prompt"], revised_row["references"]
+                                )
                             plan, row = revised, revised_row
                             continue
                 contact.append((aid + " REJECTED", result.data))
@@ -486,6 +566,215 @@ async def run_visual_pipeline(
             image_data[aid] = result.data
             contact.append((aid, result.data))
             break
+    insert_rows = []
+    final_cues = base_cues(context)
+    final_sequence_ok = True
+    if cinematic_plan is not None:
+        assert review_model is not None
+        candidate_map = {c["cut_id"]: c for c in candidates}
+        for idx, proposal in enumerate(cinematic_plan.inserts, 1):
+            cut = candidate_map[proposal.cut_id]
+            parent_cue = next(c for c in final_cues if c["cue_id"] == proposal.parent_shot_id)
+            parent_id = parent_cue["asset_id"]
+            iid = f"I{idx:03d}"
+            ip = f"{prefix}/assets/{iid}/attempt-01"
+            entry = {
+                "asset_id": iid,
+                "parent_shot_id": proposal.parent_shot_id,
+                "cut_id": proposal.cut_id,
+                "start_sample": cut["start_sample"],
+                "end_sample": cut["parent_end_sample"],
+                "sample_rate_hz": cut["sample_rate_hz"],
+                "reason": proposal.reason,
+                "motion": proposal.motion,
+                "framing": proposal.framing,
+                "source_span_id": cut["span_id"],
+                "status": "not_generated",
+            }
+            if parent_id not in image_data:
+                entry["reason"] = "Parent asset not available"
+                insert_rows.append(entry)
+                continue
+            parent = next(r for r in plan["asset_directions"] if r["asset_id"] == parent_id)
+            references = [
+                {
+                    "asset_id": parent_id,
+                    "role": "identity",
+                    "preserve": "Same person/object, location and coherent palette from parent",
+                    "change": "A distinct closer angle and the selected narration's visual action",
+                }
+            ]
+            prompt = reference_prompt(proposal.image_prompt, references)
+            prompt += " No readable writing, text, logos or watermarks."
+            ref_bytes = (ReferenceImage(parent_id, "identity", image_data[parent_id]),)
+            request = ImageRequest(
+                iid,
+                prompt,
+                w,
+                h,
+                int(sha256(canonical_bytes([source_key, iid, proposal.cut_id]))[:8], 16) % 2**31,
+                ref_bytes,
+            )
+            insert_key = sha256(canonical_bytes([source_key, proposal.model_dump(), cut]))
+            await _save_json(
+                store,
+                ip + "/request.json",
+                {
+                    **request.metadata(),
+                    "source": context.payload["source"],
+                    "proposal": proposal.model_dump(),
+                    "cut": cut,
+                },
+            )
+            try:
+                result, hit, key = await _generate_or_reuse(
+                    store,
+                    context,
+                    provider,
+                    request,
+                    insert_key,
+                    can_generate=attempted_images < limits.max_images,
+                    previous=resume.store if resume else None,
+                )
+            except ImageFailed as exc:
+                attempted_images += int(exc.submission_attempted)
+                entry.update({"status": "failed", "error": str(exc), "uncertain": exc.uncertain})
+                insert_rows.append(entry)
+                await _save_json(store, ip + "/result.json", entry)
+                continue
+            cache_hits += int(hit)
+            attempted_images += int(not hit)
+            new_images += int(not hit)
+            props = validate_image(result.data, expected=(w, h))
+            file = ip + ("/image.png" if props["format"] == "PNG" else "/image.jpg")
+            await store.put_bytes(file, result.data, content_type=props["mime"])
+            review_row = {
+                **parent,
+                "asset_id": iid,
+                "image_prompt": prompt,
+                "purpose": proposal.reason,
+                "references": references,
+                "composition": {**parent["composition"], "framing": proposal.framing},
+            }
+            if result.synthetic:
+                review = {"status": "synthetic_fixture", "requires_human_review": True}
+            else:
+                review, ru = await review_image(
+                    context,
+                    plan,
+                    review_row,
+                    result.data,
+                    [(parent_id, image_data[parent_id])],
+                    review_model,
+                )
+                usage.add(ru)
+            await _save_json(store, ip + "/review.json", review)
+            ready = review["status"] in {"critic_pass", "synthetic_fixture"}
+            entry.update(
+                {
+                    **props,
+                    "file": file,
+                    "status": "ready_for_review" if ready else "needs_review",
+                    "review": review,
+                    "request_key": key,
+                    "cache_hit": hit,
+                    "provider": result.provider,
+                    "model": result.model,
+                    "usage": result.usage,
+                }
+            )
+            await _save_json(store, ip + "/result.json", entry)
+            image_results.append(entry)
+            insert_rows.append(entry)
+            if ready:
+                image_data[iid] = result.data
+                parent_cue["start_sample"] = cut["parent_start_sample"]
+                parent_cue["end_sample"] = cut["start_sample"]
+                parent_cue["sample_rate_hz"] = cut["sample_rate_hz"]
+                offset = final_cues.index(parent_cue)
+                final_cues.insert(
+                    offset + 1,
+                    {
+                        "cue_id": proposal.parent_shot_id + "-" + iid,
+                        "parent_shot_id": proposal.parent_shot_id,
+                        "asset_id": iid,
+                        "start_sample": cut["start_sample"],
+                        "end_sample": cut["parent_end_sample"],
+                        "sample_rate_hz": cut["sample_rate_hz"],
+                        "motion": proposal.motion,
+                        "transition": "cut",
+                        "verse_overlay": None,
+                        "insert_intent": proposal.reason,
+                        "source_span_id": cut["span_id"],
+                    },
+                )
+        # Include exact measured ranges for all non-insert parent cues, including verse cards.
+        timeline = json.loads(context.raw_files["audio_timeline.json"])
+        times = {r["shot_id"]: r for r in timeline["shots"]}
+        for cue in final_cues:
+            if "start_sample" not in cue:
+                t = times[cue["parent_shot_id"]]
+                cue.update(
+                    {
+                        "start_sample": t["start_sample"],
+                        "end_sample": t["end_sample"],
+                        "sample_rate_hz": timeline["audio"]["sample_rate_hz"],
+                    }
+                )
+        assets_by_id = {**assets, **{r["asset_id"]: r for r in insert_rows}}
+        for cue in final_cues:
+            asset = assets_by_id.get(cue["asset_id"], {})
+            cue["asset_file"] = asset.get("file") if cue["asset_id"] in image_data else None
+            cue["asset_sha256"] = asset.get("sha256") if cue["asset_id"] in image_data else None
+        await _save_json(
+            store,
+            prefix + "/insert_manifest.json",
+            {"source": context.payload["source"], "inserts": insert_rows},
+        )
+        # Review the actual whole sequence after targeted regeneration. This pass
+        # produces render guidance, never initiates additional generation.
+        if all(c["asset_id"] is None or c["asset_id"] in image_data for c in final_cues):
+            final_review = await assess_sequence(
+                context, plan, final_cues, image_data, review_model, final=True
+            )
+            usage.add(final_review.usage)
+            await _save_json(
+                store,
+                prefix + "/cinematic_final_attempts.json",
+                {"attempts": final_review.attempts},
+            )
+            final_sequence_ok = final_review.assessment is not None
+            await _save_json(
+                store,
+                prefix + "/cinematic_sequence_manifest.json",
+                {
+                    "source": context.payload["source"],
+                    "visual_cues": final_cues,
+                    "assessment": final_review.assessment.model_dump()
+                    if final_review.assessment
+                    else None,
+                    "geometry_is_advisory": True,
+                    "status": "ready_for_review" if final_sequence_ok else "needs_review",
+                },
+            )
+        else:
+            final_sequence_ok = False
+            await _save_json(
+                store,
+                prefix + "/cinematic_sequence_manifest.json",
+                {
+                    "source": context.payload["source"],
+                    "visual_cues": final_cues,
+                    "status": "partial",
+                    "assessment": None,
+                    "geometry_is_advisory": True,
+                },
+            )
+        contact = [
+            (c["cue_id"] + " " + c["asset_id"], image_data[c["asset_id"]])
+            for c in final_cues
+            if c["asset_id"] in image_data
+        ]
     await _save_json(store, prefix + "/visual_direction_applied.json", plan)
     manifest = {
         "schema_version": "1",
@@ -515,6 +804,7 @@ async def run_visual_pipeline(
             else "M4 estimated"
         ),
         "shots": shot_rows,
+        **({"visual_cues": final_cues} if cinematic_refine else {}),
     }
     await _save_json(store, prefix + "/asset_manifest.json", manifest)
     await _save_json(store, prefix + "/shot_visual_manifest.json", shot_manifest)
@@ -522,7 +812,11 @@ async def run_visual_pipeline(
         sheet = await asyncio.to_thread(_contact_sheet, contact)
         await store.put_bytes(prefix + "/contact_sheet.png", sheet, content_type="image/png")
     ready_count = sum(a["status"] == "ready_for_review" for a in assets.values())
-    status = "ready_for_review" if ready_count == len(context.assets) else "partial"
+    status = (
+        "ready_for_review"
+        if ready_count == len(context.assets) and final_sequence_ok
+        else "partial"
+    )
     report = {
         "status": status,
         "episode_id": context.episode_id,
@@ -531,11 +825,17 @@ async def run_visual_pipeline(
         "asset_count": len(context.assets),
         "shot_count": len(context.shots),
         "ready_count": ready_count,
-        "technically_usable_count": len(image_data),
+        "technically_usable_count": sum(a in image_data for a in assets),
+        "visual_cue_count": len(final_cues),
+        "insert_requested_count": len(cinematic_plan.inserts) if cinematic_plan else 0,
         "new_images": new_images,
         "attempted_images": attempted_images,
         "cache_hits": cache_hits,
         "repair_requests": repairs,
+        "cinematic_refine": cinematic_refine,
+        "cinematic_changed_assets": cinematic_changes,
+        "insert_count": len([r for r in insert_rows if r["status"] == "ready_for_review"]),
+        "cinematic_sequence_review_ready": final_sequence_ok if cinematic_refine else None,
         "resumed_from_run_id": resume.run_id if resume else None,
         "review_and_repair_usage": vars(usage),
         "synthetic": provider.provider == "fixture",

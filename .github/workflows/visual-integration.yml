@@ -50,6 +50,10 @@ on:
         description: "Optional prior M6 artifact run to reuse direction and existing images"
         default: ""
         required: false
+      cinematic_refine:
+        description: "Optional sequence-level continuity and timed close-up refinement (requires prior M6)"
+        type: boolean
+        default: false
       allow_paid_calls:
         description: "Type YES for billed LLM/image calls; blank for fixture"
         required: false
@@ -74,6 +78,7 @@ jobs:
       REVIEW_MODE: ${{ inputs.review_mode }}
       MAX_IMAGES: ${{ inputs.max_images }}
       RESUME_M6_RUN_ID: ${{ inputs.resume_m6_run_id }}
+      CINEMATIC_REFINE: ${{ inputs.cinematic_refine }}
       ALLOW_PAID: ${{ inputs.allow_paid_calls }}
       AZURE_FLUX_URL: ${{ vars.AZURE_FLUX_URL }}
       AZURE_FLUX_DEPLOYMENT: ${{ vars.AZURE_FLUX_DEPLOYMENT || 'FLUX.2-pro' }}
@@ -101,6 +106,9 @@ jobs:
               echo "AZURE_FLUX_URL and AZURE_FLUX_API_KEY are required." >&2
               exit 1
             fi
+          fi
+          if [[ "$CINEMATIC_REFINE" == true && ( "$INPUT_MODE" != "artifact" || -z "$RESUME_M6_RUN_ID" || -z "$M5_RUN_ID" || "$DIRECTOR_MODE" != llm || "$REVIEW_MODE" == human ) ]]; then
+            echo "Cinematic refinement requires prior M6, M5 timing, LLM direction and review."; exit 1
           fi
           if [[ "$INPUT_MODE" == "artifact" ]]; then
             for v in "$M2_RUN_ID" "$M3_RUN_ID" "$M4_RUN_ID"; do
@@ -175,6 +183,9 @@ jobs:
           fi
           if [[ -n "$RESUME_M6_RUN_ID" ]]; then
             extra+=(--resume-snapshot-root m6-prior --resume-run-id "$RESUME_M6_RUN_ID")
+          fi
+          if [[ "$CINEMATIC_REFINE" == true ]]; then
+            extra+=(--cinematic-refine)
           fi
           uv run python scripts/demo_visual.py --input-mode artifact \
             --m2-snapshot-root m2-input --m2-run-id "$M2_RUN_ID" \
