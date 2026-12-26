@@ -539,6 +539,96 @@ def _hydrate_direction(base: AudioDirection, draft: VoiceDirectionDraft) -> Audi
     )
 
 
+def _missing_span_ids(
+    payload: dict[str, Any], direction: AudioDirection, styles_supported: set[str]
+) -> list[str]:
+    """A targeted repair is safe only for an otherwise valid ordered subset."""
+    rows = payload.get("spans")
+    if set(payload) != {"spans"} or not isinstance(rows, list) or not rows:
+        return []
+    expected = [span.span_id for span in direction.performance_spans]
+    if not all(isinstance(row, dict) and isinstance(row.get("span_id"), str) for row in rows):
+        return []
+    present = [row["span_id"] for row in rows]
+    present_set = set(present)
+    if len(present) != len(present_set) or present != [
+        span_id for span_id in expected if span_id in present_set
+    ]:
+        return []
+    missing = [span_id for span_id in expected if span_id not in present_set]
+    if not missing:
+        return []
+    for row in rows:
+        candidate = dict(row)
+        pause = candidate.get("additional_pause_after_ms")
+        if isinstance(pause, bool) or not isinstance(pause, int):
+            return []
+        # Optional pause policy is applied to the complete merged draft later.
+        candidate["additional_pause_after_ms"] = max(0, min(350, pause))
+        if candidate.get("style") is None:
+            candidate["styledegree"] = None
+        try:
+            draft_row = VoiceDirectionSpanDraft.model_validate(candidate)
+        except ValueError:
+            return []
+        if draft_row.style is not None and draft_row.style not in styles_supported:
+            return []
+        points = [point.position_pct for point in draft_row.contour]
+        if points != sorted(set(points)):
+            return []
+    return missing
+
+
+def _missing_span_repair_messages(
+    base_messages: list[Message], raw_output: str, missing_ids: list[str]
+) -> list[Message]:
+    # Keep the full episode input and the accepted neighboring choices for continuity.
+    # The system-level override makes the partial-response contract unambiguous.
+    repair_system = {
+        **base_messages[0],
+        "content": str(base_messages[0]["content"])
+        + "\n\nMISSING-SPAN REPAIR MODE: The full-episode output rule is overridden only "
+        "for this repair. Return direction rows ONLY for the missing span IDs explicitly "
+        "listed in the final user message. The entire story and all existing choices "
+        "remain context. Do not repeat or revise existing rows.",
+    }
+    return [
+        repair_system,
+        *base_messages[1:],
+        {"role": "assistant", "content": raw_output},
+        {
+            "role": "user",
+            "content": (
+                f"Missing span IDs, in required order: {json.dumps(missing_ids)}. "
+                "Return exactly these missing rows in the same JSON schema. "
+                "Match the emotional progression, pace and speaking style of the surrounding "
+                "accepted directions. Do not copy existing planned pauses; the complete "
+                "merged direction will be validated against the episode budget."
+            ),
+        },
+    ]
+
+
+def _merge_missing_span_repair(
+    *,
+    previous_payload: dict[str, Any],
+    repair_payload: dict[str, Any],
+    missing_ids: list[str],
+    direction: AudioDirection,
+) -> dict[str, Any]:
+    rows = repair_payload.get("spans")
+    if set(repair_payload) != {"spans"} or not isinstance(rows, list):
+        raise ValueError("Missing-span repair must return an object containing only spans")
+    if not all(isinstance(row, dict) and isinstance(row.get("span_id"), str) for row in rows):
+        raise ValueError("Missing-span repair must return direction objects with string span IDs")
+    received = [row["span_id"] for row in rows]
+    if received != missing_ids:
+        raise ValueError(f"Missing-span repair expected IDs {missing_ids}; received {received}")
+    merged = {row["span_id"]: dict(row) for row in previous_payload["spans"]}
+    merged.update({row["span_id"]: dict(row) for row in rows})
+    return {"spans": [merged[span.span_id] for span in direction.performance_spans]}
+
+
 class LLMVoiceDirector:
     def __init__(self, *, max_attempts: int = 2, max_output_tokens: int = 4500) -> None:
         self._max_attempts = max(1, max_attempts)
@@ -580,8 +670,16 @@ class LLMVoiceDirector:
         usage = Usage()
         attempts: list[dict[str, Any]] = []
         parse_error = "no response"
+        partial_payload: dict[str, Any] | None = None
+        missing_ids: list[str] = []
 
         for attempt in range(1, self._max_attempts + 1):
+            repair_mode = (
+                "missing_spans"
+                if partial_payload is not None
+                else ("initial" if attempt == 1 else "full_retry")
+            )
+            requested_missing_ids = list(missing_ids)
             try:
                 response = await llm.complete(
                     messages,
@@ -592,6 +690,8 @@ class LLMVoiceDirector:
                 attempts.append(
                     {
                         "attempt": attempt,
+                        "repair_mode": repair_mode,
+                        "requested_missing_span_ids": requested_missing_ids,
                         "finish_reason": "error",
                         "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0},
                         "parse_failure": str(exc),
@@ -607,10 +707,18 @@ class LLMVoiceDirector:
             draft: VoiceDirectionDraft | None = None
             validation_errors: list[str] = []
             normalization_adjustments: list[dict[str, Any]] = []
+            payload: dict[str, Any] | None = None
             try:
                 payload = json.loads(raw_content)
                 if not isinstance(payload, dict):
                     raise ValueError("JSON root must be an object")
+                if partial_payload is not None:
+                    payload = _merge_missing_span_repair(
+                        previous_payload=partial_payload,
+                        repair_payload=payload,
+                        missing_ids=missing_ids,
+                        direction=base_direction,
+                    )
                 (
                     adjusted_payload,
                     normalization_errors,
@@ -632,9 +740,13 @@ class LLMVoiceDirector:
             except Exception as exc:  # noqa: BLE001
                 parse_failure = str(exc)
                 parse_error = f"schema parse failed: {exc}"
+            if validation_errors and not parse_failure:
+                parse_error = "direction validation failed: " + "; ".join(validation_errors)
             attempts.append(
                 {
                     "attempt": attempt,
+                    "repair_mode": repair_mode,
+                    "requested_missing_span_ids": requested_missing_ids,
                     "finish_reason": response.finish_reason,
                     "usage": vars(response.usage),
                     "parse_failure": parse_failure,
@@ -643,7 +755,7 @@ class LLMVoiceDirector:
                     "raw_output": raw_content,
                 }
             )
-            if draft is not None and not validation_errors:
+            if draft is not None and not validation_errors and not parse_failure:
                 directed = _hydrate_direction(base_direction, draft)
                 report = {
                     "mode_requested": "llm",
@@ -666,8 +778,20 @@ class LLMVoiceDirector:
                 return LlmDirectionResult(direction=directed, report=report, attempts=attempts)
             if attempt >= self._max_attempts:
                 break
-            repair_issues = [parse_error] if parse_failure else validation_errors
-            messages = _repair_messages(base_messages, raw_content, repair_issues)
+            # Repair an ordered subset only when all returned rows are otherwise valid.
+            # Other failures use the original whole-draft repair path.
+            missing_ids = (
+                _missing_span_ids(payload, base_direction, styles_supported)
+                if repair_mode != "missing_spans" and isinstance(payload, dict)
+                else []
+            )
+            if missing_ids:
+                partial_payload = payload
+                messages = _missing_span_repair_messages(base_messages, raw_content, missing_ids)
+            else:
+                partial_payload = None
+                repair_issues = [parse_error] if parse_failure else validation_errors
+                messages = _repair_messages(base_messages, raw_content, repair_issues)
 
         raise AudioDirectorFailed(
             "Voice-direction draft failed validation",

@@ -18,7 +18,7 @@ from backend.agents.audio import (
     prepare_audio_context,
     run_audio_pipeline,
 )
-from backend.agents.audio_director import _DIRECTION_CACHE
+from backend.agents.audio_director import _DIRECTION_CACHE, AudioDirectorFailed, LLMVoiceDirector
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.providers.azure_speech import (
     ShotSynthesisPlan,
@@ -608,3 +608,93 @@ async def test_llm_payload_reference_links_preserve_context_fields(fixture_name:
         assert row["max_additional_pause_ms"] in (0, 350)
     payload_sizes = result["direction_report"]["payload_sizes"]
     assert payload_sizes["deduplicated_bytes"] < payload_sizes["legacy_bytes"]
+
+
+def _direction_test_rows(direction):
+    return [
+        {
+            "span_id": span.span_id,
+            "intent": "Natural delivery in the context of the story",
+            "style": None,
+            "styledegree": None,
+            "rate_pct": idx % 5 - 2,
+            "pitch_st": 0.2,
+            "range_pct": 8,
+            "volume_pct": 0,
+            "contour": [],
+            "additional_pause_after_ms": 300,
+            "reason": "Use gentle pacing and retain the story's emotional arc",
+        }
+        for idx, span in enumerate(direction.performance_spans)
+    ]
+
+
+async def test_llm_repairs_only_missing_katha_span_with_full_context():
+    _DIRECTION_CACHE.clear()
+    context = _context("katha")
+    base = build_audio_direction(context)
+    assert len(base.performance_spans) == 20
+    rows = _direction_test_rows(base)
+    missing_id = "V005"
+    expected = [row["span_id"] for row in rows]
+    original = [row for row in rows if row["span_id"] != missing_id]
+    missing = next(row for row in rows if row["span_id"] == missing_id)
+
+    def repair(messages, tools):  # type: ignore[no-untyped-def]
+        del tools
+        payload = json.loads(messages[1]["content"])
+        assert [row["span_id"] for row in payload["ordered_spans"]] == expected
+        assert payload["research"]["evidence_candidates"]
+        assert payload["beat_contexts"] and payload["shot_contexts"]
+        assert "MISSING-SPAN REPAIR MODE" in messages[0]["content"]
+        assert json.loads(messages[-2]["content"])["spans"] == original
+        assert '["V005"]' in messages[-1]["content"]
+        return scripted_json({"spans": [{**missing, "rate_pct": -7}]})
+
+    llm = ScriptedLanguageModel([scripted_json({"spans": original}), repair])
+    result = await LLMVoiceDirector().direct(context=context, base_direction=base, llm=llm)
+    spans = result.direction.performance_spans
+    assert [span.span_id for span in spans] == expected
+    assert [span.text for span in spans] == [span.text for span in base.performance_spans]
+    for span, row in zip(spans, rows, strict=True):
+        assert span.effective_rate_pct == (-7 if span.span_id == missing_id else row["rate_pct"])
+    assert sum(span.additional_pause_after_ms for span in spans) <= 2000
+    assert len(llm.requests) == 2
+    assert result.attempts[1]["repair_mode"] == "missing_spans"
+    assert result.attempts[1]["requested_missing_span_ids"] == [missing_id]
+
+
+async def test_llm_missing_span_repair_rejects_wrong_ids_and_reports_failure():
+    _DIRECTION_CACHE.clear()
+    context = _context("katha")
+    base = build_audio_direction(context)
+    rows = _direction_test_rows(base)
+    original = [row for row in rows if row["span_id"] != "V005"]
+    llm = ScriptedLanguageModel(
+        [scripted_json({"spans": original}), scripted_json({"spans": [rows[0]]})]
+    )
+    with pytest.raises(AudioDirectorFailed) as caught:
+        await LLMVoiceDirector().direct(context=context, base_direction=base, llm=llm)
+    assert "V005" in caught.value.diagnostics["validation_error"]
+    assert caught.value.attempts[1]["repair_mode"] == "missing_spans"
+    assert len(llm.requests) == 2
+
+
+async def test_llm_wrong_or_duplicate_ids_use_full_retry_not_partial():
+    _DIRECTION_CACHE.clear()
+    context = _context("katha")
+    base = build_audio_direction(context)
+    rows = _direction_test_rows(base)
+    original = [row for row in rows if row["span_id"] != "V005"] + [rows[0]]
+
+    def repair(messages, tools):  # type: ignore[no-untyped-def]
+        del tools
+        assert "MISSING-SPAN REPAIR MODE" not in messages[0]["content"]
+        assert "failed validation" in messages[-1]["content"]
+        return scripted_json({"spans": rows})
+
+    llm = ScriptedLanguageModel([scripted_json({"spans": original}), repair])
+    result = await LLMVoiceDirector().direct(context=context, base_direction=base, llm=llm)
+    assert len(result.direction.performance_spans) == len(rows)
+    assert result.attempts[1]["repair_mode"] == "full_retry"
+    assert result.attempts[1]["requested_missing_span_ids"] == []
