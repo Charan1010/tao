@@ -38,6 +38,10 @@ from backend.storage.interface import sha256_hex  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
 
 
+def _normalize_voice(raw_voice: str | None) -> str:
+    return (raw_voice or "").strip() or "en-IN-NeerjaNeural"
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     loaded = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
@@ -249,6 +253,7 @@ async def _run_single(
     llm: LanguageModel | None,
     llm_kind: str,
 ) -> dict[str, Any]:
+    voice = _normalize_voice(voice)
     base = Path(row["base_dir"])
     storyboard_dir = Path(row.get("storyboard_dir") or base)
     script_dir = Path(row.get("script_dir") or base)
@@ -360,6 +365,7 @@ async def main_async(args: argparse.Namespace) -> int:
         except LlmNotConfigured as exc:
             raise SystemExit(str(exc)) from exc
 
+    normalized_voice = _normalize_voice(args.voice)
     out_root = _resolve_path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     store = LocalArtifactStore(out_root)
@@ -380,7 +386,7 @@ async def main_async(args: argparse.Namespace) -> int:
                 store=store,
                 row=row,
                 attempt=1,
-                voice=args.voice,
+                voice=normalized_voice,
                 live=args.live,
                 director_mode=args.director_mode,
                 llm=llm,
@@ -390,7 +396,7 @@ async def main_async(args: argparse.Namespace) -> int:
     run_doc = {
         "run_id": f"m5-{int(time.time())}",
         "input_mode": args.input_mode,
-        "voice": args.voice,
+        "voice": normalized_voice,
         "live": bool(args.live),
         "llm_provider": args.llm if args.director_mode == "llm" else None,
         "llm_model": args.model if args.director_mode == "llm" else None,
@@ -451,7 +457,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--voice",
-        default=os.environ.get("AZURE_SPEECH_VOICE") or "en-IN-NeerjaNeural",
+        default=_normalize_voice(os.environ.get("AZURE_SPEECH_VOICE")),
     )
     parser.add_argument("--live", action="store_true", help="Use Azure Speech instead of fake.")
     parser.add_argument("--authorize-paid-calls", action="store_true")

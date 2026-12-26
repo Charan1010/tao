@@ -163,7 +163,7 @@ jobs:
 
           import azure.cognitiveservices.speech as speechsdk
 
-          voice = os.environ.get("AZURE_SPEECH_VOICE") or "en-IN-NeerjaNeural"
+          voice = (os.environ.get("AZURE_SPEECH_VOICE") or "").strip() or "en-IN-NeerjaNeural"
           speech_config = speechsdk.SpeechConfig(
               subscription=os.environ["AZURE_SPEECH_KEY"],
               region=os.environ["AZURE_SPEECH_REGION"],
@@ -215,6 +215,7 @@ jobs:
       - name: Run M5 narration synthesis (live Azure Speech)
         run: |
           mkdir -p runs
+          NORMALIZED_VOICE="$(echo "${AZURE_SPEECH_VOICE:-en-IN-NeerjaNeural}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           uv run python scripts/demo_audio.py \
             --input-mode artifact \
             --snapshot-root m4-input \
@@ -224,7 +225,7 @@ jobs:
             --director-mode "${{ inputs.director_mode }}" \
             --llm "${{ inputs.llm_provider }}" \
             --model "${AZURE_OPENAI_DEPLOYMENT}" \
-            --voice "${AZURE_SPEECH_VOICE:-en-IN-NeerjaNeural}" \
+            --voice "${NORMALIZED_VOICE}" \
             --live \
             --authorize-paid-calls \
             --out-dir runs

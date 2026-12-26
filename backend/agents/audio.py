@@ -36,6 +36,10 @@ AUDIO_SCHEMA_VERSION = "1"
 _SENTENCE_RE = re.compile(r".+?(?:[.!?](?:\s+|$)|$)", re.DOTALL)
 
 
+def _normalize_voice(voice: str | None) -> str:
+    return (voice or "").strip() or DEFAULT_VOICE
+
+
 class AudioFailed(RuntimeError):
     """Raised when M5 cannot produce a consistent narration result."""
 
@@ -188,6 +192,7 @@ def _split_sentences(text: str) -> list[tuple[int, int, str]]:
 
 
 def _voice_capabilities(voice: str, supplied: dict[str, Any] | None) -> dict[str, Any]:
+    voice = _normalize_voice(voice)
     if supplied and supplied.get("voice") == voice:
         return supplied
     return {
@@ -373,6 +378,7 @@ def prepare_audio_context(
     voice_capabilities: dict[str, Any] | None = None,
     source_file_hashes: dict[str, str] | None = None,
 ) -> AudioContext:
+    voice = _normalize_voice(voice)
     script = json.loads(script_json_bytes)
     script_sha = _sha256(script_json_bytes)
     if str(storyboard_context.get("source", {}).get("source_script_sha256") or "") != script_sha:
@@ -1233,6 +1239,7 @@ async def run_audio_pipeline(
     director_mode: str = "deterministic",
     llm: LanguageModel | None = None,
 ) -> dict[str, Any]:
+    normalized_voice = _normalize_voice(voice)
     script_json_bytes = await asyncio.to_thread(script_json_path.read_bytes)
     script_context = _read_json(script_context_path)
     script_report = _read_json(script_report_path)
@@ -1255,7 +1262,7 @@ async def run_audio_pipeline(
             "m3_episode_id": storyboard_context.get("source", {}).get("m3_episode_id"),
             "m3_revision": storyboard_context.get("source", {}).get("m3_revision"),
         },
-        voice=voice or DEFAULT_VOICE,
+        voice=normalized_voice,
         source_file_hashes={
             "script_json_sha256": _sha256_file(script_json_path),
             "script_context_sha256": _sha256_file(script_context_path),
@@ -1266,7 +1273,7 @@ async def run_audio_pipeline(
             "storyboard_sha256": _sha256_file(storyboard_json_path),
         },
     )
-    direction = build_audio_direction(context).model_copy(update={"voice": voice or DEFAULT_VOICE})
+    direction = build_audio_direction(context).model_copy(update={"voice": normalized_voice})
     direction_report: dict[str, Any] = {
         "mode_requested": director_mode,
         "mode_applied": "deterministic",
@@ -1301,11 +1308,11 @@ async def run_audio_pipeline(
                 },
                 diagnostics=exc.diagnostics,
             ) from exc
-        direction = llm_result.direction.model_copy(update={"voice": voice or DEFAULT_VOICE})
+        direction = llm_result.direction.model_copy(update={"voice": normalized_voice})
         direction_report = llm_result.report
         direction_attempts = llm_result.attempts
     ssml_text, ssml_warnings = compile_audio_ssml(context=context, direction=direction)
-    synth = synthesizer or FakeSpeechSynthesizer(voice=voice or DEFAULT_VOICE)
+    synth = synthesizer or FakeSpeechSynthesizer(voice=normalized_voice)
     shot_plans = [
         ShotSynthesisPlan(
             shot_id=shot.shot_id,

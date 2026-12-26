@@ -289,6 +289,7 @@ async def test_workflow_contract_args_live_path_uses_expressive_ssml_and_real_wa
         def __init__(self, *, subscription_key: str, region: str, voice: str) -> None:
             assert subscription_key == "dummy"
             assert region == "eastus"
+            assert voice == "en-IN-NeerjaNeural"
             self.voice = voice
 
         async def synthesize(self, *, ssml: str, shot_plans, output_wav_path=None):
@@ -350,7 +351,7 @@ async def test_workflow_contract_args_live_path_uses_expressive_ssml_and_real_wa
         m3_snapshot_root=str(tmp_path / "m3-input"),
         m4_run_id="51860709263",
         episode_selection="both",
-        voice="en-IN-NeerjaNeural",
+        voice="\ten-IN-NeerjaNeural  ",
         director_mode="deterministic",
         llm="scripted",
         model="",
