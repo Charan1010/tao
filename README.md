@@ -72,8 +72,12 @@ uv run python scripts/demo_storyboard.py --llm azure --model gpt-4.1-mini --m3-a
 #   manual live M4 mode (paid) from downloaded M3 artifact snapshots
 uv run python scripts/demo_audio.py --input-mode fixture --episode-selection both --voice en-IN-NeerjaNeural --out-dir runs
 #   offline M5 fixture mode: audio_context + direction + SSML + synthetic measured timeline artifacts
+uv run python scripts/demo_audio.py --input-mode fixture --episode-selection both --director-mode llm --llm scripted --voice en-IN-NeerjaNeural --out-dir runs
+#   offline M5 LLM-director audition mode (scripted model, no paid calls)
 uv run python scripts/demo_audio.py --input-mode artifact --snapshot-root m4-input --m3-snapshot-root m3-input --m4-run-id 51860709263 --episode-selection both --director-mode deterministic --live --authorize-paid-calls --out-dir runs
 #   manual live M5 mode (paid) from split M3/M4 artifact snapshots; requires explicit authorization
+uv run python scripts/demo_audio.py --input-mode artifact --snapshot-root m4-input --m3-snapshot-root m3-input --m4-run-id 51860709263 --episode-selection both --director-mode llm --llm azure --model gpt-4.1-mini --voice en-IN-NeerjaNeural --live --authorize-paid-calls --out-dir runs
+#   manual live M5 LLM-director mode (paid Azure OpenAI + Azure Speech)
 $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
 #   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
 $env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"

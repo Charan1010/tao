@@ -133,6 +133,8 @@ async def test_main_async_fixture_mode_runs_both_episodes(tmp_path):
         episode_selection="both",
         voice="en-IN-NeerjaNeural",
         director_mode="deterministic",
+        llm="scripted",
+        model="",
         live=False,
         authorize_paid_calls=False,
     )
@@ -160,6 +162,29 @@ async def test_main_async_fixture_mode_runs_both_episodes(tmp_path):
     assert len(summary["results"]) == 2
 
 
+async def test_main_async_fixture_llm_scripted_mode_runs_without_paid_calls(tmp_path):
+    args = SimpleNamespace(
+        out_dir=str(tmp_path / "runs"),
+        input_mode="fixture",
+        snapshot_root=str(tmp_path),
+        m3_snapshot_root="",
+        m4_run_id="51860709263",
+        episode_selection="gita",
+        voice="en-IN-NeerjaNeural",
+        director_mode="llm",
+        llm="scripted",
+        model="",
+        live=False,
+        authorize_paid_calls=False,
+    )
+    rc = await main_async(args)
+    assert rc == 0
+    summary = json.loads(
+        (tmp_path / "runs" / "m5_audio_run_summary.json").read_text(encoding="utf-8")
+    )
+    assert summary["results"][0]["director_mode_applied"] == "llm"
+
+
 async def test_main_async_artifact_mode_with_split_m3_m4_layout_runs_both(tmp_path):
     _copy_episode_split_snapshot(tmp_path, "gita", "2a002002-f531-454a-9e23-5c430c187efa")
     _copy_episode_split_snapshot(tmp_path, "katha", "32c49301-caa4-4a89-a1fb-1494fb999312")
@@ -172,6 +197,8 @@ async def test_main_async_artifact_mode_with_split_m3_m4_layout_runs_both(tmp_pa
         episode_selection="both",
         voice="en-IN-NeerjaNeural",
         director_mode="deterministic",
+        llm="scripted",
+        model="",
         live=False,
         authorize_paid_calls=False,
     )
@@ -194,6 +221,8 @@ async def test_main_async_rejects_live_without_authorization(tmp_path):
         episode_selection="gita",
         voice="en-IN-NeerjaNeural",
         director_mode="deterministic",
+        llm="scripted",
+        model="",
         live=True,
         authorize_paid_calls=False,
     )
@@ -225,6 +254,8 @@ async def test_main_async_persists_failed_attempt_with_ssml_and_diagnostics(tmp_
         episode_selection="gita",
         voice="en-IN-NeerjaNeural",
         director_mode="deterministic",
+        llm="scripted",
+        model="",
         live=False,
         authorize_paid_calls=False,
     )
@@ -321,6 +352,8 @@ async def test_workflow_contract_args_live_path_uses_expressive_ssml_and_real_wa
         episode_selection="both",
         voice="en-IN-NeerjaNeural",
         director_mode="deterministic",
+        llm="scripted",
+        model="",
         live=True,
         authorize_paid_calls=True,
     )
@@ -348,3 +381,73 @@ async def test_workflow_contract_args_live_path_uses_expressive_ssml_and_real_wa
         assert timeline["shots"][0]["start_marker_sample"] == 1200
         assert timeline["captions_available"] is True
         assert any(shot["verse_overlay"] is not None for shot in timeline["shots"])
+
+
+async def test_live_workflow_supports_llm_director_mode_with_scripted_llm(tmp_path, monkeypatch):
+    _copy_episode_split_snapshot(tmp_path, "gita", "2a002002-f531-454a-9e23-5c430c187efa")
+    monkeypatch.setenv("AZURE_SPEECH_KEY", "dummy")
+    monkeypatch.setenv("AZURE_SPEECH_REGION", "eastus")
+
+    class _MockAzureSynth:
+        def __init__(self, *, subscription_key: str, region: str, voice: str) -> None:
+            assert subscription_key == "dummy"
+            assert region == "eastus"
+            self.voice = voice
+
+        async def synthesize(self, *, ssml: str, shot_plans, output_wav_path=None):
+            del output_wav_path
+            sample_rate = 24_000
+            starts = [1200 + i * 18_000 for i in range(len(shot_plans))]
+            events: list[SpeechEvent] = []
+            for idx, shot in enumerate(shot_plans):
+                start = starts[idx]
+                events.append(
+                    SpeechEvent(
+                        event_type="bookmark",
+                        marker_id=f"shot:{shot.shot_id}:start",
+                        offset_ticks=int(round(start / sample_rate * 10_000_000)),
+                        duration_ticks=None,
+                    )
+                )
+                events.append(
+                    SpeechEvent(
+                        event_type="bookmark",
+                        marker_id=f"shot:{shot.shot_id}:speech_end",
+                        offset_ticks=int(round((start + 9000) / sample_rate * 10_000_000)),
+                        duration_ticks=None,
+                    )
+                )
+            total_samples = starts[-1] + 18_000
+            wav_bytes = _silent_wav_bytes(sample_rate_hz=sample_rate, total_samples=total_samples)
+            return SpeechSynthesisOutput(
+                wav_bytes=wav_bytes,
+                sample_rate_hz=sample_rate,
+                channels=1,
+                sample_width_bytes=2,
+                events=events,
+                provider="azure-speech",
+                voice=self.voice,
+                character_count=200,
+            )
+
+    monkeypatch.setattr("scripts.demo_audio.AzureSpeechSynthesizer", _MockAzureSynth)
+    args = SimpleNamespace(
+        out_dir=str(tmp_path / "runs"),
+        input_mode="artifact",
+        snapshot_root=str(tmp_path / "m4-input"),
+        m3_snapshot_root=str(tmp_path / "m3-input"),
+        m4_run_id="51860709263",
+        episode_selection="gita",
+        voice="en-IN-NeerjaNeural",
+        director_mode="llm",
+        llm="scripted",
+        model="",
+        live=True,
+        authorize_paid_calls=True,
+    )
+    rc = await main_async(args)
+    assert rc == 0
+    summary = json.loads(
+        (tmp_path / "runs" / "m5_audio_run_summary.json").read_text(encoding="utf-8")
+    )
+    assert summary["results"][0]["director_mode_applied"] == "llm"

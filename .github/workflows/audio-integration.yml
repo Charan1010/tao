@@ -24,9 +24,17 @@ on:
         required: false
         default: ""
       director_mode:
-        description: "Direction mode (deterministic or llm). Current implementation uses deterministic."
+        description: "Direction mode (deterministic or llm)."
         required: true
         default: "deterministic"
+      llm_provider:
+        description: "Provider for director_mode=llm (scripted or azure)"
+        required: false
+        default: "scripted"
+      llm_model:
+        description: "Optional Azure deployment override for director_mode=llm and llm_provider=azure"
+        required: false
+        default: ""
       allow_paid_calls:
         description: "Type YES to authorize billed calls"
         required: true
@@ -44,6 +52,9 @@ jobs:
       AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
       AZURE_SPEECH_REGION: ${{ vars.AZURE_SPEECH_REGION }}
       AZURE_SPEECH_VOICE: ${{ inputs.voice != '' && inputs.voice || vars.AZURE_SPEECH_VOICE }}
+      AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_DEPLOYMENT: ${{ inputs.llm_model != '' && inputs.llm_model || vars.AZURE_OPENAI_DEPLOYMENT }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -64,6 +75,12 @@ jobs:
           if [ -z "$AZURE_SPEECH_KEY" ] || [ -z "$AZURE_SPEECH_REGION" ]; then
             echo "AZURE_SPEECH_KEY and AZURE_SPEECH_REGION are required."
             exit 1
+          fi
+          if [ "${{ inputs.director_mode }}" = "llm" ] && [ "${{ inputs.llm_provider }}" = "azure" ]; then
+            if [ -z "$AZURE_OPENAI_BASE_URL" ] || [ -z "$AZURE_OPENAI_API_KEY" ] || [ -z "$AZURE_OPENAI_DEPLOYMENT" ]; then
+              echo "AZURE_OPENAI_BASE_URL, AZURE_OPENAI_API_KEY and AZURE_OPENAI_DEPLOYMENT are required for llm azure mode."
+              exit 1
+            fi
           fi
       - name: Resolve M4 artifact name
         id: artifact_name
@@ -205,6 +222,8 @@ jobs:
             --m4-run-id "${{ inputs.m4_run_id }}" \
             --episode-selection "${{ inputs.episode_selection }}" \
             --director-mode "${{ inputs.director_mode }}" \
+            --llm "${{ inputs.llm_provider }}" \
+            --model "${AZURE_OPENAI_DEPLOYMENT}" \
             --voice "${AZURE_SPEECH_VOICE:-en-IN-NeerjaNeural}" \
             --live \
             --authorize-paid-calls \
@@ -239,6 +258,8 @@ jobs:
             --input-mode fixture \
             --episode-selection "${{ inputs.episode_selection }}" \
             --director-mode "${{ inputs.director_mode }}" \
+            --llm "${{ inputs.llm_provider }}" \
+            --model "${{ inputs.llm_model }}" \
             --voice "${{ inputs.voice != '' && inputs.voice || 'en-IN-NeerjaNeural' }}" \
             --out-dir runs
       - name: Upload M5 run artifacts
