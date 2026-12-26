@@ -146,7 +146,7 @@ jobs:
 
           import azure.cognitiveservices.speech as speechsdk
 
-          voice = os.environ.get("AZURE_SPEECH_VOICE", "en-IN-NeerjaNeural")
+          voice = os.environ.get("AZURE_SPEECH_VOICE") or "en-IN-NeerjaNeural"
           speech_config = speechsdk.SpeechConfig(
               subscription=os.environ["AZURE_SPEECH_KEY"],
               region=os.environ["AZURE_SPEECH_REGION"],
