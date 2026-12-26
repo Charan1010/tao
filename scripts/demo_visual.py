@@ -23,7 +23,7 @@ from backend.agents.visual_context import (  # noqa: E402
     sha256,
 )
 from backend.agents.visual_director import baseline_direction  # noqa: E402
-from backend.agents.visual_pipeline import VisualLimits, run_visual_pipeline  # noqa: E402
+from backend.agents.visual_pipeline import VisualLimits, prepare_resume, run_visual_pipeline  # noqa: E402
 from backend.core.config import LlmProvider, get_settings  # noqa: E402
 from backend.providers.azure_image import (  # noqa: E402
     AzureFluxImageProvider,
@@ -159,6 +159,8 @@ async def run(args: argparse.Namespace) -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     summary = {"input_mode": args.input_mode, "director_mode": args.director_mode, "results": []}
     try:
+        if (args.resume_snapshot_root or args.resume_run_id) and args.input_mode != "artifact":
+            raise VisualFailed("Resume is supported only for artifact input")
         if args.input_mode == "fixture":
             if args.llm != "scripted" or args.review_mode != "human" or args.authorize_paid_calls:
                 raise VisualFailed("Fixture mode is offline only; use scripted and human review")
@@ -205,8 +207,20 @@ async def run(args: argparse.Namespace) -> int:
             contexts = artifact_contexts(args)
             if args.llm != "azure" and (args.director_mode == "llm" or args.review_mode != "human"):
                 raise VisualFailed("Live LLM direction/review requires Azure provider")
-        # Preflight entire selected workload before sending any requests.
-        if sum(len(c.assets) for c in contexts) > args.max_images:
+        if bool(args.resume_snapshot_root) != bool(args.resume_run_id):
+            raise VisualFailed("Resume run ID and snapshot root must be supplied together")
+        if args.resume_run_id and args.input_mode != "artifact":
+            raise VisualFailed("Resume is supported only for explicit artifact input")
+        # Preflight every selected resume before any paid calls.
+        resumes = {}
+        if args.resume_snapshot_root:
+            previous = LocalArtifactStore(args.resume_snapshot_root)
+            for context in contexts:
+                resumes[context.episode_id] = await prepare_resume(
+                    context, previous, provider, run_id=args.resume_run_id, mode=args.director_mode
+                )
+        # Existing cached candidates do not consume a new image submission.
+        if not resumes and sum(len(c.assets) for c in contexts) > args.max_images:
             raise VisualFailed("Image budget below the number of selected unique assets")
         store = LocalArtifactStore(args.out_dir)
         remaining = args.max_images
@@ -229,7 +243,12 @@ async def run(args: argparse.Namespace) -> int:
                     else None
                 )
             # Keep enough budget reserved for the rest of the selected episodes.
-            reserve = sum(len(c.assets) for c in contexts[i + 1 :])
+            reserve = sum(
+                len(c.assets) - len(resumes[c.episode_id].records)
+                if c.episode_id in resumes
+                else len(c.assets)
+                for c in contexts[i + 1 :]
+            )
             limit = max(0, remaining - reserve)
             result = await run_visual_pipeline(
                 context,
@@ -242,9 +261,31 @@ async def run(args: argparse.Namespace) -> int:
                     max_images=limit, max_repairs=2 if args.review_mode == "llm_repair" else 0
                 ),
                 attempt=args.attempt,
+                resume=resumes.get(context.episode_id),
             )
             remaining -= result.report.get("attempted_images", 0)
             summary["results"].append(result.report)
+            print(
+                f"M6 {context.episode_id}: {result.report['status']}; "
+                f"ready={result.report.get('ready_count', 0)}/{len(context.assets)}, "
+                f"new={result.report.get('new_images', 0)}, "
+                f"cache={result.report.get('cache_hits', 0)}"
+            )
+            for row in result.manifest.get("assets", []):
+                if row["status"] != "ready_for_review":
+                    review = row.get("review", {})
+                    print(
+                        f"  {row['asset_id']}: {row['status']}; "
+                        f"{row.get('error') or review.get('status') or row.get('missing_refs')}"
+                    )
+                    for entry in review.get("review_attempts", []):
+                        for err in entry.get("validation_errors", []):
+                            print(
+                                "    review field:",
+                                ".".join(map(str, err.get("loc", []))),
+                                err.get("type"),
+                            )
+
         return 0 if all(r["status"] == "ready_for_review" for r in summary["results"]) else 1
     except Exception as exc:  # noqa: BLE001
         # Known failures contain sanitized operational messages. Unknown exceptions may
@@ -281,6 +322,8 @@ def main() -> int:
     for stage in ["m2", "m3", "m4", "m5"]:
         p.add_argument(f"--{stage}-snapshot-root", type=Path)
         p.add_argument(f"--{stage}-run-id")
+    p.add_argument("--resume-snapshot-root", type=Path)
+    p.add_argument("--resume-run-id")
     p.add_argument("--authorize-paid-calls", action="store_true")
     p.add_argument("--out-dir", type=Path, default=ROOT / "runs")
     return asyncio.run(run(p.parse_args()))

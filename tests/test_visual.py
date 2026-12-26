@@ -551,3 +551,141 @@ def test_cli_no_authorization(monkeypatch, tmp_path):
         "authorization"
         in json.loads((tmp_path / "m6_visual_run_summary.json").read_text())["error"]
     )
+
+
+@pytest.mark.asyncio
+async def test_review_validation_retry_same_image(gita):
+    bad = good_review()
+    bad["summary"] = "x" * 701
+    plan = baseline_direction(gita)
+    llm = ScriptedLanguageModel([scripted_json(bad), scripted_json(good_review())])
+    result, usage = await review_image(gita, plan, plan["asset_directions"][0], bitmap(), [], llm)
+    assert result["status"] == "critic_pass" and usage.calls == 2
+    assert result["review_attempts"][0]["validation_errors"][0]["loc"] == ("summary",)
+    assert llm.requests[1]["messages"][1] == llm.requests[0]["messages"][1]
+    assert "summary" in llm.requests[1]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_review_exhausted_records_exact_errors(gita):
+    plan = baseline_direction(gita)
+    invalid = good_review()
+    invalid["semantic_fit"] = 5
+    llm = ScriptedLanguageModel([scripted_json(invalid), scripted_json(invalid)])
+    result, _ = await review_image(gita, plan, plan["asset_directions"][0], bitmap(), [], llm)
+    assert result["status"] == "critic_unavailable"
+    assert len(result["review_attempts"]) == 2
+    assert result["review_attempts"][1]["validation_errors"][0]["loc"] == ("semantic_fit",)
+
+
+def test_major_text_reject_even_with_high_scores():
+    from backend.agents.visual_review import revalidate_existing_review
+
+    bad = good_review()
+    bad["issues"] = [
+        {
+            "code": "text",
+            "severity": "major",
+            "observation": "Legible writing",
+            "suggested_change": "Remove writing",
+        }
+    ]
+    assert not VisualReview.model_validate(bad).passes
+    assert revalidate_existing_review({**bad, "status": "critic_pass"})["status"] == "critic_reject"
+
+
+@pytest.mark.asyncio
+async def test_unavailable_review_does_not_block_technical_dependencies(gita, tmp_path):
+    class FakeReal(CountingFixture):
+        provider = "mock-real"
+        model = "mock-model"
+
+        async def generate(self, request):
+            self.calls.append(request)
+            result = await FixtureImageProvider().generate(request)
+            return ImageResult(result.data, self.provider, self.model, "test-id", 0, "mock")
+
+    plan = with_reference(gita)
+    provider = FakeReal()
+    invalid = good_review()
+    invalid["semantic_fit"] = 6
+    critic = ScriptedLanguageModel(
+        [
+            scripted_json(invalid),
+            scripted_json(invalid),
+            *[scripted_json(good_review()) for _ in range(5)],
+        ]
+    )
+    result = await run_visual_pipeline(
+        gita,
+        LocalArtifactStore(tmp_path),
+        director=ScriptedLanguageModel([scripted_json(plan)]),
+        provider=provider,
+        review_model=critic,
+        limits=VisualLimits(max_images=6),
+    )
+    assert result.report["status"] == "partial"  # never claim unreviewed asset passed
+    assert result.report["ready_count"] == 5
+    assert result.report["technically_usable_count"] == 6
+    assert result.manifest["assets"][0]["status"] == "needs_review"
+    assert provider.calls[-1].references[0].asset_id == "A001"
+    assert len(provider.calls) == 6
+
+
+@pytest.mark.asyncio
+async def test_resume_caches_prior_images_with_zero_provider_calls(gita, tmp_path):
+    from backend.agents.visual_pipeline import prepare_resume
+
+    original = LocalArtifactStore(tmp_path / "old")
+    new = LocalArtifactStore(tmp_path / "new")
+    provider = CountingFixture()
+    plan = with_reference(gita)
+    await run_visual_pipeline(
+        gita,
+        original,
+        director=ScriptedLanguageModel([scripted_json(plan)]),
+        provider=provider,
+        limits=VisualLimits(max_images=6),
+    )
+    resume = await prepare_resume(gita, original, provider, run_id="1", mode="llm")
+    provider.calls.clear()
+    result = await run_visual_pipeline(
+        gita,
+        new,
+        director=None,
+        provider=provider,
+        limits=VisualLimits(max_images=0),
+        resume=resume,
+    )
+    assert result.report["ready_count"] == 6 and result.report["new_images"] == 0
+    assert result.report["cache_hits"] == 6 and not provider.calls
+    assert result.report["director"]["usage"]["calls"] == 0
+    # The new artifact is itself resumable, with materialized cache entries.
+    next_resume = await prepare_resume(gita, new, provider, run_id="2", mode="llm")
+    assert len(next_resume.records) == 6
+
+
+@pytest.mark.asyncio
+async def test_resume_wrong_source_rejected(gita, tmp_path):
+    from backend.agents.visual_pipeline import prepare_resume
+
+    store = LocalArtifactStore(tmp_path / "old")
+    provider = CountingFixture()
+    await run_visual_pipeline(
+        gita,
+        store,
+        director=None,
+        mode="deterministic",
+        provider=provider,
+        limits=VisualLimits(max_images=6),
+    )
+    changed = copy.deepcopy(gita.payload)
+    changed["source"]["m4_run_id"] = "999"
+    with pytest.raises(VisualFailed, match="source"):
+        await prepare_resume(
+            VisualContext(changed, gita.raw_files),
+            store,
+            provider,
+            run_id="1",
+            mode="deterministic",
+        )

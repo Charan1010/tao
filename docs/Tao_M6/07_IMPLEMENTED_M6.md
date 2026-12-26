@@ -18,3 +18,26 @@ uv run python scripts/demo_visual.py --input-mode fixture --episode-selection bo
 ```
 
 The [official Microsoft Foundry FLUX sample](https://github.com/microsoft-foundry/foundry-samples/tree/main/samples/python/black-forest-labs/flux) uses the native FLUX route, count of one (n), and data[0].b64_json response. The adapter implements that response plus the documented URL form; live smoke still required.
+
+## Follow-up: reviewer validation and resume
+A live reviewer may return malformed or locally invalid JSON even with structured output.
+The critic now records raw review response, finish reason and field-level validation errors,
+then makes one bounded correction call against the **same** image and reference context.
+Transport failures of unknown billing outcome are not retried. If the critic is still
+unavailable, a technically valid image can serve as a conditioning candidate so the remaining
+chain continues; the asset stays needs_review and the episode remains partial. A rejected
+anchor is still blocked. Critical issues and major text/source/safety violations reject even
+when the other scores are high.
+
+The optional manual workflow input `resume_m6_run_id` downloads the named previous artifact
+and restores its validated applied direction, exact-request image cache and prior visual reviews
+that still satisfy the current rubric. It verifies identical M2-M5 source identity, deployment,
+asset/shot IDs, request configuration, and actual image hashes before any paid call. Incompatible
+input or corrupted cache fails closed. Cached images are not new image submissions; genuinely
+missing assets and bounded quality repairs use the new allowance. A prior invalid review is retried
+on the existing cached image, not resynthesized. The selected latest candidate seed is preserved;
+if an anchor is repaired, its changed reference hash invalidates dependent cache keys. The new
+artifact is complete and contains the reused cache entries needed for another resume. Only
+accepted technically verified candidate images may serve as inputs; all still need human review.
+
+No live model calls were used to verify the fix; real prior-artifact replay used a mock provider.
