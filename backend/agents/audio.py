@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -23,6 +23,9 @@ from backend.providers.azure_speech import (
     SpeechSynthesizer,
 )
 from backend.storage.interface import ArtifactStore, put_json, revision_key
+
+if TYPE_CHECKING:
+    from backend.providers.azure_llm import LanguageModel
 
 SSML_NS = "http://www.w3.org/2001/10/synthesis"
 MSTTS_NS = "https://www.w3.org/2001/mstts"
@@ -106,6 +109,7 @@ class AudioContext(_StrictModel):
     spoken_text: str
     beats: list[AudioBeatContext]
     shots: list[AudioShotContext]
+    director_context: dict[str, Any] = Field(default_factory=dict)
     future_soundscape: dict[str, Any]
     warnings: list[str] = Field(default_factory=list)
 
@@ -133,6 +137,7 @@ class PerformanceSpan(_StrictModel):
     range_pct: int
     contour: list[tuple[int, float]] = Field(default_factory=list)
     volume_pct: int
+    additional_pause_after_ms: int = Field(default=0, ge=0, le=350)
     pronunciation: list[PronunciationAnnotation] = Field(default_factory=list)
     reason: str
     source_field_paths: list[str]
@@ -288,6 +293,72 @@ def _source_hashes_from_payloads(
     return hashes
 
 
+def _build_director_context(
+    *,
+    script: dict[str, Any],
+    script_context: dict[str, Any],
+    storyboard: dict[str, Any],
+) -> dict[str, Any]:
+    assets_by_id = {
+        str(row.get("asset_id")): {
+            "asset_id": str(row.get("asset_id")),
+            "image_prompt": row.get("image_prompt"),
+            "continuity_note": row.get("continuity_note"),
+        }
+        for row in (storyboard.get("assets") or [])
+        if row.get("asset_id")
+    }
+    shots_payload = []
+    for row in storyboard.get("shots") or []:
+        asset_id = row.get("asset_id")
+        shots_payload.append(
+            {
+                "shot_id": row.get("shot_id"),
+                "beat_id": row.get("beat_id"),
+                "unit_ids": row.get("unit_ids") or [],
+                "asset_id": asset_id,
+                "visual_role": row.get("visual_role"),
+                "framing": row.get("framing"),
+                "motion": row.get("motion"),
+                "transition": row.get("transition"),
+                "hold_reason": row.get("hold_reason"),
+                "timing_estimate": row.get("timing_estimate") or {},
+                "verse_overlay": row.get("verse_overlay"),
+                "audio_intent": row.get("audio_intent") or {},
+                "asset": assets_by_id.get(str(asset_id)),
+            }
+        )
+    return {
+        "episode": {
+            "title": script.get("title"),
+            "central_question": script.get("central_question"),
+            "through_line": script.get("through_line"),
+            "audience": script.get("audience"),
+            "language": script.get("language"),
+            "target_seconds": script.get("target_seconds"),
+            "editorial_notes": script.get("editorial_notes"),
+            "script_context_episode": (script_context.get("episode") or {}),
+        },
+        "treatment": {
+            "concept": (storyboard.get("treatment") or {}).get("concept"),
+            "mood": (storyboard.get("treatment") or {}).get("mood"),
+            "continuity": (storyboard.get("treatment") or {}).get("continuity"),
+            "lighting": (storyboard.get("treatment") or {}).get("lighting"),
+            "palette": (storyboard.get("treatment") or {}).get("palette"),
+            "editorial_notes": list(storyboard.get("editorial_notes") or []),
+        },
+        "research": {
+            "research_findings": list(script_context.get("research_findings") or []),
+            "claim_mappings": list(script_context.get("claim_mappings") or []),
+            "evidence_candidates": list(script_context.get("evidence_candidates") or []),
+            "graph_context": list(script_context.get("graph_context") or []),
+            "supplementary_context": list(script_context.get("supplementary_context") or []),
+        },
+        "story_beats": list(script.get("story_beats") or []),
+        "shots": shots_payload,
+    }
+
+
 def prepare_audio_context(
     *,
     script_json_bytes: bytes,
@@ -423,6 +494,11 @@ def prepare_audio_context(
         spoken_text=spoken_text,
         beats=beat_context_rows,
         shots=shot_rows,
+        director_context=_build_director_context(
+            script=script,
+            script_context=script_context,
+            storyboard=storyboard,
+        ),
         future_soundscape={
             "global": {
                 "treatment_soundscape": (storyboard.get("treatment") or {}).get("soundscape"),
@@ -617,6 +693,7 @@ def build_audio_direction(
                     range_pct=range_pct,
                     contour=[(pct, st) for pct, st in profile.contour],
                     volume_pct=volume_pct,
+                    additional_pause_after_ms=0,
                     pronunciation=pronunciation,
                     reason=f"profile={intent} from {beat.function}/{beat.purpose}",
                     source_field_paths=[
@@ -760,6 +837,10 @@ def compile_audio_ssml(
             _apply_pronunciation_text(prosody, span.text, span.pronunciation)
             if include_span_bookmarks:
                 ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"span:{span.span_id}:end"})
+            if span.additional_pause_after_ms > 0:
+                ET.SubElement(
+                    voice, f"{{{SSML_NS}}}break", {"time": f"{span.additional_pause_after_ms}ms"}
+                )
 
         ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"shot:{shot.shot_id}:speech_end"})
         for hold_ms in (
@@ -1127,6 +1208,8 @@ async def run_audio_pipeline(
     storyboard_report_path: Path,
     synthesizer: SpeechSynthesizer | None = None,
     voice: str = DEFAULT_VOICE,
+    director_mode: str = "deterministic",
+    llm: LanguageModel | None = None,
 ) -> dict[str, Any]:
     script_json_bytes = await asyncio.to_thread(script_json_path.read_bytes)
     script_context = _read_json(script_context_path)
@@ -1161,8 +1244,44 @@ async def run_audio_pipeline(
             "storyboard_sha256": _sha256_file(storyboard_json_path),
         },
     )
-    direction = build_audio_direction(context)
-    direction = direction.model_copy(update={"voice": voice or DEFAULT_VOICE})
+    direction = build_audio_direction(context).model_copy(update={"voice": voice or DEFAULT_VOICE})
+    direction_report: dict[str, Any] = {
+        "mode_requested": director_mode,
+        "mode_applied": "deterministic",
+        "prompt_version": None,
+        "prompt_sha256": None,
+        "cache_key": None,
+        "cache_hit": False,
+        "provider": None,
+        "model": None,
+        "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0},
+    }
+    direction_attempts: list[dict[str, Any]] = []
+    if director_mode == "llm":
+        if llm is None:
+            raise AudioFailed("director_mode=llm requires a configured language model")
+        from backend.agents.audio_director import (
+            AudioDirectorFailed,
+            LLMVoiceDirector,
+        )
+
+        director = LLMVoiceDirector()
+        try:
+            llm_result = await director.direct(context=context, base_direction=direction, llm=llm)
+        except AudioDirectorFailed as exc:
+            raise AudioFailed(
+                "LLM voice direction failed before synthesis",
+                partial_result={
+                    "context": context.model_dump(mode="json"),
+                    "direction": direction.model_dump(mode="json"),
+                    "direction_report": exc.report,
+                    "direction_attempts": exc.attempts,
+                },
+                diagnostics=exc.diagnostics,
+            ) from exc
+        direction = llm_result.direction.model_copy(update={"voice": voice or DEFAULT_VOICE})
+        direction_report = llm_result.report
+        direction_attempts = llm_result.attempts
     ssml_text, ssml_warnings = compile_audio_ssml(context=context, direction=direction)
     synth = synthesizer or FakeSpeechSynthesizer(voice=voice or DEFAULT_VOICE)
     shot_plans = [
@@ -1185,6 +1304,8 @@ async def run_audio_pipeline(
                 "context": context.model_dump(mode="json"),
                 "direction": direction.model_dump(mode="json"),
                 "ssml": ssml_text,
+                "direction_report": direction_report,
+                "direction_attempts": direction_attempts,
             },
             diagnostics={"provider_error": str(exc), "provider_diagnostics": exc.diagnostics},
         ) from exc
@@ -1195,6 +1316,8 @@ async def run_audio_pipeline(
                 "context": context.model_dump(mode="json"),
                 "direction": direction.model_dump(mode="json"),
                 "ssml": ssml_text,
+                "direction_report": direction_report,
+                "direction_attempts": direction_attempts,
                 "speech_events": [row.__dict__ for row in output.events],
             },
         )
@@ -1253,6 +1376,8 @@ async def run_audio_pipeline(
                 "context": context.model_dump(mode="json"),
                 "direction": direction.model_dump(mode="json"),
                 "ssml": ssml_text,
+                "direction_report": direction_report,
+                "direction_attempts": direction_attempts,
                 "wav_bytes": output.wav_bytes,
                 "speech_events": serialized_events,
                 "timeline": timeline,
@@ -1266,6 +1391,8 @@ async def run_audio_pipeline(
                 "context": context.model_dump(mode="json"),
                 "direction": direction.model_dump(mode="json"),
                 "ssml": ssml_text,
+                "direction_report": direction_report,
+                "direction_attempts": direction_attempts,
                 "wav_bytes": output.wav_bytes,
                 "speech_events": serialized_events,
                 "timeline": timeline,
@@ -1274,6 +1401,8 @@ async def run_audio_pipeline(
     return {
         "context": context.model_dump(mode="json"),
         "direction": direction.model_dump(mode="json"),
+        "direction_report": direction_report,
+        "direction_attempts": direction_attempts,
         "ssml": ssml_text,
         "wav_bytes": output.wav_bytes,
         "speech_events": serialized_events,
@@ -1294,6 +1423,12 @@ async def persist_audio_result(
     keys = {
         "audio_context": revision_key(episode_id, revision, *base, "audio_context.json"),
         "audio_direction": revision_key(episode_id, revision, *base, "audio_direction.json"),
+        "audio_direction_report": revision_key(
+            episode_id, revision, *base, "audio_direction_report.json"
+        ),
+        "audio_direction_attempts": revision_key(
+            episode_id, revision, *base, "audio_direction_attempts.json"
+        ),
         "narration_ssml": revision_key(episode_id, revision, *base, "narration.ssml"),
         "narration_wav": revision_key(episode_id, revision, *base, "narration.wav"),
         "speech_events": revision_key(episode_id, revision, *base, "speech_events.json"),
@@ -1307,6 +1442,16 @@ async def persist_audio_result(
     timeline = result["timeline"]
     await put_json(store, keys["audio_context"], context.model_dump(mode="json"))
     await put_json(store, keys["audio_direction"], direction.model_dump(mode="json"))
+    await put_json(
+        store,
+        keys["audio_direction_report"],
+        result.get("direction_report") or {"mode_applied": direction.mode},
+    )
+    await put_json(
+        store,
+        keys["audio_direction_attempts"],
+        {"attempts": result.get("direction_attempts") or []},
+    )
     await store.put_bytes(
         keys["narration_ssml"],
         (str(result["ssml"]).rstrip() + "\n").encode("utf-8"),
@@ -1370,6 +1515,20 @@ async def persist_audio_failure(
     if isinstance(partial_result.get("direction"), dict):
         keys["audio_direction"] = revision_key(episode_id, revision, *base, "audio_direction.json")
         await put_json(store, keys["audio_direction"], partial_result["direction"])
+    if isinstance(partial_result.get("direction_report"), dict):
+        keys["audio_direction_report"] = revision_key(
+            episode_id, revision, *base, "audio_direction_report.json"
+        )
+        await put_json(store, keys["audio_direction_report"], partial_result["direction_report"])
+    if isinstance(partial_result.get("direction_attempts"), list):
+        keys["audio_direction_attempts"] = revision_key(
+            episode_id, revision, *base, "audio_direction_attempts.json"
+        )
+        await put_json(
+            store,
+            keys["audio_direction_attempts"],
+            {"attempts": partial_result["direction_attempts"]},
+        )
     if isinstance(partial_result.get("ssml"), str):
         keys["narration_ssml"] = revision_key(episode_id, revision, *base, "narration.ssml")
         await store.put_bytes(

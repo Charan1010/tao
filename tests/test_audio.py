@@ -17,6 +17,7 @@ from backend.agents.audio import (
     prepare_audio_context,
     run_audio_pipeline,
 )
+from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.providers.azure_speech import (
     ShotSynthesisPlan,
     SpeechEvent,
@@ -271,3 +272,128 @@ async def test_run_audio_pipeline_uses_measured_word_events_for_captions():
     assert timeline["synthetic"] is False
     assert timeline["captions_available"] is True
     assert timeline["words"][0]["text"].startswith("w")
+
+
+async def test_run_audio_pipeline_llm_mode_applies_scripted_direction():
+    def _respond(messages, tools):  # type: ignore[no-untyped-def]
+        del tools
+        payload = json.loads(messages[-1]["content"])
+        rows = []
+        for idx, span in enumerate(payload["ordered_spans"]):
+            rows.append(
+                {
+                    "span_id": span["span_id"],
+                    "intent": "Warm human pacing for this meaning-driven line",
+                    "style": "empathetic" if idx == 0 else None,
+                    "styledegree": 1.0 if idx == 0 else None,
+                    "rate_pct": 1 if idx == 0 else 0,
+                    "pitch_st": 0.2 if idx == 0 else 0.0,
+                    "range_pct": 10 if idx == 0 else 6,
+                    "volume_pct": 0,
+                    "contour": [{"position_pct": 35, "pitch_delta_st": 0.4}] if idx == 0 else [],
+                    "additional_pause_after_ms": 0,
+                    "reason": "Keeps emotional arc without changing text",
+                }
+            )
+        return scripted_json({"spans": rows})
+
+    llm = ScriptedLanguageModel([_respond])
+
+    class _MockSynth:
+        async def synthesize(
+            self, *, ssml: str, shot_plans: list[ShotSynthesisPlan], output_wav_path=None
+        ):
+            del output_wav_path
+            assert "<mstts:express-as" in ssml
+            sample_rate = 24_000
+            starts = [1200 + i * 20_000 for i in range(len(shot_plans))]
+            events: list[SpeechEvent] = []
+            for idx, shot in enumerate(shot_plans):
+                start = starts[idx]
+                events.append(
+                    SpeechEvent(
+                        event_type="bookmark",
+                        marker_id=f"shot:{shot.shot_id}:start",
+                        offset_ticks=int(round(start / sample_rate * 10_000_000)),
+                        duration_ticks=None,
+                    )
+                )
+                events.append(
+                    SpeechEvent(
+                        event_type="bookmark",
+                        marker_id=f"shot:{shot.shot_id}:speech_end",
+                        offset_ticks=int(round((start + 10_000) / sample_rate * 10_000_000)),
+                        duration_ticks=None,
+                    )
+                )
+            total_samples = starts[-1] + 20_000
+            wav_bytes = _silent_wav_bytes(sample_rate_hz=sample_rate, total_samples=total_samples)
+            return SpeechSynthesisOutput(
+                wav_bytes=wav_bytes,
+                sample_rate_hz=sample_rate,
+                channels=1,
+                sample_width_bytes=2,
+                events=events,
+                provider="azure-speech",
+                voice="en-IN-NeerjaNeural",
+                character_count=200,
+            )
+
+    episode_id, revision = _episode_and_revision("gita")
+    result = await run_audio_pipeline(
+        episode_id=episode_id,
+        revision=revision,
+        synthesizer=_MockSynth(),
+        voice="en-IN-NeerjaNeural",
+        director_mode="llm",
+        llm=llm,
+        **_fixture("gita"),
+    )
+    assert result["direction"]["mode"] == "llm"
+    assert result["direction_report"]["mode_applied"] == "llm"
+
+
+async def test_run_audio_pipeline_llm_invalid_draft_fails_before_speech():
+    called = {"count": 0}
+    llm = ScriptedLanguageModel(
+        [
+            scripted_json(
+                {
+                    "spans": [
+                        {
+                            "span_id": "BAD",
+                            "intent": "Invalid span",
+                            "style": None,
+                            "styledegree": None,
+                            "rate_pct": 0,
+                            "pitch_st": 0.0,
+                            "range_pct": 0,
+                            "volume_pct": 0,
+                            "contour": [],
+                            "additional_pause_after_ms": 0,
+                            "reason": "bad",
+                        }
+                    ]
+                }
+            )
+        ]
+    )
+
+    class _MockSynth:
+        async def synthesize(self, *, ssml: str, shot_plans, output_wav_path=None):
+            del ssml, shot_plans, output_wav_path
+            called["count"] += 1
+            raise AssertionError("synthesize should not be called")
+
+    episode_id, revision = _episode_and_revision("gita")
+    with pytest.raises(AudioFailed, match="LLM voice direction failed before synthesis"):
+        await run_audio_pipeline(
+            episode_id=episode_id,
+            revision=revision,
+            synthesizer=_MockSynth(),
+            voice="en-US-AriaNeural",
+            director_mode="llm",
+            llm=llm,
+            **_fixture("gita"),
+        )
+    assert called["count"] == 0

@@ -23,10 +23,17 @@ from backend.agents.audio import (  # noqa: E402
     persist_audio_result,
     run_audio_pipeline,
 )
+from backend.core.config import LlmProvider, get_settings  # noqa: E402
+from backend.providers.azure_llm import (  # noqa: E402
+    LanguageModel,
+    ScriptedLanguageModel,
+    scripted_json,
+)
 from backend.providers.azure_speech import (  # noqa: E402
     AzureSpeechSynthesizer,
     FakeSpeechSynthesizer,
 )
+from backend.providers.llm_factory import LlmNotConfigured, build_language_model  # noqa: E402
 from backend.storage.interface import sha256_hex  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
 
@@ -200,6 +207,37 @@ def _verify_manifest_hashes(row: dict[str, Any]) -> None:
             raise SystemExit(f"Fixture hash mismatch for {base_dir / name}")
 
 
+def _scripted_voice_direction_model() -> ScriptedLanguageModel:
+    def _respond(messages, tools):  # type: ignore[no-untyped-def]
+        del tools
+        payload = json.loads(messages[-1]["content"])
+        spans = payload.get("ordered_spans") or []
+        rows = []
+        for idx, span in enumerate(spans):
+            is_first = idx == 0
+            is_quote = str(span.get("kind") or "") == "verified_quote"
+            rows.append(
+                {
+                    "span_id": span["span_id"],
+                    "intent": "Respectful clarity with natural pacing"
+                    if is_quote
+                    else "Warm conversational narration grounded in meaning",
+                    "style": "empathetic" if is_first and not is_quote else None,
+                    "styledegree": 1.0 if is_first and not is_quote else None,
+                    "rate_pct": 1 if is_first else 0,
+                    "pitch_st": 0.2 if is_first else 0.0,
+                    "range_pct": 10 if is_first else 6,
+                    "volume_pct": 0,
+                    "contour": [{"position_pct": 35, "pitch_delta_st": 0.4}] if is_first else [],
+                    "additional_pause_after_ms": 0,
+                    "reason": "Scripted offline LLM audition baseline",
+                }
+            )
+        return scripted_json({"spans": rows})
+
+    return ScriptedLanguageModel([_respond])
+
+
 async def _run_single(
     *,
     store: LocalArtifactStore,
@@ -208,6 +246,8 @@ async def _run_single(
     voice: str,
     live: bool,
     director_mode: str,
+    llm: LanguageModel | None,
+    llm_kind: str,
 ) -> dict[str, Any]:
     base = Path(row["base_dir"])
     storyboard_dir = Path(row.get("storyboard_dir") or base)
@@ -230,9 +270,13 @@ async def _run_single(
     run_metadata = {
         "source": row.get("source") or {},
         "director_mode_requested": director_mode,
-        "director_mode_applied": "deterministic",
+        "director_mode_applied": director_mode,
         "live": live,
+        "llm_provider_requested": llm_kind if director_mode == "llm" else None,
     }
+    llm_for_episode = llm
+    if director_mode == "llm" and llm_kind == "scripted":
+        llm_for_episode = _scripted_voice_direction_model()
     try:
         result = await run_audio_pipeline(
             episode_id=str(row["episode_id"]),
@@ -245,6 +289,8 @@ async def _run_single(
             storyboard_report_path=storyboard_dir / "storyboard_report.json",
             synthesizer=synth,
             voice=voice,
+            director_mode=director_mode,
+            llm=llm_for_episode,
         )
     except AudioFailed as exc:
         failure_keys = await persist_audio_failure(
@@ -277,8 +323,7 @@ async def _run_single(
     elapsed = time.perf_counter() - started
     warnings = list(result["direction"].get("warnings") or [])
     warnings.extend(result["timeline"].get("warnings") or [])
-    if director_mode == "llm":
-        warnings.append("director_mode=llm requested; deterministic direction applied.")
+    direction_report = result.get("direction_report") or {}
     return {
         "status": "ready",
         "episode_id": row["episode_id"],
@@ -289,7 +334,10 @@ async def _run_single(
         "artifact_keys": keys,
         "warnings": sorted(set(warnings)),
         "director_mode_requested": director_mode,
-        "director_mode_applied": "deterministic",
+        "director_mode_applied": direction_report.get("mode_applied", "deterministic"),
+        "llm_provider_applied": direction_report.get("provider"),
+        "llm_model_applied": direction_report.get("model"),
+        "llm_cache_hit": bool(direction_report.get("cache_hit")),
     }
 
 
@@ -300,6 +348,17 @@ async def main_async(args: argparse.Namespace) -> int:
         for key in ("AZURE_SPEECH_KEY", "AZURE_SPEECH_REGION"):
             if not os.environ.get(key):
                 raise SystemExit(f"Missing required environment variable: {key}")
+    llm: LanguageModel | None = None
+    if args.director_mode == "llm" and args.llm == "azure":
+        settings = get_settings().model_copy(deep=True)
+        if args.model:
+            settings.azure_openai_deployment = args.model
+        try:
+            llm = build_language_model(
+                settings, provider=LlmProvider("azure"), authorize_paid=args.authorize_paid_calls
+            )
+        except LlmNotConfigured as exc:
+            raise SystemExit(str(exc)) from exc
 
     out_root = _resolve_path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -324,6 +383,8 @@ async def main_async(args: argparse.Namespace) -> int:
                 voice=args.voice,
                 live=args.live,
                 director_mode=args.director_mode,
+                llm=llm,
+                llm_kind=args.llm,
             )
         )
     run_doc = {
@@ -331,6 +392,8 @@ async def main_async(args: argparse.Namespace) -> int:
         "input_mode": args.input_mode,
         "voice": args.voice,
         "live": bool(args.live),
+        "llm_provider": args.llm if args.director_mode == "llm" else None,
+        "llm_model": args.model if args.director_mode == "llm" else None,
         "results": run_results,
         "director_mode_requested": args.director_mode,
     }
@@ -379,6 +442,12 @@ def _parser() -> argparse.ArgumentParser:
         "--director-mode",
         choices=["deterministic", "llm"],
         default="deterministic",
+    )
+    parser.add_argument("--llm", choices=["scripted", "azure"], default="scripted")
+    parser.add_argument(
+        "--model",
+        default="",
+        help="Optional Azure OpenAI deployment override when --llm azure.",
     )
     parser.add_argument(
         "--voice",
