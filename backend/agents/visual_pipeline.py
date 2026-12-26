@@ -12,8 +12,13 @@ from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
 from backend.agents.visual_context import VisualContext, VisualFailed, canonical_bytes, sha256
-from backend.agents.visual_director import direct_visuals, repair_visual_asset
-from backend.agents.visual_review import review_image
+from backend.agents.visual_director import (
+    DirectionResult,
+    direct_visuals,
+    repair_visual_asset,
+    validate_direction,
+)
+from backend.agents.visual_review import revalidate_existing_review, review_image
 from backend.providers.azure_image import (
     ImageFailed,
     ImageProvider,
@@ -23,7 +28,7 @@ from backend.providers.azure_image import (
     validate_image,
 )
 from backend.providers.azure_llm import LanguageModel, Usage
-from backend.storage.interface import ArtifactExists, ArtifactStore, revision_key
+from backend.storage.interface import ArtifactExists, ArtifactNotFound, ArtifactStore, revision_key
 
 
 class VisualLimits(BaseModel):
@@ -38,6 +43,100 @@ class VisualResult:
     report: dict
     manifest: dict
     shot_manifest: dict
+
+
+@dataclass
+class ResumeVisual:
+    store: ArtifactStore
+    plan: dict
+    records: dict[str, dict]
+    run_id: str
+
+
+def _provider_config(provider: ImageProvider) -> dict:
+    return {
+        "provider": provider.provider,
+        "model": provider.model,
+        "endpoint": getattr(provider, "url", None),
+    }
+
+
+async def prepare_resume(
+    context: VisualContext,
+    previous: ArtifactStore,
+    provider: ImageProvider,
+    *,
+    run_id: str,
+    mode: str,
+    prior_attempt: int = 1,
+) -> ResumeVisual:
+    """Reuse prior immutable plan and cache only with the exact pinned input identity."""
+    if not run_id.isdigit():
+        raise VisualFailed("Resume requires a numeric prior M6 run ID")
+    prefix = revision_key(
+        context.episode_id, context.revision, "attempts", f"visual-{prior_attempt:02d}"
+    )
+    try:
+        prior_context = json.loads(await previous.get_bytes(prefix + "/visual_context.json"))
+        report = json.loads(await previous.get_bytes(prefix + "/visual_report.json"))
+        plan = json.loads(await previous.get_bytes(prefix + "/visual_direction_applied.json"))
+        manifest = json.loads(await previous.get_bytes(prefix + "/asset_manifest.json"))
+    except (ArtifactNotFound, FileNotFoundError, KeyError) as exc:
+        raise VisualFailed("Previous M6 artifact is missing plan/results") from exc
+    if (
+        prior_context["source"] != context.payload["source"]
+        or manifest["source"] != context.payload["source"]
+        or report["director"]["mode"] != mode
+        or report["image_provider"] != provider.provider
+        or report["image_model"] != provider.model
+    ):
+        raise VisualFailed("Resume artifact source, director, or image deployment mismatch")
+    errors, missing = validate_direction(plan, context)
+    if errors or missing:
+        raise VisualFailed("Previous applied visual direction is no longer valid")
+    expected = [r["asset_id"] for r in context.assets]
+    if [r["asset_id"] for r in manifest["assets"]] != expected:
+        raise VisualFailed("Resume asset manifest differs from source")
+    records = {}
+    for row, asset in zip(plan["asset_directions"], manifest["assets"], strict=True):
+        aid = row["asset_id"]
+        if not asset.get("file"):
+            continue
+        file = asset["file"]
+        parent = file.rsplit("/", 1)[0]
+        if not parent.startswith(f"{prefix}/assets/{aid}/attempt-"):
+            raise VisualFailed("Resume asset file is not in the expected attempt")
+        request = json.loads(await previous.get_bytes(parent + "/request.json"))
+        if (
+            request["source"] != context.payload["source"]
+            or request["direction_sha256"] != sha256(canonical_bytes(row))
+            or request["provider"] != provider.provider
+            or request["model"] != provider.model
+        ):
+            raise VisualFailed(f"Resume request mismatch for {aid}")
+        key = asset["request_key"]
+        if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+            raise VisualFailed("Invalid cached image key")
+        cache = revision_key(context.episode_id, context.revision, "visual-cache", key)
+        reservation = json.loads(await previous.get_bytes(cache + "/reservation.json"))
+        meta = json.loads(await previous.get_bytes(cache + "/result.json"))
+        if reservation["config"] != _provider_config(provider):
+            raise VisualFailed("Resume FLUX configuration differs from original")
+        image = await previous.get_bytes(cache + "/image")
+        if (
+            meta["status"] != "generated"
+            or sha256(image) != asset["sha256"]
+            or meta["sha256"] != asset["sha256"]
+            or sha256(await previous.get_bytes(file)) != asset["sha256"]
+        ):
+            raise VisualFailed(f"Resume image hash mismatch for {aid}")
+        records[aid] = {
+            "seed": request["seed"],
+            "request_key": key,
+            "sha256": asset["sha256"],
+            "review": asset.get("review", {}),
+        }
+    return ResumeVisual(previous, plan, records, run_id)
 
 
 def dimensions(context: VisualContext, limits: VisualLimits) -> tuple[int, int]:
@@ -73,13 +172,10 @@ async def _generate_or_reuse(
     source_key: str,
     *,
     can_generate: bool,
+    previous: ArtifactStore | None = None,
 ) -> tuple[ImageResult, bool, str]:
     """Cache verified immutable original bytes only. Pending submit blocks blind retries."""
-    configuration = {
-        "provider": provider.provider,
-        "model": provider.model,
-        "endpoint": getattr(provider, "url", None),
-    }
+    configuration = _provider_config(provider)
     key = sha256(
         canonical_bytes(
             {"config": configuration, "source": source_key, "request": request.metadata()}
@@ -89,6 +185,23 @@ async def _generate_or_reuse(
     result_key = prefix + "/result.json"
     image_key = prefix + "/image"
     reservation = prefix + "/reservation.json"
+    # Restore only the exact cache entry requested by the current plan; verify the
+    # reservation and bytes before reuse. Never copy arbitrary old artifacts.
+    if previous is not None and not await store.exists(reservation):
+        if await previous.exists(reservation):
+            claim = json.loads(await previous.get_bytes(reservation))
+            if claim["config"] != configuration or claim["request"] != request.metadata():
+                raise ImageFailed("Previous reservation differs from current request")
+            await _save_json(store, reservation, claim)
+            if await previous.exists(result_key):
+                old = json.loads(await previous.get_bytes(result_key))
+                if old["status"] == "generated":
+                    raw = await previous.get_bytes(image_key)
+                    props = validate_image(raw, expected=(request.width, request.height))
+                    if props["sha256"] != old["sha256"]:
+                        raise ImageFailed("Previous cache hash mismatch")
+                    await store.put_bytes(image_key, raw, content_type=props["mime"])
+                await _save_json(store, result_key, old)
     if await store.exists(result_key):
         meta = json.loads(await store.get_bytes(result_key))
         if meta["status"] != "generated":
@@ -175,6 +288,7 @@ async def run_visual_pipeline(
     review_model: LanguageModel | None = None,
     limits: VisualLimits | None = None,
     attempt: int = 1,
+    resume: ResumeVisual | None = None,
 ) -> VisualResult:
     limits = limits or VisualLimits()
     if attempt < 1:
@@ -189,7 +303,13 @@ async def run_visual_pipeline(
     await _save_json(store, prefix + "/visual_context.json", context.payload)
     for name, raw in context.raw_files.items():
         await store.put_bytes(prefix + "/source/" + name, raw, content_type="application/json")
-    outcome = await direct_visuals(context, director, mode=mode)
+    outcome = (
+        DirectionResult(
+            resume.plan, [{"mode": "resumed", "prior_run_id": resume.run_id}], Usage(), mode
+        )
+        if resume
+        else await direct_visuals(context, director, mode=mode)
+    )
     await _save_json(
         store, prefix + "/visual_direction_attempts.json", {"attempts": outcome.attempts}
     )
@@ -230,7 +350,13 @@ async def run_visual_pipeline(
             prompt = row["image_prompt"]
             if not prompt.lower().endswith("no readable writing, text, logos or watermarks."):
                 prompt += " No readable writing, text, logos or watermarks."
-            seed = int(sha256(canonical_bytes([source_key, aid, trial]))[:8], 16) % 2**31
+            prior = resume.records.get(aid) if resume else None
+            seed_parts = [source_key, aid, trial]
+            if resume and trial > 0:
+                seed_parts.append(resume.run_id)
+            seed = int(sha256(canonical_bytes(seed_parts))[:8], 16) % 2**31
+            if trial == 0 and prior:
+                seed = prior["seed"]
             request = ImageRequest(aid, prompt, w, h, seed, ref_bytes)
             await _save_json(
                 store,
@@ -252,6 +378,7 @@ async def run_visual_pipeline(
                     request,
                     sha256(canonical_bytes([source_key, row])),
                     can_generate=attempted_images < limits.max_images,
+                    previous=resume.store if resume else None,
                 )
                 cache_hits += int(cache_hit)
                 attempted_images += int(not cache_hit)
@@ -294,7 +421,17 @@ async def run_visual_pipeline(
             }
             image_results.append(metadata)
             await _save_json(store, ap + "/result.json", metadata)
-            if review_model is not None and not result.synthetic:
+            reused = (
+                revalidate_existing_review(prior["review"])
+                if prior
+                and prior["sha256"] == props["sha256"]
+                and prior["request_key"] == key
+                and review_model is not None
+                else None
+            )
+            if reused is not None:
+                review = reused
+            elif review_model is not None and not result.synthetic:
                 review, review_usage = await review_image(
                     context,
                     plan,
@@ -320,7 +457,11 @@ async def run_visual_pipeline(
                 ):
                     repairs += 1
                     revised, details, repair_usage = await repair_visual_asset(
-                        context, plan, aid, review, director
+                        context,
+                        plan,
+                        aid,
+                        {k: v for k, v in review.items() if k != "review_attempts"},
+                        director,
                     )
                     usage.add(repair_usage)
                     await _save_json(store, ap + "/repair_direction.json", details)
@@ -335,6 +476,9 @@ async def run_visual_pipeline(
                 break
             if review["status"] == "critic_unavailable":
                 assets[aid] = {**metadata, "status": "needs_review", "review": review}
+                # A malformed/unavailable review is not evidence of a bad image.
+                # Permit technically verified conditioning, but never call it accepted.
+                image_data[aid] = result.data
                 contact.append((aid + " REVIEW", result.data))
                 break
             assets[aid] = {**metadata, "status": "ready_for_review", "review": review}
@@ -377,7 +521,8 @@ async def run_visual_pipeline(
     if contact:
         sheet = await asyncio.to_thread(_contact_sheet, contact)
         await store.put_bytes(prefix + "/contact_sheet.png", sheet, content_type="image/png")
-    status = "ready_for_review" if len(image_data) == len(context.assets) else "partial"
+    ready_count = sum(a["status"] == "ready_for_review" for a in assets.values())
+    status = "ready_for_review" if ready_count == len(context.assets) else "partial"
     report = {
         "status": status,
         "episode_id": context.episode_id,
@@ -385,11 +530,13 @@ async def run_visual_pipeline(
         "director": outcome.report,
         "asset_count": len(context.assets),
         "shot_count": len(context.shots),
-        "ready_count": len(image_data),
+        "ready_count": ready_count,
+        "technically_usable_count": len(image_data),
         "new_images": new_images,
         "attempted_images": attempted_images,
         "cache_hits": cache_hits,
         "repair_requests": repairs,
+        "resumed_from_run_id": resume.run_id if resume else None,
         "review_and_repair_usage": vars(usage),
         "synthetic": provider.provider == "fixture",
         "image_provider": provider.provider,
@@ -405,7 +552,8 @@ async def run_visual_pipeline(
         "",
         f"Status: {status}. Human visual approval pending.",
         "",
-        f"Assets: {len(image_data)}/{len(context.assets)}; shots: {len(context.shots)}",
+        f"Reviewed/ready: {ready_count}/{len(context.assets)}; shots: {len(context.shots)}",
+        f"Technically usable: {len(image_data)}",
         f"New images: {new_images}; cache hits: {cache_hits}; repairs: {repairs}",
         "",
         "## Assets",

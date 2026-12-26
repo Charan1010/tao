@@ -42,10 +42,14 @@ on:
         default: human
         options: [human, llm, llm_repair]
       max_images:
-        description: "Maximum image submissions across both episodes (13 base; increase for repairs)"
+        description: "Maximum NEW image submissions across both episodes (13 base; increase for repairs)"
         type: number
         default: 13
         required: true
+      resume_m6_run_id:
+        description: "Optional prior M6 artifact run to reuse direction and existing images"
+        default: ""
+        required: false
       allow_paid_calls:
         description: "Type YES for billed LLM/image calls; blank for fixture"
         required: false
@@ -69,6 +73,7 @@ jobs:
       DIRECTOR_MODE: ${{ inputs.director_mode }}
       REVIEW_MODE: ${{ inputs.review_mode }}
       MAX_IMAGES: ${{ inputs.max_images }}
+      RESUME_M6_RUN_ID: ${{ inputs.resume_m6_run_id }}
       ALLOW_PAID: ${{ inputs.allow_paid_calls }}
       AZURE_FLUX_URL: ${{ vars.AZURE_FLUX_URL }}
       AZURE_FLUX_DEPLOYMENT: ${{ vars.AZURE_FLUX_DEPLOYMENT || 'FLUX.2-pro' }}
@@ -101,6 +106,9 @@ jobs:
             for v in "$M2_RUN_ID" "$M3_RUN_ID" "$M4_RUN_ID"; do
               [[ "$v" =~ ^[0-9]+$ ]] || { echo "Numeric source run ID required."; exit 1; }
             done
+            if [[ -n "$RESUME_M6_RUN_ID" && ! "$RESUME_M6_RUN_ID" =~ ^[0-9]+$ ]]; then
+              echo "Invalid optional M6 resume run ID"; exit 1
+            fi
             if [[ -n "$M5_RUN_ID" && ! "$M5_RUN_ID" =~ ^[0-9]+$ ]]; then
               echo "Invalid optional M5 run ID"; exit 1
             fi
@@ -145,6 +153,14 @@ jobs:
           run-id: ${{ inputs.m5_run_id }}
           github-token: ${{ github.token }}
           path: m5-input
+      - name: Download optional prior M6 artifact
+        if: inputs.input_mode == 'artifact' && inputs.resume_m6_run_id != ''
+        uses: actions/download-artifact@v5
+        with:
+          name: m6-artifact-visual-runs-${{ inputs.resume_m6_run_id }}
+          run-id: ${{ inputs.resume_m6_run_id }}
+          github-token: ${{ github.token }}
+          path: m6-prior
       - name: Run one paid FLUX smoke
         if: inputs.input_mode == 'smoke'
         run: |
@@ -156,6 +172,9 @@ jobs:
           extra=()
           if [[ -n "$M5_RUN_ID" ]]; then
             extra+=(--m5-snapshot-root m5-input --m5-run-id "$M5_RUN_ID")
+          fi
+          if [[ -n "$RESUME_M6_RUN_ID" ]]; then
+            extra+=(--resume-snapshot-root m6-prior --resume-run-id "$RESUME_M6_RUN_ID")
           fi
           uv run python scripts/demo_visual.py --input-mode artifact \
             --m2-snapshot-root m2-input --m2-run-id "$M2_RUN_ID" \
