@@ -547,9 +547,7 @@ def _missing_span_ids(
     if set(payload) != {"spans"} or not isinstance(rows, list) or not rows:
         return []
     expected = [span.span_id for span in direction.performance_spans]
-    if not all(
-        isinstance(row, dict) and isinstance(row.get("span_id"), str) for row in rows
-    ):
+    if not all(isinstance(row, dict) and isinstance(row.get("span_id"), str) for row in rows):
         return []
     present = [row["span_id"] for row in rows]
     present_set = set(present)
@@ -621,9 +619,7 @@ def _merge_missing_span_repair(
     rows = repair_payload.get("spans")
     if set(repair_payload) != {"spans"} or not isinstance(rows, list):
         raise ValueError("Missing-span repair must return an object containing only spans")
-    if not all(
-        isinstance(row, dict) and isinstance(row.get("span_id"), str) for row in rows
-    ):
+    if not all(isinstance(row, dict) and isinstance(row.get("span_id"), str) for row in rows):
         raise ValueError("Missing-span repair must return direction objects with string span IDs")
     received = [row["span_id"] for row in rows]
     if received != missing_ids:
