@@ -12,6 +12,7 @@ dependencies = [
     "jsonschema>=4.23",
     "httpx2>=2.18",
     "openai>=1.0",
+    "azure-cognitiveservices-speech>=1.43",
 ]
 
 [dependency-groups]

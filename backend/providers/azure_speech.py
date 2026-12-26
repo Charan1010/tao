@@ -1,0 +1,251 @@
+"""M5 speech synthesis adapters (offline fake + optional Azure Speech live adapter)."""
+
+from __future__ import annotations
+
+import io
+import re
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+
+@dataclass(frozen=True)
+class SpeechEvent:
+    event_type: str
+    marker_id: str | None
+    offset_ticks: int
+    duration_ticks: int | None
+
+
+@dataclass(frozen=True)
+class SpeechSynthesisOutput:
+    wav_bytes: bytes
+    sample_rate_hz: int
+    channels: int
+    sample_width_bytes: int
+    events: list[SpeechEvent]
+    provider: str
+    voice: str
+    character_count: int
+
+
+@dataclass(frozen=True)
+class ShotSynthesisPlan:
+    shot_id: str
+    speech_text: str
+    speech_seconds: float
+    pause_seconds: float
+    quote_hold_seconds: float
+    extra_hold_seconds: float
+
+
+class SpeechSynthesisError(RuntimeError):
+    """Raised when speech synthesis fails irrecoverably."""
+
+
+class SpeechSynthesizer(Protocol):
+    async def synthesize(
+        self,
+        *,
+        ssml: str,
+        shot_plans: list[ShotSynthesisPlan],
+        output_wav_path: Path | None = None,
+    ) -> SpeechSynthesisOutput: ...
+
+
+def _ticks_from_seconds(seconds: float) -> int:
+    return int(round(max(0.0, seconds) * 10_000_000))
+
+
+def _samples_from_seconds(seconds: float, sample_rate_hz: int) -> int:
+    return int(round(max(0.0, seconds) * sample_rate_hz))
+
+
+def _silent_wav_bytes(
+    *,
+    sample_rate_hz: int,
+    channels: int,
+    sample_width_bytes: int,
+    total_samples: int,
+) -> bytes:
+    frame = b"\x00" * (channels * sample_width_bytes)
+    with io.BytesIO() as buffer:
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(channels)
+            wav.setsampwidth(sample_width_bytes)
+            wav.setframerate(sample_rate_hz)
+            wav.writeframes(frame * total_samples)
+        return buffer.getvalue()
+
+
+class FakeSpeechSynthesizer:
+    """Deterministic offline synthesizer for CI and fixture runs.
+
+    Produces silence-only PCM with measured timing events derived from the shot plan.
+    """
+
+    def __init__(
+        self,
+        *,
+        voice: str = "offline-fake-neural",
+        sample_rate_hz: int = 24_000,
+        channels: int = 1,
+        sample_width_bytes: int = 2,
+    ) -> None:
+        self._voice = voice
+        self._sample_rate_hz = sample_rate_hz
+        self._channels = channels
+        self._sample_width_bytes = sample_width_bytes
+
+    async def synthesize(
+        self,
+        *,
+        ssml: str,
+        shot_plans: list[ShotSynthesisPlan],
+        output_wav_path: Path | None = None,
+    ) -> SpeechSynthesisOutput:
+        del ssml
+        offset_samples = 0
+        events: list[SpeechEvent] = []
+        total_chars = 0
+        for shot in shot_plans:
+            speech_samples = _samples_from_seconds(shot.speech_seconds, self._sample_rate_hz)
+            pause_samples = _samples_from_seconds(shot.pause_seconds, self._sample_rate_hz)
+            quote_hold_samples = _samples_from_seconds(
+                shot.quote_hold_seconds, self._sample_rate_hz
+            )
+            extra_hold_samples = _samples_from_seconds(
+                shot.extra_hold_seconds, self._sample_rate_hz
+            )
+            events.append(
+                SpeechEvent(
+                    event_type="bookmark",
+                    marker_id=f"shot:{shot.shot_id}:start",
+                    offset_ticks=_ticks_from_seconds(offset_samples / self._sample_rate_hz),
+                    duration_ticks=None,
+                )
+            )
+            speech_end_samples = offset_samples + speech_samples
+            events.append(
+                SpeechEvent(
+                    event_type="bookmark",
+                    marker_id=f"shot:{shot.shot_id}:speech_end",
+                    offset_ticks=_ticks_from_seconds(speech_end_samples / self._sample_rate_hz),
+                    duration_ticks=None,
+                )
+            )
+            offset_samples = (
+                speech_end_samples + pause_samples + quote_hold_samples + extra_hold_samples
+            )
+            total_chars += len(shot.speech_text)
+        wav_bytes = _silent_wav_bytes(
+            sample_rate_hz=self._sample_rate_hz,
+            channels=self._channels,
+            sample_width_bytes=self._sample_width_bytes,
+            total_samples=offset_samples,
+        )
+        del output_wav_path
+        return SpeechSynthesisOutput(
+            wav_bytes=wav_bytes,
+            sample_rate_hz=self._sample_rate_hz,
+            channels=self._channels,
+            sample_width_bytes=self._sample_width_bytes,
+            events=events,
+            provider="offline-fixture",
+            voice=self._voice,
+            character_count=total_chars,
+        )
+
+
+class AzureSpeechSynthesizer:
+    """Azure Speech live synthesizer.
+
+    Imported lazily so offline tests run without the Azure SDK installed.
+    """
+
+    def __init__(self, *, subscription_key: str, region: str, voice: str) -> None:
+        self._key = subscription_key
+        self._region = region
+        self._voice = voice
+
+    async def synthesize(
+        self,
+        *,
+        ssml: str,
+        shot_plans: list[ShotSynthesisPlan],
+        output_wav_path: Path | None = None,
+    ) -> SpeechSynthesisOutput:
+        del shot_plans
+        try:
+            import azure.cognitiveservices.speech as speechsdk  # type: ignore[import-not-found]
+        except Exception as exc:  # noqa: BLE001
+            raise SpeechSynthesisError(
+                "azure-cognitiveservices-speech is required for live synthesis"
+            ) from exc
+
+        speech_config = speechsdk.SpeechConfig(subscription=self._key, region=self._region)
+        speech_config.speech_synthesis_voice_name = self._voice
+        speech_config.set_speech_synthesis_output_format(
+            speechsdk.SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm
+        )
+        audio_config = speechsdk.audio.AudioOutputConfig(use_default_speaker=False)
+        synthesizer = speechsdk.SpeechSynthesizer(
+            speech_config=speech_config,
+            audio_config=audio_config,
+        )
+        events: list[SpeechEvent] = []
+
+        def _on_bookmark(evt: Any) -> None:
+            events.append(
+                SpeechEvent(
+                    event_type="bookmark",
+                    marker_id=str(getattr(evt, "text", "") or None),
+                    offset_ticks=int(getattr(evt, "audio_offset", 0) or 0),
+                    duration_ticks=None,
+                )
+            )
+
+        def _on_word(evt: Any) -> None:
+            events.append(
+                SpeechEvent(
+                    event_type="word_boundary",
+                    marker_id=None,
+                    offset_ticks=int(getattr(evt, "audio_offset", 0) or 0),
+                    duration_ticks=int(getattr(evt, "duration", 0) or 0),
+                )
+            )
+
+        synthesizer.bookmark_reached.connect(_on_bookmark)
+        synthesizer.synthesis_word_boundary.connect(_on_word)
+        result = synthesizer.speak_ssml_async(ssml).get()
+        if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
+            details = speechsdk.CancellationDetails(result)
+            detail_text = f"{details.reason} {details.error_details or ''}".strip()
+            raise SpeechSynthesisError(f"Azure Speech synthesis failed: {detail_text}")
+        wav_bytes = bytes(result.audio_data or b"")
+        if not wav_bytes:
+            raise SpeechSynthesisError("Azure Speech returned empty audio payload")
+        del output_wav_path
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wav:
+            sample_rate = wav.getframerate()
+            channels = wav.getnchannels()
+            sample_width = wav.getsampwidth()
+        char_count = len(_strip_xml_tags(ssml))
+        return SpeechSynthesisOutput(
+            wav_bytes=wav_bytes,
+            sample_rate_hz=sample_rate,
+            channels=channels,
+            sample_width_bytes=sample_width,
+            events=sorted(events, key=lambda row: row.offset_ticks),
+            provider="azure-speech",
+            voice=self._voice,
+            character_count=char_count,
+        )
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _strip_xml_tags(text: str) -> str:
+    return _TAG_RE.sub("", text)

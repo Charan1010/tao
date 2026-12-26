@@ -1,0 +1,709 @@
+{
+  "assets": [
+    {
+      "asset_id": "A001",
+      "continuity_note": "Opening contemplative human dilemma by the river",
+      "image_prompt": "A contemplative Indian person seated on a stone by a quiet, broad riverbank under soft diffuse morning light; eyes reflect introspection and gentle concern; medium close framing, shallow depth; muted earth tones with charcoal and deep blue clothes"
+    },
+    {
+      "asset_id": "A003",
+      "continuity_note": "Human embodiment of acting with focus and detachment",
+      "image_prompt": "A calm Indian artisan figure working carefully on a handcrafted pottery wheel indoors, natural quiet warm window light; hands shaping clay with focused serenity; medium close, cozy environment, soft earth tones"
+    },
+    {
+      "asset_id": "A004",
+      "continuity_note": "Metaphor for attachment clouding clarity and serving cravings",
+      "image_prompt": "A thoughtful Indian figure seated in a dim room, surrounded visually by faint shimmering translucent floating images representing desires and illusions; subtle overlay of symbolic abstract shadows; muted indigo and charcoal palette"
+    },
+    {
+      "asset_id": "A005",
+      "continuity_note": "Literal metaphor: gardener trusting growth process, patient and grounded",
+      "image_prompt": "Close-up of hands planting small seeds and watering young plants in a peaceful garden; warm soft morning light illuminating soil texture and fresh leaves; focus on tactile, slow nurturing action"
+    },
+    {
+      "asset_id": "A006",
+      "continuity_note": "Reflection on spiritual freedom and liberation from desire",
+      "image_prompt": "A person meditative in a natural quiet forest clearing, sitting cross-legged surrounded by tall trees, soft dappled light; calm expression embodying equanimity and freedom; muted greens and charcoal tones"
+    },
+    {
+      "asset_id": "A007",
+      "continuity_note": "Closing hopeful human resolution with the motif of water continuity",
+      "image_prompt": "The same person from opening scene now standing by the riverbank at sunset; warm golden hour light touching face; peaceful, resolved expression gazing across flowing water; medium long framing"
+    }
+  ],
+  "editorial_notes": [
+    "The storyboard visually juxtaposes intimate human experience with natural metaphors and sacred verse, to embody acting without attachment per the Bhagavad Gita.",
+    "The opening and closing shots use the same person and river motif to frame the narrative with personal reflection and resolved acceptance.",
+    "The verse card is given a quiet pause with spoken quote to emphasize its spiritual authority and clarify the central teaching.",
+    "The gardener metaphor is realized through detailed close-ups to convey grounded trust and patience in growth, connecting philosophy to lived practice.",
+    "Subtle abstract imagery illustrates the contrast between desire-driven and desireless action, aiding conceptual understanding.",
+    "Lighting and color evolve gently from dawn to dusk to mark the arc from concern to peace and equanimity.",
+    "Sound design supports mood and reflection without intrusion, with voice foregrounded always.",
+    "No extraneous spectacle or forced cosmic imagery, consistent with Tao M4 style and Indian cultural context."
+  ],
+  "profile": {
+    "aspect_ratio": "9:16",
+    "height": 1920,
+    "max_short_duration_seconds": 180,
+    "width": 1080
+  },
+  "prompt_version": "tao-m4-director-runtime-prompt-v1",
+  "schema_version": "1",
+  "shots": [
+    {
+      "asset_id": "A001",
+      "audio_intent": {
+        "ambience": "soft flowing river water, gentle breeze",
+        "delivery": "calm, steady, inviting reflection",
+        "music": "quiet serene tone supporting reflection"
+      },
+      "beat_id": "B01",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium close",
+      "hold_reason": null,
+      "motion": "slow_pan_left",
+      "narration_text_exact": "Imagine dedicating yourself fully to a task, yet constantly worrying about how it will turn out. The Bhagavad Gita addresses this timeless dilemma — how to act with commitment, but without the burden of attachment to results.",
+      "shot_id": "S001",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.4,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 16.4,
+        "relative_start_seconds": 0.0,
+        "speech_seconds": 16.0,
+        "total_seconds": 16.4
+      },
+      "transition": "fade_in",
+      "unit_ids": [
+        "U001",
+        "U002"
+      ],
+      "verse_overlay": null,
+      "visual_role": "human_dilemma"
+    },
+    {
+      "asset_id": null,
+      "audio_intent": {
+        "ambience": "quiet",
+        "delivery": "clear, respectful",
+        "music": "subtle meditative drone"
+      },
+      "beat_id": "B02",
+      "extra_hold_seconds": 8.0,
+      "framing": "centered",
+      "hold_reason": "To allow full contemplative reading of the Bhagavad Gita verse with spoken quote",
+      "motion": "static",
+      "narration_text_exact": "In chapter 2, verse 47, Krishna tells Arjuna:",
+      "shot_id": "S002",
+      "timing_estimate": {
+        "extra_hold_seconds": 8.0,
+        "pause_seconds": 0.0,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 27.956,
+        "relative_start_seconds": 16.4,
+        "speech_seconds": 3.556,
+        "total_seconds": 11.556
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U003"
+      ],
+      "verse_overlay": {
+        "desired_hold_seconds": 8,
+        "display_mode": "sanskrit_then_english",
+        "evidence_id": "E01",
+        "layout": "dark_card",
+        "reading_intent": "to invite calm focused reading and respect for the sacred verse",
+        "rendering_plan": {
+          "background_policy": "text_free_background_or_null_asset",
+          "compositor": "FFmpeg overlay composition",
+          "generated_legible_writing_in_art": "forbidden",
+          "stage": "m7_assembly",
+          "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font"
+        },
+        "source": {
+          "english_excerpt": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+          "english_translation": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+          "evidence_id": "E01",
+          "locus": "bg:2.47",
+          "original_text": "कर्मण्येवाधिकारस्ते मा फलेषु कदाचन । मा कर्मफलहेतुर्भूर्मा ते सङ्गोऽस्त्वकर्मणि ॥",
+          "original_text_iast": "karmaṇyevādhikāraste mā phaleṣu kadācana | mā karmaphalaheturbhūrmā te saṅgo’stvakarmaṇi ||",
+          "original_text_license": "Unlicense",
+          "original_text_source": "The Gita Initiative: gita/gita",
+          "receipt_id": "R06",
+          "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+          "speaker": "Śrī Kṛṣṇa",
+          "spoken_quote_deduplicated": false,
+          "spoken_quote_text": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+          "translation_alignment": "verse",
+          "translation_license": "Public domain (published 1909)",
+          "translation_status": "auto",
+          "translator": "Swami Swarupananda",
+          "work": "Bhagavad Gītā"
+        },
+        "spoken_quote": true
+      },
+      "visual_role": "verse_card"
+    },
+    {
+      "asset_id": null,
+      "audio_intent": {
+        "ambience": "quiet",
+        "delivery": "clear, respectful",
+        "music": "subtle meditative drone"
+      },
+      "beat_id": "B02",
+      "extra_hold_seconds": 0.0,
+      "framing": "centered",
+      "hold_reason": null,
+      "motion": "static",
+      "narration_text_exact": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+      "shot_id": "S003",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.7,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 41.989,
+        "relative_start_seconds": 27.956,
+        "speech_seconds": 13.333,
+        "total_seconds": 14.033
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U004"
+      ],
+      "verse_overlay": {
+        "desired_hold_seconds": 8,
+        "display_mode": "sanskrit_then_english",
+        "evidence_id": "E01",
+        "layout": "dark_card",
+        "reading_intent": "to synchronize with spoken sacred text",
+        "rendering_plan": {
+          "background_policy": "text_free_background_or_null_asset",
+          "compositor": "FFmpeg overlay composition",
+          "generated_legible_writing_in_art": "forbidden",
+          "stage": "m7_assembly",
+          "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font"
+        },
+        "source": {
+          "english_excerpt": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+          "english_translation": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+          "evidence_id": "E01",
+          "locus": "bg:2.47",
+          "original_text": "कर्मण्येवाधिकारस्ते मा फलेषु कदाचन । मा कर्मफलहेतुर्भूर्मा ते सङ्गोऽस्त्वकर्मणि ॥",
+          "original_text_iast": "karmaṇyevādhikāraste mā phaleṣu kadācana | mā karmaphalaheturbhūrmā te saṅgo’stvakarmaṇi ||",
+          "original_text_license": "Unlicense",
+          "original_text_source": "The Gita Initiative: gita/gita",
+          "receipt_id": "R06",
+          "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+          "speaker": "Śrī Kṛṣṇa",
+          "spoken_quote_deduplicated": false,
+          "spoken_quote_text": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+          "translation_alignment": "verse",
+          "translation_license": "Public domain (published 1909)",
+          "translation_status": "auto",
+          "translator": "Swami Swarupananda",
+          "work": "Bhagavad Gītā"
+        },
+        "spoken_quote": true
+      },
+      "visual_role": "verse_card"
+    },
+    {
+      "asset_id": "A003",
+      "audio_intent": {
+        "ambience": "soft indoor ambient sounds, slight clay wheel rotation",
+        "delivery": "gentle, explanatory",
+        "music": "warm subdued melodic underpinning"
+      },
+      "beat_id": "B03",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium close",
+      "hold_reason": null,
+      "motion": "slow_push",
+      "narration_text_exact": "This means your right is to act, not to control the outcome. Do your duty fully, but don't be driven by desire for rewards, nor paralyzed by fear of failure. This balance is the heart of Nishkama Karma: desireless action.",
+      "shot_id": "S004",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.3,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 60.067,
+        "relative_start_seconds": 41.989,
+        "speech_seconds": 17.778,
+        "total_seconds": 18.078
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U005",
+        "U006",
+        "U007"
+      ],
+      "verse_overlay": null,
+      "visual_role": "human_dilemma"
+    },
+    {
+      "asset_id": "A004",
+      "audio_intent": {
+        "ambience": "faint room echo, distant subtle noise",
+        "delivery": "thoughtful, measured",
+        "music": "low quiet tension chords"
+      },
+      "beat_id": "B04",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium close",
+      "hold_reason": null,
+      "motion": "slow_pan_up",
+      "narration_text_exact": "Krishna contrasts this with those who chase pleasures and power, whose clarity is clouded by desire. Their attachment binds them, making their actions serve cravings rather than higher purpose.",
+      "shot_id": "S005",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.3,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 73.256,
+        "relative_start_seconds": 60.067,
+        "speech_seconds": 12.889,
+        "total_seconds": 13.189
+      },
+      "transition": "dissolve",
+      "unit_ids": [
+        "U008",
+        "U009"
+      ],
+      "verse_overlay": null,
+      "visual_role": "reflection"
+    },
+    {
+      "asset_id": "A005",
+      "audio_intent": {
+        "ambience": "morning garden sounds: birds, soft breeze",
+        "delivery": "warm, inviting",
+        "music": "light gentle plucked strings"
+      },
+      "beat_id": "B05",
+      "extra_hold_seconds": 0.0,
+      "framing": "close-up",
+      "hold_reason": null,
+      "motion": "slow_pan_right",
+      "narration_text_exact": "Consider a gardener who tends plants diligently, watering and caring for them, yet without obsessing over which flowers bloom or how quickly. She trusts the process, letting go of controlling the harvest's timing or size.",
+      "shot_id": "S006",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.4,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 89.211,
+        "relative_start_seconds": 73.256,
+        "speech_seconds": 15.556,
+        "total_seconds": 15.956
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U010",
+        "U011"
+      ],
+      "verse_overlay": null,
+      "visual_role": "application"
+    },
+    {
+      "asset_id": "A006",
+      "audio_intent": {
+        "ambience": "forest ambience with occasional birdcalls",
+        "delivery": "calm, confident",
+        "music": "serene sustained pads"
+      },
+      "beat_id": "B06",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium",
+      "hold_reason": null,
+      "motion": "static",
+      "narration_text_exact": "By focusing on action alone, without attachment to outcomes, the Gita promises freedom from fear and restlessness. This equanimity purifies the heart and breaks the cycle of bondage caused by desire.",
+      "shot_id": "S007",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.4,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 103.389,
+        "relative_start_seconds": 89.211,
+        "speech_seconds": 13.778,
+        "total_seconds": 14.178
+      },
+      "transition": "dissolve",
+      "unit_ids": [
+        "U012",
+        "U013"
+      ],
+      "verse_overlay": null,
+      "visual_role": "reflection"
+    },
+    {
+      "asset_id": "A007",
+      "audio_intent": {
+        "ambience": "evening river sounds with gentle flowing water",
+        "delivery": "soft, hopeful",
+        "music": "warm fading melodic resolution"
+      },
+      "beat_id": "B07",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium long",
+      "hold_reason": null,
+      "motion": "slow_pan_down",
+      "narration_text_exact": "So when life asks us to act, the Gita’s guidance is clear: do your work diligently, let results unfold beyond your grasp. This is the timeless path to peace — acting with full heart yet without clinging to the fruits.",
+      "shot_id": "S008",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.5,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 121.667,
+        "relative_start_seconds": 103.389,
+        "speech_seconds": 17.778,
+        "total_seconds": 18.278
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U014",
+        "U015",
+        "U016"
+      ],
+      "verse_overlay": null,
+      "visual_role": "closing"
+    }
+  ],
+  "source": {
+    "advisory_nonquote_shot_seconds": {
+      "target_max": 8.0,
+      "target_min": 5.0
+    },
+    "advisory_shot_budget": {
+      "max_shots": 23,
+      "min_shots": 14,
+      "target_shots": 17
+    },
+    "m3_artifact_name": "azure-m3-scriptwriter-runs-51839237702",
+    "m3_artifact_path": "/home/runner/work/tao/tao/m3-input/artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001/attempts/script-01",
+    "m3_episode_id": "2a002002-f531-454a-9e23-5c430c187efa",
+    "m3_revision": 1,
+    "m3_run_id": "51839237702",
+    "mode": "m3_artifact",
+    "script_central_question": "How can we act without attachment to results according to the Bhagavad Gita?",
+    "script_context_provenance": {
+      "effective_target_seconds": 90,
+      "episode_id": "",
+      "promoted_evidence_loci": [
+        "bg:1.15"
+      ],
+      "promoted_supplementary_evidence_ids": [
+        "E06"
+      ],
+      "prompt_version": "tao-m3-runtime-prompt-90s-v1",
+      "revalidated_evidence_ids": [
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05"
+      ],
+      "revalidation_failures": [],
+      "revalidation_rejected_evidence": [],
+      "selected_evidence_loci": [
+        "bg:2.47",
+        "bg:2.43",
+        "bg:12.11",
+        "bg:2.39",
+        "bg:3.1",
+        "bg:1.15"
+      ],
+      "source_episode_id": "2a002002-f531-454a-9e23-5c430c187efa",
+      "source_evidence_key": "attempts/research-01/evidence.json",
+      "source_receipt_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ],
+      "source_receipts_index_key": "attempts/research-01/mcp_receipts_index.json",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "source_target_seconds": 75
+    },
+    "script_editorial_notes": "The script introduces Nishkama Karma via the key verse bg:2.47 and contrasts attachment per bg:2.43, with a supportive practical metaphor to clarify. There is a recognized gap on detailed practical steps to maintain detachment in action, which could be explored deeper in future iterations.",
+    "script_open_gaps": [
+      "practical guidance for maintaining equanimity and focus on duty rather than outcomes"
+    ],
+    "script_readiness": "draft_for_review",
+    "script_report_provenance": {
+      "effective_target_seconds": 90,
+      "episode_id": "",
+      "promoted_evidence_loci": [
+        "bg:1.15"
+      ],
+      "promoted_supplementary_evidence_ids": [
+        "E06"
+      ],
+      "prompt_version": "tao-m3-runtime-prompt-90s-v1",
+      "revalidated_evidence_ids": [
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05"
+      ],
+      "revalidation_failures": [],
+      "revalidation_rejected_evidence": [],
+      "selected_evidence_loci": [
+        "bg:2.47",
+        "bg:2.43",
+        "bg:12.11",
+        "bg:2.39",
+        "bg:3.1",
+        "bg:1.15"
+      ],
+      "source_episode_id": "2a002002-f531-454a-9e23-5c430c187efa",
+      "source_evidence_key": "attempts/research-01/evidence.json",
+      "source_receipt_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ],
+      "source_receipts_index_key": "attempts/research-01/mcp_receipts_index.json",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "source_target_seconds": 75
+    },
+    "script_report_run_metadata": {
+      "elapsed_seconds": 8.910840086999997,
+      "fixture": null,
+      "mode": "live-provider",
+      "provider": "azure",
+      "source_episode_id": "2a002002-f531-454a-9e23-5c430c187efa",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "target_seconds": 90
+    },
+    "script_schema_version": "1",
+    "script_target_seconds": 90,
+    "script_title": "Acting Without Attachment: The Bhagavad Gita's Path to Freedom",
+    "source_script_sha256": "a0a1a949e055aa9b8cc9eba56babe085813a600d8a5d08af9633fe8732f14c1d"
+  },
+  "summary": {
+    "actual_shot_durations_seconds": [
+      16.4,
+      11.556,
+      14.033,
+      18.078,
+      13.189,
+      15.956,
+      14.178,
+      18.278
+    ],
+    "average_nonquote_shot_duration_seconds": 16.013,
+    "average_shot_duration_seconds": 15.208,
+    "canonical_total_seconds_estimate": 113.66666666666667,
+    "estimated_total_seconds_with_extra_holds": 121.667,
+    "proposed_extra_hold_seconds": 8.0,
+    "shot_count": 8,
+    "unique_asset_count": 6,
+    "warnings": [
+      "extra_hold_exceeds_advisory",
+      "long_nonquote_shot",
+      "long_shot_estimate",
+      "quote_overlay_repeated",
+      "sparse_shot_plan",
+      "spoken_quote_not_localized"
+    ]
+  },
+  "timing_is_estimated": true,
+  "treatment": {
+    "concept": "The film explores the timeless dilemma of acting with wholehearted dedication yet without attachment to results, expressed through calm human moments, natural metaphors, and sacred verse, all framed within the philosophical teaching of the Bhagavad Gita’s Nishkama Karma.",
+    "continuity": "focus on a single contemplative figure and recurring motifs of water and growth throughout; natural settings shifting from open riverbank to intimate garden to quiet wilderness; subtle visual link between hands at work and eyes in reflection; verse card interlude isolates text as a contemplative pause",
+    "lighting": "natural soft diffuse daylight by a riverbank, warm gentle indoor light for quiet action, late afternoon golden hour warmth transitioning to twilight coolness",
+    "mood": "calm, introspective, hopeful, steady progression from concern to serene resolution",
+    "palette": "muted earth tones with charcoal, soft greens and indigos, subtle warm golden hues at daybreak and sunset to mark reflection and resolution",
+    "soundscape": "soft natural ambience of flowing water, gentle breeze, distant birdsong; sparse subtle atmospheric music with serene sustained tones supporting narration without intrusion"
+  },
+  "units": [
+    {
+      "beat_id": "B01",
+      "end_char": 97,
+      "kind": "narration",
+      "parent_segment_index": 0,
+      "speech_seconds_estimate": 7.111111,
+      "start_char": 0,
+      "text": "Imagine dedicating yourself fully to a task, yet constantly worrying about how it will turn out. ",
+      "unit_id": "U001",
+      "word_count": 16
+    },
+    {
+      "beat_id": "B01",
+      "end_char": 225,
+      "kind": "narration",
+      "parent_segment_index": 0,
+      "speech_seconds_estimate": 8.888889,
+      "start_char": 97,
+      "text": "The Bhagavad Gita addresses this timeless dilemma — how to act with commitment, but without the burden of attachment to results.",
+      "unit_id": "U002",
+      "word_count": 20
+    },
+    {
+      "beat_id": "B02",
+      "end_char": 45,
+      "kind": "narration",
+      "parent_segment_index": 1,
+      "speech_seconds_estimate": 3.555556,
+      "start_char": 0,
+      "text": "In chapter 2, verse 47, Krishna tells Arjuna:",
+      "unit_id": "U003",
+      "word_count": 8
+    },
+    {
+      "beat_id": "B02",
+      "end_char": 164,
+      "kind": "spoken_quote",
+      "parent_segment_index": 2,
+      "speech_seconds_estimate": 13.333333,
+      "start_char": 0,
+      "text": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+      "unit_id": "U004",
+      "word_count": 30
+    },
+    {
+      "beat_id": "B03",
+      "end_char": 61,
+      "kind": "narration",
+      "parent_segment_index": 3,
+      "speech_seconds_estimate": 5.333333,
+      "start_char": 0,
+      "text": "This means your right is to act, not to control the outcome. ",
+      "unit_id": "U005",
+      "word_count": 12
+    },
+    {
+      "beat_id": "B03",
+      "end_char": 158,
+      "kind": "narration",
+      "parent_segment_index": 3,
+      "speech_seconds_estimate": 8.0,
+      "start_char": 61,
+      "text": "Do your duty fully, but don't be driven by desire for rewards, nor paralyzed by fear of failure. ",
+      "unit_id": "U006",
+      "word_count": 18
+    },
+    {
+      "beat_id": "B03",
+      "end_char": 221,
+      "kind": "narration",
+      "parent_segment_index": 3,
+      "speech_seconds_estimate": 4.444444,
+      "start_char": 158,
+      "text": "This balance is the heart of Nishkama Karma: desireless action.",
+      "unit_id": "U007",
+      "word_count": 10
+    },
+    {
+      "beat_id": "B04",
+      "end_char": 101,
+      "kind": "narration",
+      "parent_segment_index": 4,
+      "speech_seconds_estimate": 7.111111,
+      "start_char": 0,
+      "text": "Krishna contrasts this with those who chase pleasures and power, whose clarity is clouded by desire. ",
+      "unit_id": "U008",
+      "word_count": 16
+    },
+    {
+      "beat_id": "B04",
+      "end_char": 193,
+      "kind": "narration",
+      "parent_segment_index": 4,
+      "speech_seconds_estimate": 5.777778,
+      "start_char": 101,
+      "text": "Their attachment binds them, making their actions serve cravings rather than higher purpose.",
+      "unit_id": "U009",
+      "word_count": 13
+    },
+    {
+      "beat_id": "B05",
+      "end_char": 142,
+      "kind": "narration",
+      "parent_segment_index": 5,
+      "speech_seconds_estimate": 9.777778,
+      "start_char": 0,
+      "text": "Consider a gardener who tends plants diligently, watering and caring for them, yet without obsessing over which flowers bloom or how quickly. ",
+      "unit_id": "U010",
+      "word_count": 22
+    },
+    {
+      "beat_id": "B05",
+      "end_char": 221,
+      "kind": "narration",
+      "parent_segment_index": 5,
+      "speech_seconds_estimate": 5.777778,
+      "start_char": 142,
+      "text": "She trusts the process, letting go of controlling the harvest's timing or size.",
+      "unit_id": "U011",
+      "word_count": 13
+    },
+    {
+      "beat_id": "B06",
+      "end_char": 115,
+      "kind": "narration",
+      "parent_segment_index": 6,
+      "speech_seconds_estimate": 7.555556,
+      "start_char": 0,
+      "text": "By focusing on action alone, without attachment to outcomes, the Gita promises freedom from fear and restlessness. ",
+      "unit_id": "U012",
+      "word_count": 17
+    },
+    {
+      "beat_id": "B06",
+      "end_char": 199,
+      "kind": "narration",
+      "parent_segment_index": 6,
+      "speech_seconds_estimate": 6.222222,
+      "start_char": 115,
+      "text": "This equanimity purifies the heart and breaks the cycle of bondage caused by desire.",
+      "unit_id": "U013",
+      "word_count": 14
+    },
+    {
+      "beat_id": "B07",
+      "end_char": 59,
+      "kind": "narration",
+      "parent_segment_index": 7,
+      "speech_seconds_estimate": 5.777778,
+      "start_char": 0,
+      "text": "So when life asks us to act, the Gita’s guidance is clear: ",
+      "unit_id": "U014",
+      "word_count": 13
+    },
+    {
+      "beat_id": "B07",
+      "end_char": 122,
+      "kind": "narration",
+      "parent_segment_index": 7,
+      "speech_seconds_estimate": 4.444444,
+      "start_char": 59,
+      "text": "do your work diligently, let results unfold beyond your grasp. ",
+      "unit_id": "U015",
+      "word_count": 10
+    },
+    {
+      "beat_id": "B07",
+      "end_char": 217,
+      "kind": "narration",
+      "parent_segment_index": 7,
+      "speech_seconds_estimate": 7.555556,
+      "start_char": 122,
+      "text": "This is the timeless path to peace — acting with full heart yet without clinging to the fruits.",
+      "unit_id": "U016",
+      "word_count": 17
+    }
+  ]
+}

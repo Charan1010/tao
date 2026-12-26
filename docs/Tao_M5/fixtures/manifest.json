@@ -1,0 +1,97 @@
+{
+  "description": "Byte-exact live M3/M4 snapshots, same episode/revision. No reference music included.",
+  "m3_run_id": "51839237702",
+  "m4_run_id": "51860709263",
+  "episodes": {
+    "gita": {
+      "episode_id": "2a002002-f531-454a-9e23-5c430c187efa",
+      "revision": "0001",
+      "files": {
+        "script.json": {
+          "sha256": "a0a1a949e055aa9b8cc9eba56babe085813a600d8a5d08af9633fe8732f14c1d",
+          "source_run_id": "51839237702",
+          "source_path": "artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001/attempts/script-01/script.json",
+          "bytes": 14439
+        },
+        "script_context.json": {
+          "sha256": "e4ac6ca81d1e23a4403b3b61c722acf464ccc1b0ed65e94469bd19259b31d459",
+          "source_run_id": "51839237702",
+          "source_path": "artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001/attempts/script-01/script_context.json",
+          "bytes": 20713
+        },
+        "script_report.json": {
+          "sha256": "ef68bf9c6b793d6b20cab21a1f972db368076d3ea5bee9c4862a2a19747ffd1f",
+          "source_run_id": "51839237702",
+          "source_path": "artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001/attempts/script-01/script_report.json",
+          "bytes": 2482
+        },
+        "storyboard.json": {
+          "sha256": "9bc5819b22514d1f6a72e2d05abd965c6d175bd2fa7ea1767ed0724ef4543482",
+          "source_run_id": "51860709263",
+          "source_path": "artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001/attempts/storyboard-01/storyboard.json",
+          "bytes": 28449
+        },
+        "storyboard_context.json": {
+          "sha256": "8f12de2c024f11cb7182aff0a4fb44008a90b491cf4975d0fc530091afc8d29e",
+          "source_run_id": "51860709263",
+          "source_path": "artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001/attempts/storyboard-01/storyboard_context.json",
+          "bytes": 20966
+        },
+        "storyboard_report.json": {
+          "sha256": "743f5f029125c5938fc0c41c1bd3238cb24b4c5e3fb4fcb8f44b6006bf4f43bd",
+          "source_run_id": "51860709263",
+          "source_path": "artifacts/2a002002-f531-454a-9e23-5c430c187efa/revisions/0001/attempts/storyboard-01/storyboard_report.json",
+          "bytes": 8221
+        }
+      },
+      "shots": 8,
+      "units": 16,
+      "source_link_verified": true
+    },
+    "katha": {
+      "episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+      "revision": "0001",
+      "files": {
+        "script.json": {
+          "sha256": "436f52f0d0a4bb16a5badff253b2a22a46713b712582eacb8090c75a0254c240",
+          "source_run_id": "51839237702",
+          "source_path": "artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/script-01/script.json",
+          "bytes": 20874
+        },
+        "script_context.json": {
+          "sha256": "52a8cd2dd209c904be11b3dafeef88d9da214991e6936b03142bdc41eecc03b0",
+          "source_run_id": "51839237702",
+          "source_path": "artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/script-01/script_context.json",
+          "bytes": 18589
+        },
+        "script_report.json": {
+          "sha256": "68bf37b0fad4f5f0ac17c76a258bb695f53e855bb2917e46b0a0916135dcdd27",
+          "source_run_id": "51839237702",
+          "source_path": "artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/script-01/script_report.json",
+          "bytes": 2631
+        },
+        "storyboard.json": {
+          "sha256": "160195e6ca4e820bdb1d4269c27b1b78ead6410c15fef5aa12f72fc06b234f0f",
+          "source_run_id": "51860709263",
+          "source_path": "artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/storyboard-01/storyboard.json",
+          "bytes": 40113
+        },
+        "storyboard_context.json": {
+          "sha256": "3eb6b3c04210a59cff2940d06a44df57a943ae7b75f9c90dbbe057da3dc5db12",
+          "source_run_id": "51860709263",
+          "source_path": "artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/storyboard-01/storyboard_context.json",
+          "bytes": 27725
+        },
+        "storyboard_report.json": {
+          "sha256": "e0d2e3f560c1d0bb3178b86d4ee96f70eca73ffbffa6c98bae061c7962c61a12",
+          "source_run_id": "51860709263",
+          "source_path": "artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/storyboard-01/storyboard_report.json",
+          "bytes": 9555
+        }
+      },
+      "shots": 11,
+      "units": 20,
+      "source_link_verified": true
+    }
+  }
+}

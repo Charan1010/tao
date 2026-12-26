@@ -1,0 +1,289 @@
+{
+  "audience": "curious beginners",
+  "canonical_spoken_sequence": {
+    "pause_seconds_estimate": 3.0,
+    "quote_hold_seconds_estimate": 0.0,
+    "segments": [
+      {
+        "beat_id": "B01",
+        "kind": "narration",
+        "text": "Imagine dedicating yourself fully to a task, yet constantly worrying about how it will turn out. The Bhagavad Gita addresses this timeless dilemma — how to act with commitment, but without the burden of attachment to results."
+      },
+      {
+        "beat_id": "B02",
+        "kind": "narration",
+        "text": "In chapter 2, verse 47, Krishna tells Arjuna:"
+      },
+      {
+        "beat_id": "B02",
+        "kind": "spoken_quote",
+        "text": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction."
+      },
+      {
+        "beat_id": "B03",
+        "kind": "narration",
+        "text": "This means your right is to act, not to control the outcome. Do your duty fully, but don't be driven by desire for rewards, nor paralyzed by fear of failure. This balance is the heart of Nishkama Karma: desireless action."
+      },
+      {
+        "beat_id": "B04",
+        "kind": "narration",
+        "text": "Krishna contrasts this with those who chase pleasures and power, whose clarity is clouded by desire. Their attachment binds them, making their actions serve cravings rather than higher purpose."
+      },
+      {
+        "beat_id": "B05",
+        "kind": "narration",
+        "text": "Consider a gardener who tends plants diligently, watering and caring for them, yet without obsessing over which flowers bloom or how quickly. She trusts the process, letting go of controlling the harvest's timing or size."
+      },
+      {
+        "beat_id": "B06",
+        "kind": "narration",
+        "text": "By focusing on action alone, without attachment to outcomes, the Gita promises freedom from fear and restlessness. This equanimity purifies the heart and breaks the cycle of bondage caused by desire."
+      },
+      {
+        "beat_id": "B07",
+        "kind": "narration",
+        "text": "So when life asks us to act, the Gita’s guidance is clear: do your work diligently, let results unfold beyond your grasp. This is the timeless path to peace — acting with full heart yet without clinging to the fruits."
+      }
+    ],
+    "speech_seconds_estimate": 110.66666666666667,
+    "spoken_text": "Imagine dedicating yourself fully to a task, yet constantly worrying about how it will turn out. The Bhagavad Gita addresses this timeless dilemma — how to act with commitment, but without the burden of attachment to results. In chapter 2, verse 47, Krishna tells Arjuna: Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction. This means your right is to act, not to control the outcome. Do your duty fully, but don't be driven by desire for rewards, nor paralyzed by fear of failure. This balance is the heart of Nishkama Karma: desireless action. Krishna contrasts this with those who chase pleasures and power, whose clarity is clouded by desire. Their attachment binds them, making their actions serve cravings rather than higher purpose. Consider a gardener who tends plants diligently, watering and caring for them, yet without obsessing over which flowers bloom or how quickly. She trusts the process, letting go of controlling the harvest's timing or size. By focusing on action alone, without attachment to outcomes, the Gita promises freedom from fear and restlessness. This equanimity purifies the heart and breaks the cycle of bondage caused by desire. So when life asks us to act, the Gita’s guidance is clear: do your work diligently, let results unfold beyond your grasp. This is the timeless path to peace — acting with full heart yet without clinging to the fruits.",
+    "spoken_words_estimate": 249,
+    "total_seconds_estimate": 113.66666666666667
+  },
+  "central_question": "How can we act without attachment to results according to the Bhagavad Gita?",
+  "editorial_notes": "The script introduces Nishkama Karma via the key verse bg:2.47 and contrasts attachment per bg:2.43, with a supportive practical metaphor to clarify. There is a recognized gap on detailed practical steps to maintain detachment in action, which could be explored deeper in future iterations.",
+  "language": "en",
+  "open_gaps": [
+    "practical guidance for maintaining equanimity and focus on duty rather than outcomes"
+  ],
+  "readiness": "draft_for_review",
+  "schema_version": "1",
+  "story_beats": [
+    {
+      "audio_intent": {
+        "delivery": "calm, steady, inviting reflection",
+        "pause_after_ms": 400,
+        "pronunciation_notes": []
+      },
+      "beat_id": "B01",
+      "claims": [],
+      "estimated_seconds": 12,
+      "function": "hook",
+      "narration": "Imagine dedicating yourself fully to a task, yet constantly worrying about how it will turn out. The Bhagavad Gita addresses this timeless dilemma — how to act with commitment, but without the burden of attachment to results.",
+      "narration_kind": "connective_tissue",
+      "purpose": "Introduce the human tension between effort and anxiety over results.",
+      "quote_reveal": null,
+      "support_evidence_ids": [],
+      "visual_intent": {
+        "description": "A thoughtful person sitting beside a quiet riverbank, eyes reflecting introspection and concern.",
+        "family": "human_dilemma",
+        "mood": "calm, contemplative",
+        "motif": "reflection"
+      }
+    },
+    {
+      "audio_intent": {
+        "delivery": "clear, respectful",
+        "pause_after_ms": 700,
+        "pronunciation_notes": [
+          "karmaṇyevādhikāraste",
+          "mā phaleṣu kadācana"
+        ]
+      },
+      "beat_id": "B02",
+      "claims": [],
+      "estimated_seconds": 15,
+      "function": "verse_reveal",
+      "hydrated_quote": {
+        "english_excerpt": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+        "english_translation": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+        "evidence_id": "E01",
+        "locus": "bg:2.47",
+        "original_text": "कर्मण्येवाधिकारस्ते मा फलेषु कदाचन । मा कर्मफलहेतुर्भूर्मा ते सङ्गोऽस्त्वकर्मणि ॥",
+        "original_text_iast": "karmaṇyevādhikāraste mā phaleṣu kadācana | mā karmaphalaheturbhūrmā te saṅgo’stvakarmaṇi ||",
+        "original_text_license": "Unlicense",
+        "original_text_source": "The Gita Initiative: gita/gita",
+        "receipt_id": "R06",
+        "source_url": "https://visvarupa.pages.dev/explore/bhagavad-gita/read/2?v=bg:2.47",
+        "speaker": "Śrī Kṛṣṇa",
+        "spoken_quote_deduplicated": false,
+        "spoken_quote_text": "Thy right is to work only; but never to the fruits thereof. Be thou not the producer of the fruits of (thy) actions; neither let thy attachment be towards inaction.",
+        "translation_alignment": "verse",
+        "translation_license": "Public domain (published 1909)",
+        "translation_status": "auto",
+        "translator": "Swami Swarupananda",
+        "work": "Bhagavad Gītā"
+      },
+      "narration": "In chapter 2, verse 47, Krishna tells Arjuna:",
+      "narration_kind": "connective_tissue",
+      "purpose": "Present the core Bhagavad Gita verse on acting without attachment to results.",
+      "quote_reveal": {
+        "desired_hold_seconds": 8,
+        "display": "sanskrit_then_english",
+        "evidence_id": "E01",
+        "spoken_quote": true,
+        "translation_excerpt_spec": "full"
+      },
+      "support_evidence_ids": [
+        "E01"
+      ],
+      "visual_intent": {
+        "description": "Minimalistic bilingual card showing Sanskrit verse and English translation.",
+        "family": "verse_card",
+        "mood": "serene, focused",
+        "motif": null
+      }
+    },
+    {
+      "audio_intent": {
+        "delivery": "gentle, explanatory",
+        "pause_after_ms": 300,
+        "pronunciation_notes": []
+      },
+      "beat_id": "B03",
+      "claims": [
+        {
+          "kind": "grounded_interpretation",
+          "support_evidence_ids": [
+            "E01"
+          ],
+          "text": "Nishkama Karma teaches focusing on action itself, free from craving or fear of outcomes."
+        }
+      ],
+      "estimated_seconds": 20,
+      "function": "interpretation",
+      "narration": "This means your right is to act, not to control the outcome. Do your duty fully, but don't be driven by desire for rewards, nor paralyzed by fear of failure. This balance is the heart of Nishkama Karma: desireless action.",
+      "narration_kind": "grounded_interpretation",
+      "purpose": "Explain the verse's meaning in relation to detachment from results.",
+      "quote_reveal": null,
+      "support_evidence_ids": [
+        "E01"
+      ],
+      "visual_intent": {
+        "description": "A person calmly working on a simple craft, fully engaged but serene.",
+        "family": "quiet_reflection",
+        "mood": "peaceful",
+        "motif": "mindful action"
+      }
+    },
+    {
+      "audio_intent": {
+        "delivery": "thoughtful, measured",
+        "pause_after_ms": 300,
+        "pronunciation_notes": []
+      },
+      "beat_id": "B04",
+      "claims": [
+        {
+          "kind": "grounded_interpretation",
+          "support_evidence_ids": [
+            "E02"
+          ],
+          "text": "Attachment to desires and fleeting pleasures obstructs true discrimination and entangles one in endless cycles of birth and rebirth."
+        }
+      ],
+      "estimated_seconds": 18,
+      "function": "nuance",
+      "narration": "Krishna contrasts this with those who chase pleasures and power, whose clarity is clouded by desire. Their attachment binds them, making their actions serve cravings rather than higher purpose.",
+      "narration_kind": "grounded_interpretation",
+      "purpose": "Contrast with attachment to pleasure and power as an obstacle to freedom.",
+      "quote_reveal": null,
+      "support_evidence_ids": [
+        "E02"
+      ],
+      "visual_intent": {
+        "description": "Subtle visual metaphor of a thinker surrounded by shimmering illusions and fleeting images.",
+        "family": "quiet_reflection",
+        "mood": "tentative, uncertain",
+        "motif": "illusion"
+      }
+    },
+    {
+      "audio_intent": {
+        "delivery": "warm, inviting",
+        "pause_after_ms": 400,
+        "pronunciation_notes": []
+      },
+      "beat_id": "B05",
+      "claims": [
+        {
+          "kind": "illustrative_example",
+          "support_evidence_ids": [],
+          "text": "This gardener’s attitude echoes Nishkama Karma—engaged, responsible, yet unattached to specific results."
+        }
+      ],
+      "estimated_seconds": 17,
+      "function": "example",
+      "narration": "Consider a gardener who tends plants diligently, watering and caring for them, yet without obsessing over which flowers bloom or how quickly. She trusts the process, letting go of controlling the harvest's timing or size.",
+      "narration_kind": "illustrative_example",
+      "purpose": "Illustrate acting without attachment in a modern relatable context.",
+      "quote_reveal": null,
+      "support_evidence_ids": [],
+      "visual_intent": {
+        "description": "Close-up of hands planting seeds, watering plants in a quiet garden setting.",
+        "family": "modern_application",
+        "mood": "calm, grounded",
+        "motif": "growth, patience"
+      }
+    },
+    {
+      "audio_intent": {
+        "delivery": "calm, confident",
+        "pause_after_ms": 400,
+        "pronunciation_notes": []
+      },
+      "beat_id": "B06",
+      "claims": [
+        {
+          "kind": "grounded_interpretation",
+          "support_evidence_ids": [
+            "E01",
+            "E04"
+          ],
+          "text": "Nishkama Karma helps break the bonds of karma by purifying the mind and liberating the self from outcome fixation."
+        }
+      ],
+      "estimated_seconds": 15,
+      "function": "takeaway",
+      "narration": "By focusing on action alone, without attachment to outcomes, the Gita promises freedom from fear and restlessness. This equanimity purifies the heart and breaks the cycle of bondage caused by desire.",
+      "narration_kind": "grounded_interpretation",
+      "purpose": "Emphasize the liberating effect of this teaching on the self.",
+      "quote_reveal": null,
+      "support_evidence_ids": [
+        "E01",
+        "E04"
+      ],
+      "visual_intent": {
+        "description": "A person meditative amidst nature, embodying peaceful freedom and steadiness.",
+        "family": "quiet_reflection",
+        "mood": "serene, liberating",
+        "motif": "spiritual freedom"
+      }
+    },
+    {
+      "audio_intent": {
+        "delivery": "soft, hopeful",
+        "pause_after_ms": 500,
+        "pronunciation_notes": []
+      },
+      "beat_id": "B07",
+      "claims": [],
+      "estimated_seconds": 13,
+      "function": "closing",
+      "narration": "So when life asks us to act, the Gita’s guidance is clear: do your work diligently, let results unfold beyond your grasp. This is the timeless path to peace — acting with full heart yet without clinging to the fruits.",
+      "narration_kind": "connective_tissue",
+      "purpose": "Return to the opening tension with an inspired perspective.",
+      "quote_reveal": null,
+      "support_evidence_ids": [],
+      "visual_intent": {
+        "description": "The same person from the opening scene now looking peacefully out at a river at sunset, acceptance in their eyes.",
+        "family": "human_dilemma",
+        "mood": "hopeful, resolved",
+        "motif": "resolution"
+      }
+    }
+  ],
+  "target_seconds": 90,
+  "through_line": "Exploring Krishna's teaching to Arjuna on performing one’s duty with focus and detachment, embracing Nishkama Karma as the key to liberation.",
+  "title": "Acting Without Attachment: The Bhagavad Gita's Path to Freedom"
+}

@@ -16,13 +16,14 @@ change to the original design).
 | M2 follow-up — planner/research redesign, semantic catalog, provider-neutral LLM (Azure/Ollama/Groq/xAI) | Done, tested offline |
 | M3 — scriptwriter (curation, grounded beat draft, quote hydration, report persistence) | Done, fixture-validated offline |
 | M4 — storyboard planner (director draft + deterministic validation/hydration + artifacts) | Implemented and fixture-validated offline; manual paid Azure workflow ready |
-| M5–M9 | Not started. No Azure resources exist; no paid calls have been made. |
+| M5 — narration direction + measured audio timing (no music, no assembly) | Implemented with deterministic offline fixtures; manual Azure Speech workflow ready |
+| M6–M9 | Not started. No Azure resources exist; no paid calls have been made. |
 
 ## Prerequisites (Windows PowerShell)
 
 - [uv](https://docs.astral.sh/uv/) (manages Python 3.12 and the virtual environment)
 - Node.js 20+ for the frontend (from M7). If PowerShell blocks `npm`, use `npm.cmd`.
-- FFmpeg + ffprobe on `PATH` (from M5): `winget install Gyan.FFmpeg`
+- FFmpeg + ffprobe on `PATH` (from M7 assembly): `winget install Gyan.FFmpeg`
 
 ## Setup
 
@@ -69,6 +70,10 @@ uv run python scripts/demo_storyboard.py --llm scripted --fixture-mode --fixture
 #   explicit offline M4 fixture mode (deterministic, no paid calls)
 uv run python scripts/demo_storyboard.py --llm azure --model gpt-4.1-mini --m3-artifact-dir m3-input --m3-run-id 51839237702 --episode-selection both --aspect-ratio 9:16 --authorize-paid-calls
 #   manual live M4 mode (paid) from downloaded M3 artifact snapshots
+uv run python scripts/demo_audio.py --input-mode fixture --episode-selection both --voice en-IN-NeerjaNeural --out-dir runs
+#   explicit offline M5 fixture mode (deterministic synthetic audio + measured timeline, no paid calls)
+uv run python scripts/demo_audio.py --input-mode artifact --snapshot-root m4-input --m4-run-id 51860709263 --episode-selection both --voice en-IN-NeerjaNeural --live --authorize-paid-calls --out-dir runs
+#   manual live M5 mode (paid) from downloaded M4 artifact snapshots
 $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
 #   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
 $env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"

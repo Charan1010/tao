@@ -1,0 +1,922 @@
+{
+  "assets": [
+    {
+      "asset_id": "A001",
+      "continuity_note": "Introduces central metaphor of choice, human dilemma setting.",
+      "image_prompt": "A quiet crossroad in a lush Indian rural landscape at early morning, soft golden light filtering through trees, dirt path splitting into two distinct ways, framed vertically, depth showing distant vanishing points, serene and inviting mood"
+    },
+    {
+      "asset_id": "A002",
+      "continuity_note": "Scriptural narrative setting with manuscript closeup, emphasizing sacred text.",
+      "image_prompt": "Closeup of an ancient Indian manuscript page with Sanskrit text in Devanagari script and bilingual English overlay, softly illuminated by natural light from a side window, wood surface background, shallow depth of field, warm neutral tones, reverent atmosphere"
+    },
+    {
+      "asset_id": "A004",
+      "continuity_note": "Human reflection on the verse, intimate and calm moment.",
+      "image_prompt": "A young adult person sitting quietly by a calm riverside at dawn, thoughtful expression, gentle warm light on face, soft flowing water and mist rising, natural environment blending serenity and introspection, vertical framing close-medium shot"
+    },
+    {
+      "asset_id": "A006",
+      "continuity_note": "Application of the ancient teaching to a modern setting of temptation and choice.",
+      "image_prompt": "A person standing in a modern Indian marketplace, contemplative and calm, eyes focused on a tempting object slightly out of reach, light is soft ambient, vertical framing, subtle expressions conveying internal restraint and reflection"
+    },
+    {
+      "asset_id": "A007",
+      "continuity_note": "Represents transient pleasant pleasures from scriptural descriptions.",
+      "image_prompt": "Illustrations of ancient Indian symbols of wealth and longevity: stylized cattle, gold coins, traditional vessels, rendered in calm monochromatic earthy colors on textured paper background, vertical framing, contemplative, quiet narrative tone"
+    },
+    {
+      "asset_id": "A008",
+      "continuity_note": "Symbolizes clarity, hope, and the spiritual goal toward lasting fulfillment.",
+      "image_prompt": "Sunrise over a calm Indian river with gentle mist and lush green banks, sky painted in soft warm hues of orange and pink, water reflecting light quietly, vertical framing, mood hopeful and serene"
+    },
+    {
+      "asset_id": "A009",
+      "continuity_note": "Final visual embodying reflection and the path forward beyond momentary pleasures.",
+      "image_prompt": "A contemplative young adult standing on an open hilltop at dusk looking toward a distant horizon, soft fading light casting long shadows, subtle breeze moving clothes and hair, vertical framing medium shot, mood thoughtful, inspiring"
+    }
+  ],
+  "editorial_notes": [
+    "Structured narrative opening on a specific crossroads gently illustrating the dilemma.",
+    "Dual language verse cards are used exactly for the major Katha Upanishad quotations.",
+    "Repeated subtle slow camera motions maintain visual interest without distraction.",
+    "Ambient soundscapes match the scene setting and mood for calm meditation.",
+    "No added dramatic effects or spectacle; all imagery supports quiet philosophical inquiry.",
+    "Human figures recur to bind viewer empathy and continuity, reinforcing story motif.",
+    "Verse cards use only background or text as per guidelines, respecting text overlay rules.",
+    "Exact provided quotes and delivery styles are preserved; no text or content changes.",
+    "Breathing room ensured after verse cards for viewer reflection.",
+    "Palettes and lighting progress to support theme of spiritual illumination.",
+    "Ending shot offers both completion and invitation to personal reflection on the teaching."
+  ],
+  "profile": {
+    "aspect_ratio": "9:16",
+    "height": 1920,
+    "max_short_duration_seconds": 180,
+    "width": 1080
+  },
+  "prompt_version": "tao-m4-director-runtime-prompt-v1",
+  "schema_version": "1",
+  "shots": [
+    {
+      "asset_id": "A001",
+      "audio_intent": {
+        "ambience": "gentle morning forest sounds, distant bird calls",
+        "delivery": "calm, reflective",
+        "music": "minimal ambient tonal pad"
+      },
+      "beat_id": "B01",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium wide shot, person at crossroads seen from behind, centered",
+      "hold_reason": null,
+      "motion": "slow_pan_left",
+      "narration_text_exact": "Imagine standing at a crossroads faced with two choices: one promises instant pleasure, the other a difficult path leading to lasting good. This tension between the immediately pleasant and the truly good is a dilemma we all face.",
+      "shot_id": "S001",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.4,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 17.289,
+        "relative_start_seconds": 0.0,
+        "speech_seconds": 16.889,
+        "total_seconds": 17.289
+      },
+      "transition": "fade_in",
+      "unit_ids": [
+        "U001",
+        "U002"
+      ],
+      "verse_overlay": null,
+      "visual_role": "human_dilemma"
+    },
+    {
+      "asset_id": "A002",
+      "audio_intent": {
+        "ambience": "quiet library ambient",
+        "delivery": "steady, reverent",
+        "music": "soft drones with subtle Indian stringed instruments"
+      },
+      "beat_id": "B02",
+      "extra_hold_seconds": 0.0,
+      "framing": "closeup of manuscript page filling frame, vertical",
+      "hold_reason": null,
+      "motion": "slow_push",
+      "narration_text_exact": "The ancient Katha Upanishad captures this dilemma in profound verses. It tells us that śreyas, the good, and preyas, the pleasant, are fundamentally different paths that bind us with very different ends.",
+      "shot_id": "S002",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.3,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 31.811,
+        "relative_start_seconds": 17.289,
+        "speech_seconds": 14.222,
+        "total_seconds": 14.522
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U003",
+        "U004"
+      ],
+      "verse_overlay": null,
+      "visual_role": "context"
+    },
+    {
+      "asset_id": null,
+      "audio_intent": {
+        "ambience": "library quietness",
+        "delivery": "measured, clear",
+        "music": "gentle tone silence"
+      },
+      "beat_id": "B03",
+      "extra_hold_seconds": 8.0,
+      "framing": "full frame vertical text card",
+      "hold_reason": "Allow viewers to read and reflect on dual-language verse",
+      "motion": "static",
+      "narration_text_exact": "Here's the Katha Upanishad stating it clearly:",
+      "shot_id": "S003",
+      "timing_estimate": {
+        "extra_hold_seconds": 8.0,
+        "pause_seconds": 0.0,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 42.922,
+        "relative_start_seconds": 31.811,
+        "speech_seconds": 3.111,
+        "total_seconds": 11.111
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U005"
+      ],
+      "verse_overlay": {
+        "desired_hold_seconds": 8,
+        "display_mode": "sanskrit_then_english",
+        "evidence_id": "E01",
+        "layout": "darkened_background",
+        "reading_intent": "calm, contemplative reading",
+        "rendering_plan": {
+          "background_policy": "text_free_background_or_null_asset",
+          "compositor": "FFmpeg overlay composition",
+          "generated_legible_writing_in_art": "forbidden",
+          "stage": "m7_assembly",
+          "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font"
+        },
+        "source": {
+          "english_excerpt": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+          "english_translation": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+          "evidence_id": "E01",
+          "locus": "up:katha.1.2.1",
+          "original_text": "अन्यच्छ्रेयोऽन्यदुतैव प्रेयस्ते उभे नानार्थे पुरुषँ सिनीतः । तयोः श्रेय आददानस्य साधु भवति हीयतेऽर्थाद्य उ प्रेयो वृणीते ॥ १॥",
+          "original_text_iast": "anyacchreyo’nyadutaiva preyaste ubhe nānārthe puruṣam̐ sinītaḥ । tayoḥ śreya ādadānasya sādhu bhavati hīyate’rthādya u preyo vṛṇīte ॥ 1॥",
+          "original_text_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+          "original_text_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+          "receipt_id": "R01",
+          "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.1",
+          "speaker": null,
+          "spoken_quote_deduplicated": false,
+          "spoken_quote_text": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+          "translation_alignment": "verse",
+          "translation_license": "CC BY 4.0",
+          "translation_status": "review",
+          "translator": "Study rendering · Viśvarūpa",
+          "work": "The Principal Upaniṣads"
+        },
+        "spoken_quote": true
+      },
+      "visual_role": "verse_card"
+    },
+    {
+      "asset_id": null,
+      "audio_intent": {
+        "ambience": "quiet, reverent",
+        "delivery": "measured, clear",
+        "music": "minimal subtle pad"
+      },
+      "beat_id": "B03",
+      "extra_hold_seconds": 0.0,
+      "framing": "full frame verse card only",
+      "hold_reason": null,
+      "motion": "static",
+      "narration_text_exact": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+      "shot_id": "S004",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.7,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 61.4,
+        "relative_start_seconds": 42.922,
+        "speech_seconds": 17.778,
+        "total_seconds": 18.478
+      },
+      "transition": "dissolve",
+      "unit_ids": [
+        "U006"
+      ],
+      "verse_overlay": {
+        "desired_hold_seconds": 8,
+        "display_mode": "sanskrit_then_english",
+        "evidence_id": "E01",
+        "layout": "darkened_background",
+        "reading_intent": "spoken quote",
+        "rendering_plan": {
+          "background_policy": "text_free_background_or_null_asset",
+          "compositor": "FFmpeg overlay composition",
+          "generated_legible_writing_in_art": "forbidden",
+          "stage": "m7_assembly",
+          "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font"
+        },
+        "source": {
+          "english_excerpt": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+          "english_translation": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+          "evidence_id": "E01",
+          "locus": "up:katha.1.2.1",
+          "original_text": "अन्यच्छ्रेयोऽन्यदुतैव प्रेयस्ते उभे नानार्थे पुरुषँ सिनीतः । तयोः श्रेय आददानस्य साधु भवति हीयतेऽर्थाद्य उ प्रेयो वृणीते ॥ १॥",
+          "original_text_iast": "anyacchreyo’nyadutaiva preyaste ubhe nānārthe puruṣam̐ sinītaḥ । tayoḥ śreya ādadānasya sādhu bhavati hīyate’rthādya u preyo vṛṇīte ॥ 1॥",
+          "original_text_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+          "original_text_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+          "receipt_id": "R01",
+          "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.1",
+          "speaker": null,
+          "spoken_quote_deduplicated": false,
+          "spoken_quote_text": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+          "translation_alignment": "verse",
+          "translation_license": "CC BY 4.0",
+          "translation_status": "review",
+          "translator": "Study rendering · Viśvarūpa",
+          "work": "The Principal Upaniṣads"
+        },
+        "spoken_quote": true
+      },
+      "visual_role": "verse_card"
+    },
+    {
+      "asset_id": "A004",
+      "audio_intent": {
+        "ambience": "soft water flow and bird calls",
+        "delivery": "gentle, thoughtful",
+        "music": "light melodic motif"
+      },
+      "beat_id": "B04",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium close-up, side profile, soft dawn riverside",
+      "hold_reason": null,
+      "motion": "slow_pan_up",
+      "narration_text_exact": "This verse tells us that choosing the good, śreyas, benefits us spiritually and leads us well. Choosing the pleasant, preyas, though tempting, binds us and causes us to fall away from our true goal.",
+      "shot_id": "S005",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.4,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 76.911,
+        "relative_start_seconds": 61.4,
+        "speech_seconds": 15.111,
+        "total_seconds": 15.511
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U007",
+        "U008"
+      ],
+      "verse_overlay": null,
+      "visual_role": "reflection"
+    },
+    {
+      "asset_id": null,
+      "audio_intent": {
+        "ambience": "library quiet",
+        "delivery": "steady, instructive",
+        "music": "subtle Indian flute notes"
+      },
+      "beat_id": "B05",
+      "extra_hold_seconds": 0.0,
+      "framing": "vertical full frame verse card highlighting key terms",
+      "hold_reason": null,
+      "motion": "static",
+      "narration_text_exact": "The Upanishad further explains how wisdom guides this choice:",
+      "shot_id": "S006",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.0,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 80.911,
+        "relative_start_seconds": 76.911,
+        "speech_seconds": 4.0,
+        "total_seconds": 4.0
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U009"
+      ],
+      "verse_overlay": {
+        "desired_hold_seconds": 8,
+        "display_mode": "sanskrit_then_english",
+        "evidence_id": "E02",
+        "layout": "dark_card",
+        "reading_intent": "clear exposition",
+        "rendering_plan": {
+          "background_policy": "text_free_background_or_null_asset",
+          "compositor": "FFmpeg overlay composition",
+          "generated_legible_writing_in_art": "forbidden",
+          "stage": "m7_assembly",
+          "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font"
+        },
+        "source": {
+          "english_excerpt": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+          "english_translation": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+          "evidence_id": "E02",
+          "locus": "up:katha.1.2.2",
+          "original_text": "श्रेयश्च प्रेयश्च मनुष्यमेतः तौ सम्परीत्य विविनक्ति धीरः । श्रेयो हि धीरोऽभि प्रेयसो वृणीते प्रेयो मन्दो योगक्षेमाद्वृणीते ॥ २॥",
+          "original_text_iast": "śreyaśca preyaśca manuṣyametaḥ tau samparītya vivinakti dhīraḥ । śreyo hi dhīro’bhi preyaso vṛṇīte preyo mando yogakṣemādvṛṇīte ॥ 2॥",
+          "original_text_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+          "original_text_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+          "receipt_id": "R04",
+          "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.2",
+          "speaker": null,
+          "spoken_quote_deduplicated": false,
+          "spoken_quote_text": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+          "translation_alignment": "verse",
+          "translation_license": "CC BY 4.0",
+          "translation_status": "review",
+          "translator": "Study rendering · Viśvarūpa",
+          "work": "The Principal Upaniṣads"
+        },
+        "spoken_quote": true
+      },
+      "visual_role": "verse_card"
+    },
+    {
+      "asset_id": null,
+      "audio_intent": {
+        "ambience": "soft reverent background",
+        "delivery": "steady, instructive",
+        "music": "minimal gentle pad"
+      },
+      "beat_id": "B05",
+      "extra_hold_seconds": 0.0,
+      "framing": "full frame verse card only",
+      "hold_reason": null,
+      "motion": "static",
+      "narration_text_exact": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+      "shot_id": "S007",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.6,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 97.956,
+        "relative_start_seconds": 80.911,
+        "speech_seconds": 16.444,
+        "total_seconds": 17.044
+      },
+      "transition": "dissolve",
+      "unit_ids": [
+        "U010"
+      ],
+      "verse_overlay": {
+        "desired_hold_seconds": 8,
+        "display_mode": "sanskrit_then_english",
+        "evidence_id": "E02",
+        "layout": "dark_card",
+        "reading_intent": "spoken quote",
+        "rendering_plan": {
+          "background_policy": "text_free_background_or_null_asset",
+          "compositor": "FFmpeg overlay composition",
+          "generated_legible_writing_in_art": "forbidden",
+          "stage": "m7_assembly",
+          "text_layout_engine": "Pillow + HarfBuzz-shaped Devanagari-capable font"
+        },
+        "source": {
+          "english_excerpt": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+          "english_translation": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+          "evidence_id": "E02",
+          "locus": "up:katha.1.2.2",
+          "original_text": "श्रेयश्च प्रेयश्च मनुष्यमेतः तौ सम्परीत्य विविनक्ति धीरः । श्रेयो हि धीरोऽभि प्रेयसो वृणीते प्रेयो मन्दो योगक्षेमाद्वृणीते ॥ २॥",
+          "original_text_iast": "śreyaśca preyaśca manuṣyametaḥ tau samparītya vivinakti dhīraḥ । śreyo hi dhīro’bhi preyaso vṛṇīte preyo mando yogakṣemādvṛṇīte ॥ 2॥",
+          "original_text_license": "Public domain (ancient śruti text); the site states no licence and UpaSārathi records none",
+          "original_text_source": "upanishads.org.in: Sanskrit text (Devanāgarī + IAST) of 11 Principal Upaniṣads",
+          "receipt_id": "R04",
+          "source_url": "https://visvarupa.pages.dev/explore/upanishads/read/katha.1.2?v=up:katha.1.2.2",
+          "speaker": null,
+          "spoken_quote_deduplicated": false,
+          "spoken_quote_text": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+          "translation_alignment": "verse",
+          "translation_license": "CC BY 4.0",
+          "translation_status": "review",
+          "translator": "Study rendering · Viśvarūpa",
+          "work": "The Principal Upaniṣads"
+        },
+        "spoken_quote": true
+      },
+      "visual_role": "verse_card"
+    },
+    {
+      "asset_id": "A006",
+      "audio_intent": {
+        "ambience": "market murmurs and soft chatter",
+        "delivery": "gentle, explanatory",
+        "music": "light contemplative synth"
+      },
+      "beat_id": "B06",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium shot in marketplace, contemplative face, vertical",
+      "hold_reason": null,
+      "motion": "slow_pan_right",
+      "narration_text_exact": "This means the wise person discerns these paths and chooses the good, while the dull person follows the pleasant, driven by temporary gain and desire to hold on to it.",
+      "shot_id": "S008",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.4,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 111.689,
+        "relative_start_seconds": 97.956,
+        "speech_seconds": 13.333,
+        "total_seconds": 13.733
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U011",
+        "U012"
+      ],
+      "verse_overlay": null,
+      "visual_role": "application"
+    },
+    {
+      "asset_id": "A007",
+      "audio_intent": {
+        "ambience": "quiet interior with faint rustle",
+        "delivery": "calm, explanatory",
+        "music": "warm instrumental drone"
+      },
+      "beat_id": "B07",
+      "extra_hold_seconds": 0.0,
+      "framing": "vertical mid-close focus on symbolic illustrations",
+      "hold_reason": null,
+      "motion": "slow_push",
+      "narration_text_exact": "Earlier in the Upanishad, we see descriptions of transient pleasures — wealth, long life, and possessions. These reflect the pleasant, preyas, which can distract from deeper spiritual growth.",
+      "shot_id": "S009",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.5,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 124.189,
+        "relative_start_seconds": 111.689,
+        "speech_seconds": 12.0,
+        "total_seconds": 12.5
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U013",
+        "U014"
+      ],
+      "verse_overlay": null,
+      "visual_role": "context"
+    },
+    {
+      "asset_id": "A008",
+      "audio_intent": {
+        "ambience": "soft river and dawn ambiance",
+        "delivery": "calm, resolved",
+        "music": "hopeful gentle strings"
+      },
+      "beat_id": "B08",
+      "extra_hold_seconds": 0.0,
+      "framing": "wide vertical sunrise over river",
+      "hold_reason": null,
+      "motion": "slow_pan_up",
+      "narration_text_exact": "So, the Katha Upanishad teaches us that choosing what is truly good rather than what is temporarily pleasant leads us toward lasting fulfillment and the ultimate spiritual goal. This choice is the heart of wise living.",
+      "shot_id": "S010",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.6,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 140.789,
+        "relative_start_seconds": 124.189,
+        "speech_seconds": 16.0,
+        "total_seconds": 16.6
+      },
+      "transition": "cut",
+      "unit_ids": [
+        "U015",
+        "U016",
+        "U017",
+        "U018"
+      ],
+      "verse_overlay": null,
+      "visual_role": "reflection"
+    },
+    {
+      "asset_id": "A009",
+      "audio_intent": {
+        "ambience": "evening breeze and distant wildlife",
+        "delivery": "gentle, inspiring",
+        "music": "faint inspiring motif ending softly"
+      },
+      "beat_id": "B09",
+      "extra_hold_seconds": 0.0,
+      "framing": "medium vertical shot of person gazing at horizon at dusk",
+      "hold_reason": null,
+      "motion": "slow_pan_down",
+      "narration_text_exact": "Next time you face a choice between what feels good now and what is truly good for your life, remember the wisdom of the Katha Upanishad — that the wise choose the path that leads beyond momentary pleasure to lasting meaning and freedom.",
+      "shot_id": "S011",
+      "timing_estimate": {
+        "extra_hold_seconds": 0.0,
+        "pause_seconds": 0.8,
+        "quote_hold_seconds": 0.0,
+        "relative_end_seconds": 160.256,
+        "relative_start_seconds": 140.789,
+        "speech_seconds": 18.667,
+        "total_seconds": 19.467
+      },
+      "transition": "fade_out",
+      "unit_ids": [
+        "U019",
+        "U020"
+      ],
+      "verse_overlay": null,
+      "visual_role": "closing"
+    }
+  ],
+  "source": {
+    "advisory_nonquote_shot_seconds": {
+      "target_max": 8.0,
+      "target_min": 5.0
+    },
+    "advisory_shot_budget": {
+      "max_shots": 30,
+      "min_shots": 19,
+      "target_shots": 23
+    },
+    "m3_artifact_name": "azure-m3-scriptwriter-runs-51839237702",
+    "m3_artifact_path": "/home/runner/work/tao/tao/m3-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/script-01",
+    "m3_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+    "m3_revision": 1,
+    "m3_run_id": "51839237702",
+    "mode": "m3_artifact",
+    "script_central_question": "In Katha Upanishad, what is the difference between the good and the pleasant?",
+    "script_context_provenance": {
+      "effective_target_seconds": 90,
+      "episode_id": "",
+      "promoted_evidence_loci": [
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "promoted_supplementary_evidence_ids": [
+        "E03",
+        "E04",
+        "E05"
+      ],
+      "prompt_version": "tao-m3-runtime-prompt-90s-v1",
+      "revalidated_evidence_ids": [
+        "E01",
+        "E02"
+      ],
+      "revalidation_failures": [],
+      "revalidation_rejected_evidence": [],
+      "selected_evidence_loci": [
+        "up:katha.1.2.1",
+        "up:katha.1.2.2",
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "source_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+      "source_evidence_key": "attempts/research-01/evidence.json",
+      "source_receipt_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ],
+      "source_receipts_index_key": "attempts/research-01/mcp_receipts_index.json",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "source_target_seconds": 75
+    },
+    "script_editorial_notes": "This 90-second essay uses primarily the two key Katha Upanishad verses E01, E02 for main exposition, with supplementary insight from related verses on transient pleasures E03-E05. It introduces the Sanskrit terms cautiously, provides clear reflective narration for beginners, and balances textual quotes with interpretation and modern relatable framing.",
+    "script_open_gaps": [],
+    "script_readiness": "draft_for_review",
+    "script_report_provenance": {
+      "effective_target_seconds": 90,
+      "episode_id": "",
+      "promoted_evidence_loci": [
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "promoted_supplementary_evidence_ids": [
+        "E03",
+        "E04",
+        "E05"
+      ],
+      "prompt_version": "tao-m3-runtime-prompt-90s-v1",
+      "revalidated_evidence_ids": [
+        "E01",
+        "E02"
+      ],
+      "revalidation_failures": [],
+      "revalidation_rejected_evidence": [],
+      "selected_evidence_loci": [
+        "up:katha.1.2.1",
+        "up:katha.1.2.2",
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "source_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+      "source_evidence_key": "attempts/research-01/evidence.json",
+      "source_receipt_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ],
+      "source_receipts_index_key": "attempts/research-01/mcp_receipts_index.json",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "source_target_seconds": 75
+    },
+    "script_report_run_metadata": {
+      "elapsed_seconds": 10.725746188000002,
+      "fixture": null,
+      "mode": "live-provider",
+      "provider": "azure",
+      "source_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "target_seconds": 90
+    },
+    "script_schema_version": "1",
+    "script_target_seconds": 90,
+    "script_title": "The Choice Between the Good and the Pleasant in Katha Upanishad",
+    "source_script_sha256": "436f52f0d0a4bb16a5badff253b2a22a46713b712582eacb8090c75a0254c240"
+  },
+  "summary": {
+    "actual_shot_durations_seconds": [
+      17.289,
+      14.522,
+      11.111,
+      18.478,
+      15.511,
+      4.0,
+      17.044,
+      13.733,
+      12.5,
+      16.6,
+      19.467
+    ],
+    "average_nonquote_shot_duration_seconds": 15.66,
+    "average_shot_duration_seconds": 14.569,
+    "canonical_total_seconds_estimate": 152.25555555555553,
+    "estimated_total_seconds_with_extra_holds": 160.256,
+    "proposed_extra_hold_seconds": 8.0,
+    "shot_count": 11,
+    "unique_asset_count": 7,
+    "warnings": [
+      "asset_prompt_requests_legible_text",
+      "extra_hold_exceeds_advisory",
+      "long_nonquote_shot",
+      "long_shot_estimate",
+      "quote_overlay_repeated",
+      "sparse_shot_plan",
+      "spoken_quote_not_localized"
+    ]
+  },
+  "timing_is_estimated": true,
+  "treatment": {
+    "concept": "A contemplative short film exploring the choice between the good (śreyas) and the pleasant (preyas) through calm human moments and reflective scriptural imagery. The narrative is anchored in a quiet, intimate portrayal of decision-making, alternating between modern relatable settings and serene natural and textual environments from the Katha Upanishad.",
+    "continuity": "Recurring motif of a crossroad path and a contemplative individual symbolizing choice; use of manuscript closeups and verse cards to ground in scriptural testimony; smooth visual transitions linking past and present, human and text",
+    "lighting": "natural diffused light progressing from pre-dawn soft shadows through warm sunrise glow to early dusk calmness, emphasizing introspective mood and gradual enlightenment",
+    "mood": "thoughtful, calm, reflective, gently inspiring with a sense of spiritual inquiry and clarity",
+    "palette": "muted earth tones, charcoal grays, soft indigo blues, deep greens, gentle warm dawn/dusk hues",
+    "soundscape": "calm natural ambience like gentle breeze, distant birds, soft water flow intermittently; quiet contemplative pauses; minimal and subtle atmospheric music underscores the narrator's voice without distraction"
+  },
+  "units": [
+    {
+      "beat_id": "B01",
+      "end_char": 140,
+      "kind": "narration",
+      "parent_segment_index": 0,
+      "speech_seconds_estimate": 9.777778,
+      "start_char": 0,
+      "text": "Imagine standing at a crossroads faced with two choices: one promises instant pleasure, the other a difficult path leading to lasting good. ",
+      "unit_id": "U001",
+      "word_count": 22
+    },
+    {
+      "beat_id": "B01",
+      "end_char": 230,
+      "kind": "narration",
+      "parent_segment_index": 0,
+      "speech_seconds_estimate": 7.111111,
+      "start_char": 140,
+      "text": "This tension between the immediately pleasant and the truly good is a dilemma we all face.",
+      "unit_id": "U002",
+      "word_count": 16
+    },
+    {
+      "beat_id": "B02",
+      "end_char": 70,
+      "kind": "narration",
+      "parent_segment_index": 1,
+      "speech_seconds_estimate": 4.444444,
+      "start_char": 0,
+      "text": "The ancient Katha Upanishad captures this dilemma in profound verses. ",
+      "unit_id": "U003",
+      "word_count": 10
+    },
+    {
+      "beat_id": "B02",
+      "end_char": 203,
+      "kind": "narration",
+      "parent_segment_index": 1,
+      "speech_seconds_estimate": 9.777778,
+      "start_char": 70,
+      "text": "It tells us that śreyas, the good, and preyas, the pleasant, are fundamentally different paths that bind us with very different ends.",
+      "unit_id": "U004",
+      "word_count": 22
+    },
+    {
+      "beat_id": "B03",
+      "end_char": 46,
+      "kind": "narration",
+      "parent_segment_index": 2,
+      "speech_seconds_estimate": 3.111111,
+      "start_char": 0,
+      "text": "Here's the Katha Upanishad stating it clearly:",
+      "unit_id": "U005",
+      "word_count": 7
+    },
+    {
+      "beat_id": "B03",
+      "end_char": 220,
+      "kind": "spoken_quote",
+      "parent_segment_index": 3,
+      "speech_seconds_estimate": 17.777778,
+      "start_char": 0,
+      "text": "Śreyas (the good) is one thing, and preyas (the pleasant) quite another. Both, with different ends, bind a person. Of these two, it goes well with one who takes up śreyas; one who chooses preyas falls away from the goal.",
+      "unit_id": "U006",
+      "word_count": 40
+    },
+    {
+      "beat_id": "B04",
+      "end_char": 95,
+      "kind": "narration",
+      "parent_segment_index": 4,
+      "speech_seconds_estimate": 7.111111,
+      "start_char": 0,
+      "text": "This verse tells us that choosing the good, śreyas, benefits us spiritually and leads us well. ",
+      "unit_id": "U007",
+      "word_count": 16
+    },
+    {
+      "beat_id": "B04",
+      "end_char": 198,
+      "kind": "narration",
+      "parent_segment_index": 4,
+      "speech_seconds_estimate": 8.0,
+      "start_char": 95,
+      "text": "Choosing the pleasant, preyas, though tempting, binds us and causes us to fall away from our true goal.",
+      "unit_id": "U008",
+      "word_count": 18
+    },
+    {
+      "beat_id": "B05",
+      "end_char": 61,
+      "kind": "narration",
+      "parent_segment_index": 5,
+      "speech_seconds_estimate": 4.0,
+      "start_char": 0,
+      "text": "The Upanishad further explains how wisdom guides this choice:",
+      "unit_id": "U009",
+      "word_count": 9
+    },
+    {
+      "beat_id": "B05",
+      "end_char": 194,
+      "kind": "spoken_quote",
+      "parent_segment_index": 6,
+      "speech_seconds_estimate": 16.444444,
+      "start_char": 0,
+      "text": "Śreyas and preyas both come to a man. The wise one goes round them and tells them apart. The wise one chooses śreyas over preyas; the dull one chooses preyas for the sake of getting and keeping.",
+      "unit_id": "U010",
+      "word_count": 37
+    },
+    {
+      "beat_id": "B06",
+      "end_char": 70,
+      "kind": "narration",
+      "parent_segment_index": 7,
+      "speech_seconds_estimate": 5.333333,
+      "start_char": 0,
+      "text": "This means the wise person discerns these paths and chooses the good, ",
+      "unit_id": "U011",
+      "word_count": 12
+    },
+    {
+      "beat_id": "B06",
+      "end_char": 167,
+      "kind": "narration",
+      "parent_segment_index": 7,
+      "speech_seconds_estimate": 8.0,
+      "start_char": 70,
+      "text": "while the dull person follows the pleasant, driven by temporary gain and desire to hold on to it.",
+      "unit_id": "U012",
+      "word_count": 18
+    },
+    {
+      "beat_id": "B07",
+      "end_char": 107,
+      "kind": "narration",
+      "parent_segment_index": 8,
+      "speech_seconds_estimate": 6.666667,
+      "start_char": 0,
+      "text": "Earlier in the Upanishad, we see descriptions of transient pleasures — wealth, long life, and possessions. ",
+      "unit_id": "U013",
+      "word_count": 15
+    },
+    {
+      "beat_id": "B07",
+      "end_char": 191,
+      "kind": "narration",
+      "parent_segment_index": 8,
+      "speech_seconds_estimate": 5.333333,
+      "start_char": 107,
+      "text": "These reflect the pleasant, preyas, which can distract from deeper spiritual growth.",
+      "unit_id": "U014",
+      "word_count": 12
+    },
+    {
+      "beat_id": "B08",
+      "end_char": 35,
+      "kind": "narration",
+      "parent_segment_index": 9,
+      "speech_seconds_estimate": 2.666667,
+      "start_char": 0,
+      "text": "So, the Katha Upanishad teaches us ",
+      "unit_id": "U015",
+      "word_count": 6
+    },
+    {
+      "beat_id": "B08",
+      "end_char": 145,
+      "kind": "narration",
+      "parent_segment_index": 9,
+      "speech_seconds_estimate": 7.555556,
+      "start_char": 35,
+      "text": "that choosing what is truly good rather than what is temporarily pleasant leads us toward lasting fulfillment ",
+      "unit_id": "U016",
+      "word_count": 17
+    },
+    {
+      "beat_id": "B08",
+      "end_char": 178,
+      "kind": "narration",
+      "parent_segment_index": 9,
+      "speech_seconds_estimate": 2.222222,
+      "start_char": 145,
+      "text": "and the ultimate spiritual goal. ",
+      "unit_id": "U017",
+      "word_count": 5
+    },
+    {
+      "beat_id": "B08",
+      "end_char": 218,
+      "kind": "narration",
+      "parent_segment_index": 9,
+      "speech_seconds_estimate": 3.555556,
+      "start_char": 178,
+      "text": "This choice is the heart of wise living.",
+      "unit_id": "U018",
+      "word_count": 8
+    },
+    {
+      "beat_id": "B09",
+      "end_char": 139,
+      "kind": "narration",
+      "parent_segment_index": 10,
+      "speech_seconds_estimate": 11.555556,
+      "start_char": 0,
+      "text": "Next time you face a choice between what feels good now and what is truly good for your life, remember the wisdom of the Katha Upanishad — ",
+      "unit_id": "U019",
+      "word_count": 26
+    },
+    {
+      "beat_id": "B09",
+      "end_char": 237,
+      "kind": "narration",
+      "parent_segment_index": 10,
+      "speech_seconds_estimate": 7.111111,
+      "start_char": 139,
+      "text": "that the wise choose the path that leads beyond momentary pleasure to lasting meaning and freedom.",
+      "unit_id": "U020",
+      "word_count": 16
+    }
+  ]
+}

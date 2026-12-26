@@ -12,6 +12,13 @@ All of 00–05 were reviewed before coding. **The architecture is sound and is a
 
 Still **unverified** (to be checked at their milestones, per the spec): GPT-5.6 Luna deployment/parameters (M2), Azure Speech SDK on Linux + Entra auth (M4), FLUX.2 Pro request/response shape (M4), MiniMax fal route (M6), Container Apps Jobs start API version/template schema (M8).
 
+## 26 Dec 2026 — M5 narration/timing implementation update
+
+- Added M5 narration pipeline implementation (`backend/agents/audio.py`) that joins approved M3 + M4 artifacts by episode/revision and source hashes, compiles exact canonical narration into SSML, synthesizes one coherent WAV, and emits measured sample-clock timing artifacts.
+- Added provider adapter (`backend/providers/azure_speech.py`) with deterministic offline fake synthesis for CI plus optional live Azure Speech integration loaded lazily at runtime.
+- Added manual workflow (`.github/workflows/audio-integration.yml`) for explicit paid live runs using downloaded M4 artifacts and opt-in authorization gate.
+- M5 remains narration-only: no music/SFX generation, no M6 image generation, no M7 FFmpeg assembly in this milestone.
+
 ---
 
 ## A. Verified facts about the Visvarupa MCP server
