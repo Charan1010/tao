@@ -8,9 +8,12 @@ import pytest
 from backend.agents.audio import (
     AudioFailed,
     build_ssml,
+    persist_audio_failure,
     prepare_audio_context,
     run_audio_pipeline,
 )
+from backend.providers.azure_speech import ShotSynthesisPlan, SpeechSynthesisError
+from backend.storage.local import LocalArtifactStore
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "docs" / "Tao_M5" / "fixtures"
@@ -114,3 +117,56 @@ def test_repeated_quote_overlay_hold_counted_once_per_beat():
             beat_id = shot["beat_id"]
             per_beat_positive_holds[beat_id] = per_beat_positive_holds.get(beat_id, 0) + 1
     assert all(count == 1 for count in per_beat_positive_holds.values())
+
+
+async def test_run_audio_pipeline_exposes_synthesis_diagnostics_in_audiofailed():
+    class _FailingSynth:
+        async def synthesize(
+            self,
+            *,
+            ssml: str,
+            shot_plans: list[ShotSynthesisPlan],
+            output_wav_path=None,
+        ):
+            del ssml, shot_plans, output_wav_path
+            raise SpeechSynthesisError(
+                "Azure Speech synthesis failed",
+                diagnostics={
+                    "result_reason": "Canceled",
+                    "error_code": "ServiceError",
+                },
+            )
+
+    episode_id, revision = _episode_and_revision("gita")
+    with pytest.raises(AudioFailed, match="Azure Speech synthesis failed") as exc_info:
+        await run_audio_pipeline(
+            episode_id=episode_id,
+            revision=revision,
+            synthesizer=_FailingSynth(),
+            **_paths("gita"),
+        )
+    assert exc_info.value.partial_result["ssml"]
+    assert exc_info.value.diagnostics["provider_diagnostics"]["result_reason"] == "Canceled"
+
+
+async def test_persist_audio_failure_writes_ssml_and_diagnostics(tmp_path):
+    store = LocalArtifactStore(tmp_path)
+    keys = await persist_audio_failure(
+        store,
+        episode_id="2a002002-f531-454a-9e23-5c430c187efa",
+        revision=1,
+        attempt=1,
+        partial_result={
+            "context": {"source": {"mode": "fixture"}, "shot_plans": []},
+            "direction": {"voice": "en-IN-NeerjaNeural"},
+            "ssml": "<speak>test</speak>",
+        },
+        error_message="Azure Speech synthesis failed",
+        diagnostics={"result_reason": "Canceled"},
+        run_metadata={"source": {"mode": "fixture"}},
+    )
+    assert "narration_ssml" in keys
+    diagnostics = json.loads((await store.get_bytes(keys["audio_diagnostics"])).decode("utf-8"))
+    assert diagnostics["diagnostics"]["result_reason"] == "Canceled"
+    report = json.loads((await store.get_bytes(keys["audio_report"])).decode("utf-8"))
+    assert report["status"] == "failed"

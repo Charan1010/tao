@@ -138,6 +138,63 @@ jobs:
             echo "No M3 script snapshots found in downloaded artifact."
             exit 1
           fi
+      - name: Live Azure Speech smoke test (plain text + SSML)
+        run: |
+          uv run python - <<'PY'
+          import json
+          import os
+
+          import azure.cognitiveservices.speech as speechsdk
+
+          voice = os.environ.get("AZURE_SPEECH_VOICE", "en-IN-NeerjaNeural")
+          speech_config = speechsdk.SpeechConfig(
+              subscription=os.environ["AZURE_SPEECH_KEY"],
+              region=os.environ["AZURE_SPEECH_REGION"],
+          )
+          speech_config.speech_synthesis_voice_name = voice
+          speech_config.set_speech_synthesis_output_format(
+              speechsdk.SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm
+          )
+          synthesizer = speechsdk.SpeechSynthesizer(
+              speech_config=speech_config,
+              audio_config=None,
+          )
+
+          def cancellation_payload(result):
+              cancellation = getattr(result, "cancellation_details", None)
+              if cancellation is None:
+                  try:
+                      cancellation = speechsdk.SpeechSynthesisCancellationDetails(result)
+                  except Exception:
+                      cancellation = None
+              return {
+                  "result_reason": str(getattr(result, "reason", "")),
+                  "result_id": str(getattr(result, "result_id", "")),
+                  "cancellation_reason": str(getattr(cancellation, "reason", "")),
+                  "error_code": str(getattr(cancellation, "error_code", "")),
+                  "error_details": " ".join(
+                      str(getattr(cancellation, "error_details", "") or "").split()
+                  )[:1000],
+              }
+
+          text_result = synthesizer.speak_text_async("Tao M5 smoke test.").get()
+          if text_result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
+              raise SystemExit(
+                  "Plain-text smoke synthesis failed: "
+                  + json.dumps(cancellation_payload(text_result), ensure_ascii=True)
+              )
+          ssml_result = synthesizer.speak_ssml_async(
+              "<speak version='1.0' xml:lang='en-US'><voice name='"
+              + voice
+              + "'>Tao M5 SSML smoke test.</voice></speak>"
+          ).get()
+          if ssml_result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
+              raise SystemExit(
+                  "SSML smoke synthesis failed: "
+                  + json.dumps(cancellation_payload(ssml_result), ensure_ascii=True)
+              )
+          print("Azure Speech smoke test passed")
+          PY
       - name: Run M5 narration synthesis (live Azure Speech)
         run: |
           mkdir -p runs

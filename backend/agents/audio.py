@@ -17,6 +17,7 @@ from backend.providers.azure_speech import (
     FakeSpeechSynthesizer,
     ShotSynthesisPlan,
     SpeechEvent,
+    SpeechSynthesisError,
     SpeechSynthesizer,
 )
 from backend.storage.interface import ArtifactStore, put_json, revision_key, sha256_hex
@@ -27,6 +28,17 @@ WORD_RE = re.compile(r"[^\W_]+(?:[-'][^\W_]+)*", re.UNICODE)
 
 class AudioFailed(RuntimeError):
     """Raised when M5 cannot produce a consistent narration result."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        partial_result: dict[str, Any] | None = None,
+        diagnostics: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.partial_result = partial_result or {}
+        self.diagnostics = diagnostics or {}
 
 
 class _StrictModel(BaseModel):
@@ -554,7 +566,21 @@ async def run_audio_pipeline(
         )
         for shot in context.shot_plans
     ]
-    output = await synth.synthesize(ssml=ssml, shot_plans=shot_plans)
+    try:
+        output = await synth.synthesize(ssml=ssml, shot_plans=shot_plans)
+    except SpeechSynthesisError as exc:
+        raise AudioFailed(
+            "Azure Speech synthesis failed",
+            partial_result={
+                "context": context.model_dump(mode="json"),
+                "direction": direction,
+                "ssml": ssml,
+            },
+            diagnostics={
+                "provider_error": str(exc),
+                "provider_diagnostics": getattr(exc, "diagnostics", {}),
+            },
+        ) from exc
     total_samples = _extract_wav_total_samples(output.wav_bytes)
     timeline = build_audio_timeline(
         context=context,
@@ -636,3 +662,80 @@ async def persist_audio_result(
         "audio_markdown": markdown_key,
         "audio_attempts": attempts_key,
     }
+
+
+async def persist_audio_failure(
+    store: ArtifactStore,
+    *,
+    episode_id: str,
+    revision: int,
+    attempt: int,
+    partial_result: dict[str, Any],
+    error_message: str,
+    diagnostics: dict[str, Any] | None = None,
+    run_metadata: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    prefix = ("attempts", f"audio-{attempt:02d}")
+    keys: dict[str, str] = {}
+    context = partial_result.get("context")
+    direction = partial_result.get("direction")
+    ssml = partial_result.get("ssml")
+    if isinstance(context, dict):
+        context_key = revision_key(episode_id, revision, *prefix, "audio_context.json")
+        await put_json(store, context_key, context)
+        keys["audio_context"] = context_key
+    if isinstance(direction, dict):
+        direction_key = revision_key(episode_id, revision, *prefix, "audio_direction.json")
+        await put_json(store, direction_key, direction)
+        keys["audio_direction"] = direction_key
+    if isinstance(ssml, str):
+        ssml_key = revision_key(episode_id, revision, *prefix, "narration.ssml")
+        await store.put_bytes(ssml_key, ssml.encode("utf-8"), content_type="application/xml")
+        keys["narration_ssml"] = ssml_key
+
+    diagnostics_key = revision_key(episode_id, revision, *prefix, "audio_diagnostics.json")
+    attempts_key = revision_key(episode_id, revision, *prefix, "audio_attempts.json")
+    report_key = revision_key(episode_id, revision, *prefix, "audio_report.json")
+    await put_json(
+        store,
+        diagnostics_key,
+        {
+            "error": error_message,
+            "diagnostics": diagnostics or {},
+            "written_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        },
+    )
+    await put_json(
+        store,
+        attempts_key,
+        {
+            "attempts": [
+                {
+                    "attempt": attempt,
+                    "status": "failed",
+                    "error": error_message,
+                }
+            ]
+        },
+    )
+    await put_json(
+        store,
+        report_key,
+        {
+            "written_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "schema_version": AUDIO_SCHEMA_VERSION,
+            "status": "failed",
+            "voice": (direction or {}).get("voice"),
+            "shot_count": len((context or {}).get("shot_plans") or []),
+            "duration_seconds": None,
+            "source": (context or {}).get("source"),
+            "warnings": [],
+            "error": error_message,
+            "diagnostics": diagnostics or {},
+            "run_metadata": run_metadata or {},
+        },
+    )
+    keys["audio_diagnostics"] = diagnostics_key
+    keys["audio_attempts"] = attempts_key
+    keys["audio_report"] = report_key
+    return keys

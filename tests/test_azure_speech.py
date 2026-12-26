@@ -179,3 +179,53 @@ async def test_live_synth_wraps_callback_failures(monkeypatch):
         await synthesizer.synthesize(
             ssml="<speak>Hello</speak>", shot_plans=[], output_wav_path=None
         )
+
+
+async def test_live_synth_reports_synthesis_cancellation_diagnostics(monkeypatch):
+    class Synth(_BaseSynth):
+        def __init__(self, *, speech_config: Any, audio_config: Any) -> None:
+            super().__init__()
+            del speech_config, audio_config
+
+        def speak_ssml_async(self, _: str) -> _Future:
+            return _Future(
+                types.SimpleNamespace(
+                    reason="Canceled",
+                    result_id="abc-result-id",
+                    cancellation_details=types.SimpleNamespace(
+                        reason="Error",
+                        error_code="ServiceError",
+                        error_details="SSML parse error",
+                    ),
+                    audio_data=b"",
+                )
+            )
+
+    speech_module = types.ModuleType("azure.cognitiveservices.speech")
+    speech_module.SpeechConfig = _SpeechConfig
+    speech_module.SpeechSynthesisOutputFormat = types.SimpleNamespace(Riff24Khz16BitMonoPcm="riff")
+    speech_module.ResultReason = types.SimpleNamespace(SynthesizingAudioCompleted="ok")
+    speech_module.SpeechSynthesizer = Synth
+    speech_module.CancellationDetails = lambda _: (_ for _ in ()).throw(
+        AssertionError("Recognition cancellation API should not be used")
+    )
+    speech_module.SpeechSynthesisCancellationDetails = lambda _: (_ for _ in ()).throw(
+        AssertionError("Fallback cancellation API should not be needed when result has details")
+    )
+    _install_fake_sdk(monkeypatch, speech_module)
+
+    synthesizer = AzureSpeechSynthesizer(
+        subscription_key="key",
+        region="region",
+        voice="en-IN-NeerjaNeural",
+    )
+    with pytest.raises(SpeechSynthesisError, match="synthesis failed") as exc_info:
+        await synthesizer.synthesize(
+            ssml="<speak>Hello</speak>", shot_plans=[], output_wav_path=None
+        )
+    diagnostics = exc_info.value.diagnostics
+    assert diagnostics["result_reason"] == "Canceled"
+    assert diagnostics["cancellation_reason"] == "Error"
+    assert diagnostics["error_code"] == "ServiceError"
+    assert diagnostics["error_details"] == "SSML parse error"
+    assert diagnostics["result_id"] == "abc-result-id"
