@@ -70,8 +70,10 @@ uv run python scripts/demo_storyboard.py --llm scripted --fixture-mode --fixture
 #   explicit offline M4 fixture mode (deterministic, no paid calls)
 uv run python scripts/demo_storyboard.py --llm azure --model gpt-4.1-mini --m3-artifact-dir m3-input --m3-run-id 51839237702 --episode-selection both --aspect-ratio 9:16 --authorize-paid-calls
 #   manual live M4 mode (paid) from downloaded M3 artifact snapshots
-uv run python scripts/demo_audio.py --fixture both --voice en-IN-NeerjaNeural --out runs
+uv run python scripts/demo_audio.py --input-mode fixture --episode-selection both --voice en-IN-NeerjaNeural --out-dir runs
 #   offline M5 fixture mode: audio_context + direction + SSML + synthetic measured timeline artifacts
+uv run python scripts/demo_audio.py --input-mode artifact --snapshot-root m4-input --m3-snapshot-root m3-input --m4-run-id 51860709263 --episode-selection both --director-mode deterministic --live --authorize-paid-calls --out-dir runs
+#   manual live M5 mode (paid) from split M3/M4 artifact snapshots; requires explicit authorization
 $env:OLLAMA_MODEL="qwen2.5:3b"; uv run python scripts/demo_research.py --llm ollama --question "..."
 #   same pipeline with a real local model (free); azure/groq/xai need --authorize-paid-calls
 $env:GROQ_API_KEY="<secret>"; $env:GROQ_MODEL="openai/gpt-oss-20b"
