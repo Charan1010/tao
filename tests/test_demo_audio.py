@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
+from backend.agents.audio import AudioFailed
 from scripts.demo_audio import (
     _classify_family,
     _discover_storyboard_attempts,
@@ -165,3 +166,52 @@ async def test_main_async_artifact_mode_with_split_m3_m4_layout_runs_both(tmp_pa
     )
     assert [row["family"] for row in summary["results"]] == ["gita", "katha"]
     assert all(row["status"] == "ready" for row in summary["results"])
+
+
+async def test_main_async_persists_failed_attempt_with_ssml_and_diagnostics(tmp_path, monkeypatch):
+    async def _failing_pipeline(**_: object):
+        raise AudioFailed(
+            "Azure Speech synthesis failed",
+            partial_result={
+                "context": {"source": {"mode": "fixture"}, "shot_plans": []},
+                "direction": {"voice": "en-IN-NeerjaNeural"},
+                "ssml": "<speak>Smoke</speak>",
+            },
+            diagnostics={
+                "provider_diagnostics": {
+                    "result_reason": "Canceled",
+                    "error_code": "ServiceError",
+                }
+            },
+        )
+
+    monkeypatch.setattr("scripts.demo_audio.run_audio_pipeline", _failing_pipeline)
+    args = SimpleNamespace(
+        out_dir=str(tmp_path / "runs"),
+        input_mode="fixture",
+        snapshot_root=str(tmp_path),
+        m3_snapshot_root="",
+        m4_run_id="51958236827",
+        episode_selection="gita",
+        voice="en-IN-NeerjaNeural",
+        director_mode="deterministic",
+        live=False,
+        authorize_paid_calls=False,
+    )
+    rc = await main_async(args)
+    assert rc == 1
+    attempt_dir = (
+        tmp_path
+        / "runs"
+        / "artifacts"
+        / "2a002002-f531-454a-9e23-5c430c187efa"
+        / "revisions"
+        / "0001"
+        / "attempts"
+        / "audio-01"
+    )
+    assert (attempt_dir / "narration.ssml").exists()
+    diagnostics = json.loads((attempt_dir / "audio_diagnostics.json").read_text(encoding="utf-8"))
+    assert diagnostics["diagnostics"]["provider_diagnostics"]["result_reason"] == "Canceled"
+    report = json.loads((attempt_dir / "audio_report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "failed"

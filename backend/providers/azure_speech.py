@@ -44,6 +44,10 @@ class ShotSynthesisPlan:
 class SpeechSynthesisError(RuntimeError):
     """Raised when speech synthesis fails irrecoverably."""
 
+    def __init__(self, message: str, *, diagnostics: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.diagnostics = diagnostics or {}
+
 
 class SpeechSynthesizer(Protocol):
     async def synthesize(
@@ -196,7 +200,14 @@ class AzureSpeechSynthesizer:
                 audio_config=None,
             )
         except Exception as exc:  # noqa: BLE001
-            raise SpeechSynthesisError("Azure Speech initialization failed") from exc
+            raise SpeechSynthesisError(
+                "Azure Speech initialization failed",
+                diagnostics={
+                    "stage": "initialization",
+                    "error_type": exc.__class__.__name__,
+                    "error_message": str(exc),
+                },
+            ) from exc
         events: list[SpeechEvent] = []
         callback_errors: list[str] = []
 
@@ -230,21 +241,50 @@ class AzureSpeechSynthesizer:
             synthesizer.bookmark_reached.connect(_on_bookmark)
             synthesizer.synthesis_word_boundary.connect(_on_word)
         except Exception as exc:  # noqa: BLE001
-            raise SpeechSynthesisError("Azure Speech callback registration failed") from exc
+            raise SpeechSynthesisError(
+                "Azure Speech callback registration failed",
+                diagnostics={
+                    "stage": "callback_registration",
+                    "error_type": exc.__class__.__name__,
+                    "error_message": str(exc),
+                },
+            ) from exc
         try:
             result = synthesizer.speak_ssml_async(ssml).get()
         except Exception as exc:  # noqa: BLE001
-            raise SpeechSynthesisError("Azure Speech synthesis invocation failed") from exc
+            raise SpeechSynthesisError(
+                "Azure Speech synthesis invocation failed",
+                diagnostics={
+                    "stage": "synthesis_invocation",
+                    "error_type": exc.__class__.__name__,
+                    "error_message": str(exc),
+                },
+            ) from exc
         if callback_errors:
             details = "; ".join(callback_errors)
-            raise SpeechSynthesisError(f"Azure Speech callback handling failed: {details}")
+            raise SpeechSynthesisError(
+                f"Azure Speech callback handling failed: {details}",
+                diagnostics={
+                    "stage": "callback_handling",
+                    "errors": callback_errors,
+                },
+            )
         if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
-            try:
-                details = speechsdk.CancellationDetails(result)
-                detail_text = f"{details.reason} {details.error_details or ''}".strip()
-            except Exception:  # noqa: BLE001
-                detail_text = "unknown cancellation details"
-            raise SpeechSynthesisError(f"Azure Speech synthesis failed: {detail_text}")
+            cancellation = getattr(result, "cancellation_details", None)
+            if cancellation is None:
+                try:
+                    cancellation = speechsdk.SpeechSynthesisCancellationDetails(result)
+                except Exception:  # noqa: BLE001
+                    cancellation = None
+            diagnostics = {
+                "stage": "synthesis_result",
+                "result_reason": str(getattr(result, "reason", "unknown")),
+                "result_id": str(getattr(result, "result_id", "") or ""),
+                "cancellation_reason": str(getattr(cancellation, "reason", "") or ""),
+                "error_code": str(getattr(cancellation, "error_code", "") or ""),
+                "error_details": _sanitize_error_text(getattr(cancellation, "error_details", "")),
+            }
+            raise SpeechSynthesisError("Azure Speech synthesis failed", diagnostics=diagnostics)
         wav_bytes = bytes(result.audio_data or b"")
         if not wav_bytes:
             raise SpeechSynthesisError("Azure Speech returned empty audio payload")
@@ -282,3 +322,11 @@ def _duration_to_ticks(duration: Any) -> int | None:
         return int(duration)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _sanitize_error_text(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    compact = " ".join(text.split())
+    return compact[:1000]

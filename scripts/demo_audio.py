@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from backend.agents.audio import (  # noqa: E402
     AudioFailed,
+    persist_audio_failure,
     persist_audio_result,
     run_audio_pipeline,
 )
@@ -238,29 +239,51 @@ async def _run_single(
         else FakeSpeechSynthesizer(voice=voice)
     )
     started = time.perf_counter()
-    result = await run_audio_pipeline(
-        episode_id=str(row["episode_id"]),
-        revision=int(row["revision"]),
-        script_json_path=script_dir / "script.json",
-        script_context_path=script_dir / "script_context.json",
-        script_report_path=script_dir / "script_report.json",
-        storyboard_json_path=storyboard_dir / "storyboard.json",
-        storyboard_context_path=storyboard_dir / "storyboard_context.json",
-        storyboard_report_path=storyboard_dir / "storyboard_report.json",
-        synthesizer=synth,
-        voice=voice,
-    )
+    run_metadata = {
+        "source": row.get("source") or {},
+        "director_mode_requested": director_mode,
+        "director_mode_applied": "deterministic",
+    }
+    try:
+        result = await run_audio_pipeline(
+            episode_id=str(row["episode_id"]),
+            revision=int(row["revision"]),
+            script_json_path=script_dir / "script.json",
+            script_context_path=script_dir / "script_context.json",
+            script_report_path=script_dir / "script_report.json",
+            storyboard_json_path=storyboard_dir / "storyboard.json",
+            storyboard_context_path=storyboard_dir / "storyboard_context.json",
+            storyboard_report_path=storyboard_dir / "storyboard_report.json",
+            synthesizer=synth,
+            voice=voice,
+        )
+    except AudioFailed as exc:
+        failure_keys = await persist_audio_failure(
+            store,
+            episode_id=str(row["episode_id"]),
+            revision=int(row["revision"]),
+            attempt=attempt,
+            partial_result=exc.partial_result,
+            error_message=str(exc),
+            diagnostics=exc.diagnostics,
+            run_metadata=run_metadata,
+        )
+        return {
+            "status": "failed",
+            "episode_id": row["episode_id"],
+            "revision": row["revision"],
+            "family": row.get("family"),
+            "error": str(exc),
+            "diagnostics": exc.diagnostics,
+            "artifact_keys": failure_keys,
+        }
     keys = await persist_audio_result(
         store,
         episode_id=str(row["episode_id"]),
         revision=int(row["revision"]),
         attempt=attempt,
         result=result,
-        run_metadata={
-            "source": row.get("source") or {},
-            "director_mode_requested": director_mode,
-            "director_mode_applied": "deterministic",
-        },
+        run_metadata=run_metadata,
     )
     elapsed = time.perf_counter() - started
     warnings = list(result["direction"].get("warnings") or [])
@@ -304,27 +327,16 @@ async def main_async(args: argparse.Namespace) -> int:
     rows = _select_rows(rows, args.episode_selection)
     run_results: list[dict[str, Any]] = []
     for row in rows:
-        try:
-            run_results.append(
-                await _run_single(
-                    store=store,
-                    row=row,
-                    attempt=1,
-                    voice=args.voice,
-                    live=args.live,
-                    director_mode=args.director_mode,
-                )
+        run_results.append(
+            await _run_single(
+                store=store,
+                row=row,
+                attempt=1,
+                voice=args.voice,
+                live=args.live,
+                director_mode=args.director_mode,
             )
-        except AudioFailed as exc:
-            run_results.append(
-                {
-                    "status": "failed",
-                    "episode_id": row["episode_id"],
-                    "revision": row["revision"],
-                    "family": row.get("family"),
-                    "error": str(exc),
-                }
-            )
+        )
     run_doc = {
         "run_id": f"m5-{int(time.time())}",
         "input_mode": args.input_mode,
