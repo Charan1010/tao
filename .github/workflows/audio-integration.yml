@@ -26,11 +26,11 @@ on:
       director_mode:
         description: "Direction mode (deterministic or llm)."
         required: true
-        default: "deterministic"
+        default: "llm"
       llm_provider:
         description: "Provider for director_mode=llm (scripted or azure)"
         required: false
-        default: "scripted"
+        default: "azure"
       llm_model:
         description: "Optional Azure deployment override for director_mode=llm and llm_provider=azure"
         required: false
