@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -33,6 +33,9 @@ XML_NS = "http://www.w3.org/XML/1998/namespace"
 DEFAULT_VOICE = "en-IN-NeerjaNeural"
 DEFAULT_LOCALE = "en-IN"
 AUDIO_SCHEMA_VERSION = "1"
+_REVIEWED_PRONUNCIATIONS_PATH = (
+    Path(__file__).resolve().parents[2] / "docs" / "Tao_M5" / "reviewed_pronunciations.json"
+)
 _SENTENCE_RE = re.compile(r".+?(?:[.!?](?:\s+|$)|$)", re.DOTALL)
 
 
@@ -114,6 +117,7 @@ class AudioContext(_StrictModel):
     beats: list[AudioBeatContext]
     shots: list[AudioShotContext]
     director_context: dict[str, Any] = Field(default_factory=dict)
+    performance_detail: Literal["sentence", "phrase"] = "sentence"
     future_soundscape: dict[str, Any]
     warnings: list[str] = Field(default_factory=list)
 
@@ -122,6 +126,7 @@ class PronunciationAnnotation(_StrictModel):
     term: str
     alias: str
     source_note: str
+    phoneme_ipa: str | None = None
 
 
 class PerformanceSpan(_StrictModel):
@@ -133,6 +138,8 @@ class PerformanceSpan(_StrictModel):
     start_char: int = Field(ge=0)
     end_char: int = Field(ge=0)
     text: str
+    sentence_group_id: str | None = None
+    is_phrase_fragment: bool = False
     intent: str
     style: str | None = None
     styledegree: float | None = None
@@ -189,6 +196,47 @@ def _split_sentences(text: str) -> list[tuple[int, int, str]]:
     if not spans and text:
         spans.append((0, len(text), text))
     return spans
+
+
+def _performance_ranges(
+    shot: AudioShotContext, *, phrase_mode: bool
+) -> list[tuple[int, int, str, int, bool]]:
+    """Split at most once per sentence; never split the canonical spoken quotation."""
+    result = []
+    for sentence_idx, (start, end, text) in enumerate(
+        _split_sentences(shot.narration_text_exact), start=1
+    ):
+        links = [
+            link
+            for link in shot.unit_links
+            if link.shot_text_end > start and link.shot_text_start < end
+        ]
+        can_split = (
+            phrase_mode
+            and len(text.split()) >= 12
+            and len({link.parent_segment_index for link in links}) == 1
+            and not any(link.kind == "spoken_quote" for link in links)
+        )
+        boundaries = (
+            [
+                match.end()
+                for match in re.finditer(r"[,;:—–]\s+", text)
+                if len(text[: match.end()].split()) >= 5 and len(text[match.end() :].split()) >= 5
+            ]
+            if can_split
+            else []
+        )
+        if boundaries:
+            split = min(boundaries, key=lambda pos: abs(pos - len(text) / 2))
+            result.extend(
+                [
+                    (start, start + split, text[:split], sentence_idx, True),
+                    (start + split, end, text[split:], sentence_idx, True),
+                ]
+            )
+        else:
+            result.append((start, end, text, sentence_idx, False))
+    return result
 
 
 def _voice_capabilities(voice: str, supplied: dict[str, Any] | None) -> dict[str, Any]:
@@ -554,7 +602,9 @@ _PROFILES: dict[str, _Profile] = {
 }
 
 
-def _parse_pronunciation_notes(notes: list[str], text: str) -> list[PronunciationAnnotation]:
+def _parse_pronunciation_notes(
+    notes: list[str], text: str, *, exact_words: bool = False
+) -> list[PronunciationAnnotation]:
     lower = text.lower()
     out: list[PronunciationAnnotation] = []
     for note in notes:
@@ -564,9 +614,48 @@ def _parse_pronunciation_notes(notes: list[str], text: str) -> list[Pronunciatio
         term, alias = raw.split(":", 1)
         term = term.strip()
         alias = alias.strip()
-        if term and alias and term.lower() in lower:
+        found = (
+            re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, flags=re.IGNORECASE)
+            if exact_words
+            else term.lower() in lower
+        )
+        if term and alias and found:
             out.append(PronunciationAnnotation(term=term, alias=alias, source_note=raw))
     return out
+
+
+class _ReviewedPhoneme(_StrictModel):
+    voice: str
+    term: str = Field(min_length=1)
+    ipa: str = Field(min_length=1, max_length=200)
+    source: str = Field(min_length=1)
+
+
+def _reviewed_phonemes(voice: str) -> list[_ReviewedPhoneme]:
+    # The repo file is an explicit human-reviewed allowlist, not an LLM response.
+    raw = json.loads(_REVIEWED_PRONUNCIATIONS_PATH.read_text(encoding="utf-8"))
+    return [
+        row
+        for item in raw["entries"]
+        if (row := _ReviewedPhoneme.model_validate(item)).voice == voice
+    ]
+
+
+def _apply_reviewed_phonemes(
+    annotations: list[PronunciationAnnotation],
+    reviewed: list[_ReviewedPhoneme],
+    text: str,
+) -> list[PronunciationAnnotation]:
+    by_term = {note.term.casefold(): note for note in annotations}
+    for row in reviewed:
+        if re.search(r"(?<!\w)" + re.escape(row.term) + r"(?!\w)", text, re.IGNORECASE):
+            by_term[row.term.casefold()] = PronunciationAnnotation(
+                term=row.term,
+                alias=row.term,
+                phoneme_ipa=row.ipa,
+                source_note=f"Reviewed IPA: {row.source}",
+            )
+    return list(by_term.values())
 
 
 def _classify_profile(
@@ -636,9 +725,13 @@ def build_audio_direction(
     span_index = 1
     first_beat = context.shots[0].beat_id if context.shots else ""
     last_beat = context.shots[-1].beat_id if context.shots else ""
+    phrase_mode = context.performance_detail == "phrase"
+    reviewed = _reviewed_phonemes(context.voice) if phrase_mode else []
     for shot in context.shots:
         beat = beats[shot.beat_id]
-        for start, end, sentence in _split_sentences(shot.narration_text_exact):
+        for start, end, sentence, sentence_idx, is_fragment in _performance_ranges(
+            shot, phrase_mode=phrase_mode
+        ):
             has_spoken_quote = any(
                 link.kind == "spoken_quote"
                 for link in shot.unit_links
@@ -662,7 +755,23 @@ def build_audio_direction(
             pitch_st = float(_clamp(profile.pitch_st, -2.0, 2.0))
             range_pct = int(_clamp(profile.range_pct, -20, 25))
             volume_pct = int(_clamp(profile.volume_pct, -8, 6))
-            pronunciation = _parse_pronunciation_notes(beat.pronunciation_notes, sentence)
+            # A known term may recur beyond the beat that originally introduced it.
+            # Prefer the current beat's note; reuse other notes only for an exact spoken term.
+            notes = list(beat.pronunciation_notes)
+            if phrase_mode:
+                notes.extend(
+                    note
+                    for other in context.beats
+                    if other.beat_id != beat.beat_id
+                    for note in other.pronunciation_notes
+                )
+            pronunciation = _parse_pronunciation_notes(notes, sentence, exact_words=phrase_mode)
+            if phrase_mode:
+                # First occurrence wins, preserving the current beat's explicit direction.
+                by_term: dict[str, PronunciationAnnotation] = {}
+                for note in pronunciation:
+                    by_term.setdefault(note.term.casefold(), note)
+                pronunciation = _apply_reviewed_phonemes(list(by_term.values()), reviewed, sentence)
             first_link = next(
                 (
                     link
@@ -686,18 +795,31 @@ def build_audio_direction(
                     span_id=f"V{span_index:03d}",
                     shot_id=shot.shot_id,
                     beat_id=shot.beat_id,
-                    unit_ids=[link.unit_id for link in shot.unit_links],
+                    unit_ids=[
+                        link.unit_id
+                        for link in shot.unit_links
+                        if not phrase_mode
+                        or (link.shot_text_end > start and link.shot_text_start < end)
+                    ],
                     parent_segment_index=first_link.parent_segment_index,
                     start_char=first_link.start_char + local_start,
                     end_char=min(last_link.end_char, last_link.start_char + local_end),
                     text=sentence,
+                    sentence_group_id=f"{shot.shot_id}:sentence:{sentence_idx}"
+                    if phrase_mode
+                    else None,
+                    is_phrase_fragment=is_fragment,
                     intent=intent,
                     style=style,
                     styledegree=styledegree,
                     effective_rate_pct=rate_pct,
                     pitch_st=pitch_st,
                     range_pct=range_pct,
-                    contour=[(pct, st) for pct, st in profile.contour],
+                    contour=(
+                        []
+                        if is_fragment and len(sentence.split()) < 8
+                        else [(pct, st) for pct, st in profile.contour]
+                    ),
                     volume_pct=volume_pct,
                     additional_pause_after_ms=0,
                     pronunciation=pronunciation,
@@ -718,6 +840,8 @@ def build_audio_direction(
             "style_support_checked": True,
             "voice_capabilities": caps,
             "base_rate_percent": 0,
+            "performance_detail": context.performance_detail,
+            "styledegree_bounds": [0.4, 1.7] if phrase_mode else [0.6, 1.4],
         },
         applied_controls={
             "base_rate_percent": 0,
@@ -750,16 +874,26 @@ def _format_contour(points: list[tuple[int, float]]) -> str | None:
 
 
 def _apply_pronunciation_text(
-    parent: ET.Element, text: str, annotations: list[PronunciationAnnotation]
+    parent: ET.Element,
+    text: str,
+    annotations: list[PronunciationAnnotation],
+    *,
+    all_occurrences: bool = False,
 ) -> None:
     if not annotations:
         parent.text = text
         return
     spans: list[tuple[int, int, PronunciationAnnotation]] = []
     for note in sorted(annotations, key=lambda row: len(row.term), reverse=True):
-        match = re.search(re.escape(note.term), text, flags=re.IGNORECASE)
-        if match:
-            spans.append((match.start(), match.end(), note))
+        pattern = re.escape(note.term)
+        if all_occurrences:
+            pattern = r"(?<!\w)" + pattern + r"(?!\w)"
+            matches = re.finditer(pattern, text, flags=re.IGNORECASE)
+            spans.extend((match.start(), match.end(), note) for match in matches)
+        else:
+            match = re.search(pattern, text, flags=re.IGNORECASE)
+            if match:
+                spans.append((match.start(), match.end(), note))
     spans.sort(key=lambda row: row[0])
     cursor = 0
     first = True
@@ -773,7 +907,14 @@ def _apply_pronunciation_text(
             first = False
         elif last_node is not None:
             last_node.tail = literal
-        sub = ET.SubElement(parent, f"{{{SSML_NS}}}sub", {"alias": note.alias})
+        # Only an explicitly supplied, reviewed IPA annotation is compiled as a phoneme.
+        # Never infer IPA from IAST or ask the LLM to invent phonemes.
+        if note.phoneme_ipa:
+            sub = ET.SubElement(
+                parent, f"{{{SSML_NS}}}phoneme", {"alphabet": "ipa", "ph": note.phoneme_ipa}
+            )
+        else:
+            sub = ET.SubElement(parent, f"{{{SSML_NS}}}sub", {"alias": note.alias})
         sub.text = text[start:end]
         last_node = sub
         cursor = end
@@ -842,7 +983,12 @@ def compile_audio_ssml(
             if span.volume_pct:
                 prosody_attrs["volume"] = _format_rate(span.volume_pct)
             prosody = ET.SubElement(parent, f"{{{SSML_NS}}}prosody", prosody_attrs)
-            _apply_pronunciation_text(prosody, span.text, span.pronunciation)
+            _apply_pronunciation_text(
+                prosody,
+                span.text,
+                span.pronunciation,
+                all_occurrences=context.performance_detail == "phrase",
+            )
             if include_span_bookmarks:
                 ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"span:{span.span_id}:end"})
             if span.additional_pause_after_ms > 0:
@@ -1238,6 +1384,7 @@ async def run_audio_pipeline(
     voice: str = DEFAULT_VOICE,
     director_mode: str = "deterministic",
     llm: LanguageModel | None = None,
+    performance_detail: Literal["sentence", "phrase"] = "sentence",
 ) -> dict[str, Any]:
     normalized_voice = _normalize_voice(voice)
     script_json_bytes = await asyncio.to_thread(script_json_path.read_bytes)
@@ -1272,6 +1419,9 @@ async def run_audio_pipeline(
             "storyboard_report_sha256": _sha256_file(storyboard_report_path),
             "storyboard_sha256": _sha256_file(storyboard_json_path),
         },
+    )
+    context = AudioContext.model_validate(
+        {**context.model_dump(), "performance_detail": performance_detail}
     )
     direction = build_audio_direction(context).model_copy(update={"voice": normalized_voice})
     direction_report: dict[str, Any] = {

@@ -698,3 +698,120 @@ async def test_llm_wrong_or_duplicate_ids_use_full_retry_not_partial():
     assert len(result.direction.performance_spans) == len(rows)
     assert result.attempts[1]["repair_mode"] == "full_retry"
     assert result.attempts[1]["requested_missing_span_ids"] == []
+
+
+@pytest.mark.parametrize("family,baseline_count", [("gita", 16), ("katha", 20)])
+def test_phrase_mode_preserves_exact_text_and_quote_boundaries(family, baseline_count):
+    import xml.etree.ElementTree as ET
+
+    context = _context(family)
+    baseline = build_audio_direction(context)
+    assert len(baseline.performance_spans) == baseline_count
+    phrase_context = context.model_copy(update={"performance_detail": "phrase"})
+    direction = build_audio_direction(phrase_context)
+    assert len(direction.performance_spans) > baseline_count
+    assert any(span.is_phrase_fragment for span in direction.performance_spans)
+    baseline_quote_texts = [
+        span.text
+        for span in baseline.performance_spans
+        if context.canonical_spoken_sequence["segments"][span.parent_segment_index]["kind"]
+        == "spoken_quote"
+    ]
+    phrase_quote_texts = [
+        span.text
+        for span in direction.performance_spans
+        if context.canonical_spoken_sequence["segments"][span.parent_segment_index]["kind"]
+        == "spoken_quote"
+    ]
+    assert phrase_quote_texts == baseline_quote_texts
+    for span in direction.performance_spans:
+        parent = context.canonical_spoken_sequence["segments"][span.parent_segment_index]["text"]
+        assert parent[span.start_char : span.end_char] == span.text
+        assert span.sentence_group_id
+    ssml, _ = compile_audio_ssml(context=phrase_context, direction=direction)
+    assert "".join(ET.fromstring(ssml).itertext()) == context.spoken_text
+
+
+async def test_phrase_mode_llm_gets_finer_units_and_selective_intensity():
+    _DIRECTION_CACHE.clear()
+    context = _context("katha").model_copy(update={"performance_detail": "phrase"})
+    base = build_audio_direction(context)
+    assert len(base.performance_spans) == 28
+    rows = _direction_test_rows(base)
+    rows[0].update(style="empathetic", styledegree=1.6)
+    short_idx = next(
+        idx
+        for idx, span in enumerate(base.performance_spans)
+        if span.is_phrase_fragment and len(span.text.split()) < 8
+    )
+    rows[short_idx]["contour"] = [{"position_pct": 50, "pitch_delta_st": 0.7}]
+
+    def respond(messages, tools):  # type: ignore[no-untyped-def]
+        del tools
+        payload = json.loads(messages[1]["content"])
+        assert payload["episode_context"]["policy_bounds"]["styledegree"] == [0.4, 1.7]
+        assert "Optional phrase-performance audition" in messages[0]["content"]
+        assert payload["research"]["evidence_candidates"]
+        assert any(span["pronunciation"] for span in payload["ordered_spans"])
+        assert payload["ordered_spans"][short_idx]["contour_allowed"] is False
+        return scripted_json({"spans": rows})
+
+    result = await LLMVoiceDirector().direct(
+        context=context, base_direction=base, llm=ScriptedLanguageModel([respond])
+    )
+    assert result.direction.performance_spans[0].styledegree == 1.6
+    assert not result.direction.performance_spans[short_idx].contour
+    assert (
+        sum(span.additional_pause_after_ms for span in result.direction.performance_spans) <= 2000
+    )
+
+    baseline = _context("katha")
+    baseline_direction = build_audio_direction(baseline)
+    baseline_rows = _direction_test_rows(baseline_direction)
+    baseline_rows[0].update(style="empathetic", styledegree=1.6)
+    with pytest.raises(AudioDirectorFailed, match="failed validation") as caught:
+        await LLMVoiceDirector(max_attempts=1).direct(
+            context=baseline,
+            base_direction=baseline_direction,
+            llm=ScriptedLanguageModel([scripted_json({"spans": baseline_rows})]),
+        )
+    assert "styledegree outside" in caught.value.diagnostics["validation_error"]
+
+
+def test_phrase_mode_reuses_spoken_terms_and_only_reviewed_ipa(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    from backend.agents import audio
+
+    lexicon = tmp_path / "reviewed.json"
+    lexicon.write_text(
+        json.dumps(
+            {
+                "entries": [
+                    {
+                        "voice": "en-IN-NeerjaNeural",
+                        "term": "śreyas",
+                        "ipa": "ʃreːjəs",
+                        "source": "approved mock test entry",
+                    },
+                    {
+                        "voice": "en-IN-NeerjaNeural",
+                        "term": "never-spoken",
+                        "ipa": "nɛvər",
+                        "source": "approved mock test entry",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audio, "_REVIEWED_PRONUNCIATIONS_PATH", lexicon)
+    context = _context("katha").model_copy(update={"performance_detail": "phrase"})
+    direction = build_audio_direction(context)
+    annotations = [note for span in direction.performance_spans for note in span.pronunciation]
+    assert any(note.term.casefold() == "preyas" for note in annotations)
+    assert any(note.phoneme_ipa == "ʃreːjəs" for note in annotations)
+    assert all(note.term != "never-spoken" for note in annotations)
+    ssml, _ = compile_audio_ssml(context=context, direction=direction)
+    assert 'alphabet="ipa" ph="ʃreːjəs"' in ssml
+    assert "".join(ET.fromstring(ssml).itertext()) == context.spoken_text

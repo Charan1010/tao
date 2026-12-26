@@ -34,7 +34,7 @@ class VoiceDirectionSpanDraft(_StrictModel):
     span_id: str
     intent: str = Field(min_length=8, max_length=280)
     style: str | None = None
-    styledegree: float | None = Field(default=None, ge=0.6, le=1.4)
+    styledegree: float | None = Field(default=None, ge=0.4, le=1.7)
     rate_pct: int = Field(ge=-12, le=12)
     pitch_st: float = Field(ge=-2.0, le=2.0)
     range_pct: int = Field(ge=-20, le=25)
@@ -70,11 +70,20 @@ class LlmDirectionResult:
     attempts: list[dict[str, Any]]
 
 
-def _prompt_text() -> str:
+def _prompt_text(performance_detail: str = "sentence") -> str:
     text = _PROMPT_PATH.read_text(encoding="utf-8").strip()
     if not text:
         raise RuntimeError(f"M5 voice-director prompt is empty: {_PROMPT_PATH}")
+    if performance_detail == "phrase":
+        appendix = _PROMPT_PATH.with_name("07_Phrase_Performance_Prompt.md")
+        text += "\n\n" + appendix.read_text(encoding="utf-8").strip()
     return text
+
+
+def _style_bounds(direction: AudioDirection) -> tuple[float, float]:
+    if direction.requested_controls.get("performance_detail") == "phrase":
+        return (0.4, 1.7)
+    return (0.6, 1.4)
 
 
 def _sha256_text(text: str) -> str:
@@ -86,7 +95,7 @@ def _compact_episode_context(context: AudioContext) -> dict[str, Any]:
     return {
         "voice": {"name": context.voice, "locale": context.locale, "capabilities": caps},
         "policy_bounds": {
-            "styledegree": [0.6, 1.4],
+            "styledegree": [0.4, 1.7] if context.performance_detail == "phrase" else [0.6, 1.4],
             "rate_pct": [-12, 12],
             "pitch_st": [-2.0, 2.0],
             "range_pct": [-20, 25],
@@ -115,7 +124,10 @@ def _research_payload(context: AudioContext) -> dict[str, Any]:
 
 
 def _is_reading_hold_shot(shot: Any) -> bool:
-    return bool(getattr(shot, "requested_quote_hold_ms", 0) > 0)
+    return bool(
+        getattr(shot, "requested_quote_hold_ms", 0) > 0
+        or getattr(shot, "requested_extra_hold_ms", 0) > 0
+    )
 
 
 def _build_structured_payload(
@@ -227,6 +239,12 @@ def _build_structured_payload(
                 ),
             }
         )
+    if context.performance_detail == "phrase":
+        for row, span in zip(ordered_spans, direction.performance_spans, strict=True):
+            row["sentence_group_id"] = span.sentence_group_id
+            row["is_phrase_fragment"] = span.is_phrase_fragment
+            row["contour_allowed"] = not (span.is_phrase_fragment and len(span.text.split()) < 8)
+            row["pronunciation"] = [note.model_dump(mode="json") for note in span.pronunciation]
     return beat_contexts, shot_contexts, canonical_segments_payload, ordered_spans
 
 
@@ -341,7 +359,7 @@ def _messages(
     }
     return (
         [
-            {"role": "system", "content": _prompt_text()},
+            {"role": "system", "content": _prompt_text(context.performance_detail)},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ],
         payload_sizes,
@@ -358,6 +376,7 @@ def _cache_key(
 ) -> str:
     signature = {
         "source_hashes": context.source_hashes,
+        "performance_detail": context.performance_detail,
         "voice": context.voice,
         "locale": context.locale,
         "prompt_version": PROMPT_VERSION,
@@ -373,6 +392,7 @@ def _cache_key(
                 "unit_ids": row.unit_ids,
                 "start_char": row.start_char,
                 "end_char": row.end_char,
+                "pronunciation": [note.model_dump(mode="json") for note in row.pronunciation],
             }
             for row in direction.performance_spans
         ],
@@ -414,9 +434,7 @@ def _normalize_draft_payload(
     for row in direction.performance_spans:
         shot_span_ids.setdefault(row.shot_id, []).append(row.span_id)
     last_span_ids = {ids[-1] for ids in shot_span_ids.values() if ids}
-    reading_hold_shot_ids = {
-        shot.shot_id for shot in context.shots if getattr(shot, "requested_quote_hold_ms", 0) > 0
-    }
+    reading_hold_shot_ids = {shot.shot_id for shot in context.shots if _is_reading_hold_shot(shot)}
 
     issues: list[str] = []
     adjustments: list[dict[str, Any]] = []
@@ -438,6 +456,14 @@ def _normalize_draft_payload(
         if style is None and styledegree is not None:
             row["styledegree"] = None
             reasons.append("styledegree_cleared_for_null_style")
+        if (
+            context.performance_detail == "phrase"
+            and immutable.is_phrase_fragment
+            and len(immutable.text.split()) < 8
+            and row.get("contour")
+        ):
+            row["contour"] = []
+            reasons.append("contour_omitted_for_short_phrase")
         if isinstance(requested_pause, bool) or not isinstance(requested_pause, int):
             issues.append(f"additional_pause_after_ms must be an integer @ {span_id}")
             adjustment["applied_pause"] = requested_pause
@@ -484,6 +510,9 @@ def _validate_draft(
             issues.append(f"Unsupported style for voice: {row.style} @ {row.span_id}")
         if row.style is None and row.styledegree is not None:
             issues.append(f"styledegree must be null when style is null @ {row.span_id}")
+        lower, upper = _style_bounds(direction)
+        if row.styledegree is not None and not lower <= row.styledegree <= upper:
+            issues.append(f"styledegree outside {lower}–{upper} for this mode @ {row.span_id}")
         contour_pos = [item.position_pct for item in row.contour]
         if contour_pos != sorted(contour_pos) or len(contour_pos) != len(set(contour_pos)):
             issues.append(f"Contour points must be unique and ordered @ {row.span_id}")
@@ -573,6 +602,9 @@ def _missing_span_ids(
             return []
         if draft_row.style is not None and draft_row.style not in styles_supported:
             return []
+        lower, upper = _style_bounds(direction)
+        if draft_row.styledegree is not None and not lower <= draft_row.styledegree <= upper:
+            return []
         points = [point.position_pct for point in draft_row.contour]
         if points != sorted(set(points)):
             return []
@@ -637,7 +669,7 @@ class LLMVoiceDirector:
     async def direct(
         self, *, context: AudioContext, base_direction: AudioDirection, llm: LanguageModel
     ) -> LlmDirectionResult:
-        prompt = _prompt_text()
+        prompt = _prompt_text(context.performance_detail)
         prompt_hash = _sha256_text(prompt)
         provider = _provider_name(llm)
         model = _model_name(llm)
@@ -684,7 +716,16 @@ class LLMVoiceDirector:
                 response = await llm.complete(
                     messages,
                     response_schema=schema,
-                    max_output_tokens=self._max_output_tokens,
+                    max_output_tokens=(
+                        min(
+                            6500,
+                            max(
+                                self._max_output_tokens, 180 * len(base_direction.performance_spans)
+                            ),
+                        )
+                        if context.performance_detail == "phrase" and repair_mode != "missing_spans"
+                        else self._max_output_tokens
+                    ),
                 )
             except Exception as exc:  # noqa: BLE001
                 attempts.append(

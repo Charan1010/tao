@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "runs"
@@ -252,6 +252,7 @@ async def _run_single(
     director_mode: str,
     llm: LanguageModel | None,
     llm_kind: str,
+    performance_detail: Literal["sentence", "phrase"] = "sentence",
 ) -> dict[str, Any]:
     voice = _normalize_voice(voice)
     base = Path(row["base_dir"])
@@ -275,6 +276,7 @@ async def _run_single(
     run_metadata = {
         "source": row.get("source") or {},
         "director_mode_requested": director_mode,
+        "performance_detail": performance_detail,
         "director_mode_applied": director_mode,
         "live": live,
         "llm_provider_requested": llm_kind if director_mode == "llm" else None,
@@ -296,6 +298,7 @@ async def _run_single(
             voice=voice,
             director_mode=director_mode,
             llm=llm_for_episode,
+            performance_detail=performance_detail,
         )
     except AudioFailed as exc:
         failure_keys = await persist_audio_failure(
@@ -366,6 +369,7 @@ async def main_async(args: argparse.Namespace) -> int:
             raise SystemExit(str(exc)) from exc
 
     normalized_voice = _normalize_voice(args.voice)
+    performance_detail = getattr(args, "performance_detail", "sentence")
     out_root = _resolve_path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     store = LocalArtifactStore(out_root)
@@ -391,11 +395,13 @@ async def main_async(args: argparse.Namespace) -> int:
                 director_mode=args.director_mode,
                 llm=llm,
                 llm_kind=args.llm,
+                performance_detail=performance_detail,
             )
         )
     run_doc = {
         "run_id": f"m5-{int(time.time())}",
         "input_mode": args.input_mode,
+        "performance_detail": performance_detail,
         "voice": normalized_voice,
         "live": bool(args.live),
         "llm_provider": args.llm if args.director_mode == "llm" else None,
@@ -448,6 +454,12 @@ def _parser() -> argparse.ArgumentParser:
         "--director-mode",
         choices=["deterministic", "llm"],
         default="deterministic",
+    )
+    parser.add_argument(
+        "--performance-detail",
+        choices=["sentence", "phrase"],
+        default="sentence",
+        help="Optional phrase-level Neerja audition; sentence preserves the accepted baseline.",
     )
     parser.add_argument("--llm", choices=["scripted", "azure"], default="scripted")
     parser.add_argument(

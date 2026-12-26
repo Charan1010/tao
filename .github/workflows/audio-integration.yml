@@ -35,6 +35,14 @@ on:
         description: "Optional Azure deployment override for director_mode=llm and llm_provider=azure"
         required: false
         default: ""
+      performance_detail:
+        description: "Narration detail: sentence (accepted baseline) or phrase (experimental)"
+        type: choice
+        required: true
+        default: "sentence"
+        options:
+          - sentence
+          - phrase
       allow_paid_calls:
         description: "Type YES to authorize billed calls"
         required: true
@@ -223,6 +231,7 @@ jobs:
             --m4-run-id "${{ inputs.m4_run_id }}" \
             --episode-selection "${{ inputs.episode_selection }}" \
             --director-mode "${{ inputs.director_mode }}" \
+            --performance-detail "${{ inputs.performance_detail }}" \
             --llm "${{ inputs.llm_provider }}" \
             --model "${AZURE_OPENAI_DEPLOYMENT}" \
             --voice "${NORMALIZED_VOICE}" \
@@ -259,6 +268,7 @@ jobs:
             --input-mode fixture \
             --episode-selection "${{ inputs.episode_selection }}" \
             --director-mode "${{ inputs.director_mode }}" \
+            --performance-detail "${{ inputs.performance_detail }}" \
             --llm "${{ inputs.llm_provider }}" \
             --model "${{ inputs.llm_model }}" \
             --voice "${{ inputs.voice != '' && inputs.voice || 'en-IN-NeerjaNeural' }}" \
