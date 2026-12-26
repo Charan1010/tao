@@ -1,16 +1,27 @@
-"""M5 narration context, expressive direction, SSML compilation and measured timeline."""
+"""M5 narration context, expressive direction, SSML synthesis and measured timeline."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import io
 import json
 import re
+import wave
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.providers.azure_speech import (
+    FakeSpeechSynthesizer,
+    ShotSynthesisPlan,
+    SpeechSynthesisError,
+    SpeechSynthesizer,
+)
 from backend.storage.interface import ArtifactStore, put_json, revision_key
 
 SSML_NS = "http://www.w3.org/2001/10/synthesis"
@@ -18,11 +29,23 @@ MSTTS_NS = "https://www.w3.org/2001/mstts"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
 DEFAULT_VOICE = "en-IN-NeerjaNeural"
 DEFAULT_LOCALE = "en-IN"
+AUDIO_SCHEMA_VERSION = "1"
 _SENTENCE_RE = re.compile(r".+?(?:[.!?](?:\s+|$)|$)", re.DOTALL)
 
 
-class AudioFailed(Exception):
-    """Audio context/direction synthesis failed deterministically."""
+class AudioFailed(RuntimeError):
+    """Raised when M5 cannot produce a consistent narration result."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        partial_result: dict[str, Any] | None = None,
+        diagnostics: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.partial_result = partial_result or {}
+        self.diagnostics = diagnostics or {}
 
 
 class _StrictModel(BaseModel):
@@ -50,6 +73,8 @@ class AudioShotContext(_StrictModel):
     delivery: str
     mood: str
     narration_text_exact: str
+    verse_overlay: dict[str, Any] | None = None
+    speech_seconds_estimate: float = Field(ge=0.0)
     requested_extra_hold_ms: int = Field(ge=0)
     requested_pause_after_ms: int = Field(ge=0)
     requested_quote_hold_ms: int = Field(ge=0)
@@ -72,7 +97,7 @@ class AudioBeatContext(_StrictModel):
 
 
 class AudioContext(_StrictModel):
-    schema_version: str = "1"
+    schema_version: str = AUDIO_SCHEMA_VERSION
     source: dict[str, Any]
     voice: str
     locale: str
@@ -114,7 +139,7 @@ class PerformanceSpan(_StrictModel):
 
 
 class AudioDirection(_StrictModel):
-    schema_version: str = "1"
+    schema_version: str = AUDIO_SCHEMA_VERSION
     mode: str = "deterministic"
     source_hashes: dict[str, str]
     voice: str
@@ -150,9 +175,8 @@ def _split_sentences(text: str) -> list[tuple[int, int, str]]:
     for match in _SENTENCE_RE.finditer(text):
         start, end = match.span()
         chunk = text[start:end]
-        if not chunk:
-            continue
-        spans.append((start, end, chunk))
+        if chunk:
+            spans.append((start, end, chunk))
     if not spans and text:
         spans.append((0, len(text), text))
     return spans
@@ -161,12 +185,11 @@ def _split_sentences(text: str) -> list[tuple[int, int, str]]:
 def _voice_capabilities(voice: str, supplied: dict[str, Any] | None) -> dict[str, Any]:
     if supplied and supplied.get("voice") == voice:
         return supplied
-    defaults = {
+    return {
         "voice": voice,
         "locale": DEFAULT_LOCALE,
         "styles": ["empathetic", "cheerful", "newscast"] if voice == DEFAULT_VOICE else [],
     }
-    return defaults
 
 
 def _segment_separators(spoken_text: str, segments: list[dict[str, Any]]) -> dict[int, str]:
@@ -237,6 +260,34 @@ def _build_shot_text_with_links(
     return "".join(parts), links
 
 
+def _source_hashes_from_payloads(
+    *,
+    script_json_bytes: bytes,
+    script_context: dict[str, Any],
+    script_report: dict[str, Any],
+    storyboard_context: dict[str, Any],
+    storyboard: dict[str, Any],
+    storyboard_report: dict[str, Any] | None,
+    source_file_hashes: dict[str, str] | None = None,
+) -> dict[str, str]:
+    direct = source_file_hashes or {}
+    hashes = {
+        "script_json_sha256": direct.get("script_json_sha256") or _sha256(script_json_bytes),
+        "script_context_sha256": direct.get("script_context_sha256")
+        or _sha256(_json_bytes(script_context)),
+        "script_report_sha256": direct.get("script_report_sha256")
+        or _sha256(_json_bytes(script_report)),
+        "storyboard_context_sha256": direct.get("storyboard_context_sha256")
+        or _sha256(_json_bytes(storyboard_context)),
+        "storyboard_sha256": direct.get("storyboard_sha256") or _sha256(_json_bytes(storyboard)),
+    }
+    if storyboard_report is not None:
+        hashes["storyboard_report_sha256"] = direct.get("storyboard_report_sha256") or _sha256(
+            _json_bytes(storyboard_report)
+        )
+    return hashes
+
+
 def prepare_audio_context(
     *,
     script_json_bytes: bytes,
@@ -249,6 +300,7 @@ def prepare_audio_context(
     voice: str = DEFAULT_VOICE,
     locale: str = DEFAULT_LOCALE,
     voice_capabilities: dict[str, Any] | None = None,
+    source_file_hashes: dict[str, str] | None = None,
 ) -> AudioContext:
     script = json.loads(script_json_bytes)
     script_sha = _sha256(script_json_bytes)
@@ -256,12 +308,10 @@ def prepare_audio_context(
         raise AudioFailed(
             "storyboard_context source_script_sha256 does not match script.json bytes"
         )
-
     script_seq = script.get("canonical_spoken_sequence")
     storyboard_seq = storyboard_context.get("canonical_spoken_sequence")
     if script_seq != storyboard_seq:
         raise AudioFailed("M3/M4 canonical_spoken_sequence mismatch")
-
     segments = list(script_seq.get("segments") or [])
     spoken_text = str(script_seq.get("spoken_text") or "")
     separators = _segment_separators(spoken_text, segments)
@@ -277,9 +327,8 @@ def prepare_audio_context(
     beat_context_rows: list[AudioBeatContext] = []
     for beat_id, row in beats_by_id.items():
         quote_hold_ms = 0
-        quote_reveal = row.get("quote_reveal")
-        if isinstance(quote_reveal, dict):
-            quote_hold_ms = _to_ms(float(quote_reveal.get("desired_hold_seconds") or 0.0))
+        if isinstance(row.get("quote_reveal"), dict):
+            quote_hold_ms = _to_ms(float(row["quote_reveal"].get("desired_hold_seconds") or 0.0))
         beat_context_rows.append(
             AudioBeatContext(
                 beat_id=beat_id,
@@ -300,6 +349,7 @@ def prepare_audio_context(
         )
 
     shot_rows: list[AudioShotContext] = []
+    quote_hold_seen: set[str] = set()
     for shot in shots:
         shot_id = str(shot["shot_id"])
         beat_id = str(shot["beat_id"])
@@ -319,9 +369,17 @@ def prepare_audio_context(
         exact = str(shot.get("narration_text_exact") or "")
         if reconstructed != exact:
             raise AudioFailed(f"Shot {shot_id} narration_text_exact mismatch with unit slices")
-        quote_hold_ms = _to_ms(
-            float((beat.get("quote_reveal") or {}).get("desired_hold_seconds") or 0.0)
-        )
+        timing = shot.get("timing_estimate") or {}
+        speech_seconds = float(timing.get("speech_seconds") or 0.0)
+        pause_ms = _to_ms(float(timing.get("pause_seconds") or 0.0))
+        quote_hold_ms = _to_ms(float(timing.get("quote_hold_seconds") or 0.0))
+        if quote_hold_ms > 0 and beat_id in quote_hold_seen:
+            quote_hold_ms = 0
+        elif quote_hold_ms > 0:
+            quote_hold_seen.add(beat_id)
+        extra_hold_ms = _to_ms(float(timing.get("extra_hold_seconds") or 0.0))
+        if pause_ms <= 0:
+            pause_ms = int(beat.get("audio_intent", {}).get("pause_after_ms") or 0)
         shot_rows.append(
             AudioShotContext(
                 shot_id=shot_id,
@@ -332,10 +390,10 @@ def prepare_audio_context(
                 delivery=str(shot.get("audio_intent", {}).get("delivery") or ""),
                 mood=str((beat.get("visual_intent") or {}).get("mood") or ""),
                 narration_text_exact=exact,
-                requested_extra_hold_ms=_to_ms(float(shot.get("extra_hold_seconds") or 0.0)),
-                requested_pause_after_ms=int(
-                    beat.get("audio_intent", {}).get("pause_after_ms") or 0
-                ),
+                verse_overlay=shot.get("verse_overlay"),
+                speech_seconds_estimate=speech_seconds,
+                requested_extra_hold_ms=extra_hold_ms,
+                requested_pause_after_ms=pause_ms,
                 requested_quote_hold_ms=quote_hold_ms,
                 unit_links=links,
                 source_field_paths=[
@@ -345,23 +403,19 @@ def prepare_audio_context(
             )
         )
 
-    source_hashes = {
-        "script_json_sha256": script_sha,
-        "script_context_sha256": _sha256(_json_bytes(script_context)),
-        "script_report_sha256": _sha256(_json_bytes(script_report)),
-        "storyboard_context_sha256": _sha256(_json_bytes(storyboard_context)),
-        "storyboard_sha256": _sha256(_json_bytes(storyboard)),
-    }
-    if storyboard_report is not None:
-        source_hashes["storyboard_report_sha256"] = _sha256(_json_bytes(storyboard_report))
+    source_hashes = _source_hashes_from_payloads(
+        script_json_bytes=script_json_bytes,
+        script_context=script_context,
+        script_report=script_report,
+        storyboard_context=storyboard_context,
+        storyboard=storyboard,
+        storyboard_report=storyboard_report,
+        source_file_hashes=source_file_hashes,
+    )
     source_hashes["canonical_spoken_text_sha256"] = _sha256(spoken_text.encode("utf-8"))
-
     caps = _voice_capabilities(voice, voice_capabilities)
     return AudioContext(
-        source={
-            **source,
-            "voice_capabilities": caps,
-        },
+        source={**source, "voice_capabilities": caps},
         voice=voice,
         locale=locale,
         source_hashes=source_hashes,
@@ -400,14 +454,7 @@ class _Profile:
 
 _PROFILES: dict[str, _Profile] = {
     "hook": _Profile(
-        "hook",
-        "empathetic",
-        1.1,
-        5,
-        1.0,
-        20,
-        0,
-        ((0, 0.0), (35, 1.0), (75, 0.0), (100, -0.5)),
+        "hook", "empathetic", 1.1, 5, 1.0, 20, 0, ((0, 0.0), (35, 1.0), (75, 0.0), (100, -0.5))
     ),
     "tension": _Profile(
         "tension", "empathetic", 0.9, -2, 0.0, 12, -3, ((0, 0.0), (65, 0.8), (100, -0.3))
@@ -435,9 +482,7 @@ def _parse_pronunciation_notes(notes: list[str], text: str) -> list[Pronunciatio
         term, alias = raw.split(":", 1)
         term = term.strip()
         alias = alias.strip()
-        if not term or not alias:
-            continue
-        if term.lower() in lower:
+        if term and alias and term.lower() in lower:
             out.append(PronunciationAnnotation(term=term, alias=alias, source_note=raw))
     return out
 
@@ -483,8 +528,9 @@ def _apply_style_support(
     styles = {str(item) for item in (capabilities.get("styles") or [])}
     if requested_style not in styles:
         warnings.append(
-            f"Voice {capabilities.get('voice')} does not advertise "
-            f"style {requested_style}; style dropped"
+            "Voice "
+            f"{capabilities.get('voice')} does not advertise style {requested_style}; "
+            "style dropped"
         )
         return None, None
     return requested_style, requested_degree
@@ -510,8 +556,7 @@ def build_audio_direction(
     last_beat = context.shots[-1].beat_id if context.shots else ""
     for shot in context.shots:
         beat = beats[shot.beat_id]
-        sentence_rows = _split_sentences(shot.narration_text_exact)
-        for start, end, sentence in sentence_rows:
+        for start, end, sentence in _split_sentences(shot.narration_text_exact):
             has_spoken_quote = any(
                 link.kind == "spoken_quote"
                 for link in shot.unit_links
@@ -535,8 +580,6 @@ def build_audio_direction(
             pitch_st = float(_clamp(profile.pitch_st, -2.0, 2.0))
             range_pct = int(_clamp(profile.range_pct, -20, 25))
             volume_pct = int(_clamp(profile.volume_pct, -8, 6))
-            if rate_pct != profile.rate_pct:
-                warnings.append(f"Rate for {intent} clamped from {profile.rate_pct} to {rate_pct}")
             pronunciation = _parse_pronunciation_notes(beat.pronunciation_notes, sentence)
             first_link = next(
                 (
@@ -556,35 +599,33 @@ def build_audio_direction(
             )
             local_start = max(start - first_link.shot_text_start, 0)
             local_end = max(end - last_link.shot_text_start, 0)
-            span = PerformanceSpan(
-                span_id=f"V{span_index:03d}",
-                shot_id=shot.shot_id,
-                beat_id=shot.beat_id,
-                unit_ids=[link.unit_id for link in shot.unit_links],
-                parent_segment_index=first_link.parent_segment_index,
-                start_char=first_link.start_char + local_start,
-                end_char=min(last_link.end_char, last_link.start_char + local_end),
-                text=sentence,
-                intent=intent,
-                style=style,
-                styledegree=styledegree,
-                effective_rate_pct=rate_pct,
-                pitch_st=pitch_st,
-                range_pct=range_pct,
-                contour=[(pct, st) for pct, st in profile.contour],
-                volume_pct=volume_pct,
-                pronunciation=pronunciation,
-                reason=(
-                    f"profile={intent} from canonical kind/beat function "
-                    f"{beat.function} + purpose {beat.purpose}"
-                ),
-                source_field_paths=[
-                    f"script.story_beats[{shot.beat_id}].function",
-                    f"script.story_beats[{shot.beat_id}].purpose",
-                    f"storyboard.shots[{shot.shot_id}].audio_intent.delivery",
-                ],
+            spans.append(
+                PerformanceSpan(
+                    span_id=f"V{span_index:03d}",
+                    shot_id=shot.shot_id,
+                    beat_id=shot.beat_id,
+                    unit_ids=[link.unit_id for link in shot.unit_links],
+                    parent_segment_index=first_link.parent_segment_index,
+                    start_char=first_link.start_char + local_start,
+                    end_char=min(last_link.end_char, last_link.start_char + local_end),
+                    text=sentence,
+                    intent=intent,
+                    style=style,
+                    styledegree=styledegree,
+                    effective_rate_pct=rate_pct,
+                    pitch_st=pitch_st,
+                    range_pct=range_pct,
+                    contour=[(pct, st) for pct, st in profile.contour],
+                    volume_pct=volume_pct,
+                    pronunciation=pronunciation,
+                    reason=f"profile={intent} from {beat.function}/{beat.purpose}",
+                    source_field_paths=[
+                        f"script.story_beats[{shot.beat_id}].function",
+                        f"script.story_beats[{shot.beat_id}].purpose",
+                        f"storyboard.shots[{shot.shot_id}].audio_intent.delivery",
+                    ],
+                )
             )
-            spans.append(span)
             span_index += 1
     return AudioDirection(
         source_hashes=context.source_hashes,
@@ -597,12 +638,12 @@ def build_audio_direction(
         },
         applied_controls={
             "base_rate_percent": 0,
-            "styles_applied": sorted({span.style for span in spans if span.style}),
+            "styles_applied": sorted({row.style for row in spans if row.style}),
             "styles_dropped": sorted(
                 {
-                    _PROFILES[span.intent].style
-                    for span in spans
-                    if _PROFILES[span.intent].style and span.style is None
+                    (_PROFILES[row.intent].style)
+                    for row in spans
+                    if _PROFILES[row.intent].style and row.style is None
                 }
             ),
         },
@@ -616,9 +657,7 @@ def _format_rate(rate_pct: int) -> str:
 
 
 def _format_pitch_st(pitch_st: float) -> str:
-    if pitch_st == int(pitch_st):
-        return f"{int(pitch_st):+d}st"
-    return f"{pitch_st:+.1f}st"
+    return f"{int(pitch_st):+d}st" if pitch_st == int(pitch_st) else f"{pitch_st:+.1f}st"
 
 
 def _format_contour(points: list[tuple[int, float]]) -> str | None:
@@ -635,8 +674,7 @@ def _apply_pronunciation_text(
         return
     spans: list[tuple[int, int, PronunciationAnnotation]] = []
     for note in sorted(annotations, key=lambda row: len(row.term), reverse=True):
-        pattern = re.compile(re.escape(note.term), re.IGNORECASE)
-        match = pattern.search(text)
+        match = re.search(re.escape(note.term), text, flags=re.IGNORECASE)
         if match:
             spans.append((match.start(), match.end(), note))
     spans.sort(key=lambda row: row[0])
@@ -652,7 +690,7 @@ def _apply_pronunciation_text(
             first = False
         elif last_node is not None:
             last_node.tail = literal
-        sub = ET.SubElement(parent, "sub", {"alias": note.alias})
+        sub = ET.SubElement(parent, f"{{{SSML_NS}}}sub", {"alias": note.alias})
         sub.text = text[start:end]
         last_node = sub
         cursor = end
@@ -668,31 +706,20 @@ def compile_audio_ssml(
     context: AudioContext,
     direction: AudioDirection,
     include_span_bookmarks: bool = True,
+    include_shot_end_bookmarks: bool = True,
 ) -> tuple[str, list[str]]:
     ET.register_namespace("", SSML_NS)
     ET.register_namespace("mstts", MSTTS_NS)
     speak = ET.Element(
-        f"{{{SSML_NS}}}speak",
-        {
-            "version": "1.0",
-            f"{{{XML_NS}}}lang": context.locale,
-        },
+        f"{{{SSML_NS}}}speak", {"version": "1.0", f"{{{XML_NS}}}lang": context.locale}
     )
     voice = ET.SubElement(speak, f"{{{SSML_NS}}}voice", {"name": context.voice or DEFAULT_VOICE})
     warnings: list[str] = []
     spans_by_shot: dict[str, list[PerformanceSpan]] = {}
     for span in direction.performance_spans:
         spans_by_shot.setdefault(span.shot_id, []).append(span)
-    beat_to_last_shot: dict[str, str] = {}
-    beat_max_extra_hold: dict[str, int] = {}
-    for shot in context.shots:
-        beat_to_last_shot[shot.beat_id] = shot.shot_id
-        beat_max_extra_hold[shot.beat_id] = max(
-            beat_max_extra_hold.get(shot.beat_id, 0), shot.requested_extra_hold_ms
-        )
     seq_segments = list(context.canonical_spoken_sequence.get("segments") or [])
     separators = _segment_separators(context.spoken_text, seq_segments)
-    quote_hold_applied: set[str] = set()
     for shot_index, shot in enumerate(context.shots):
         if shot_index > 0:
             prev = context.shots[shot_index - 1]
@@ -734,36 +761,21 @@ def compile_audio_ssml(
             if include_span_bookmarks:
                 ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"span:{span.span_id}:end"})
 
-        if shot.requested_extra_hold_ms > 0:
-            ET.SubElement(
-                voice, f"{{{SSML_NS}}}break", {"time": f"{shot.requested_extra_hold_ms}ms"}
-            )
-        if (
-            beat_to_last_shot.get(shot.beat_id) == shot.shot_id
-            and shot.requested_pause_after_ms > 0
+        ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"shot:{shot.shot_id}:speech_end"})
+        for hold_ms in (
+            shot.requested_pause_after_ms,
+            shot.requested_quote_hold_ms,
+            shot.requested_extra_hold_ms,
         ):
-            ET.SubElement(
-                voice, f"{{{SSML_NS}}}break", {"time": f"{shot.requested_pause_after_ms}ms"}
-            )
-        if (
-            shot.requested_quote_hold_ms > 0
-            and beat_to_last_shot.get(shot.beat_id) == shot.shot_id
-            and shot.beat_id not in quote_hold_applied
-            and beat_max_extra_hold.get(shot.beat_id, 0) < shot.requested_quote_hold_ms
-            and shot.requested_extra_hold_ms < shot.requested_quote_hold_ms
-        ):
-            ET.SubElement(
-                voice, f"{{{SSML_NS}}}break", {"time": f"{shot.requested_quote_hold_ms}ms"}
-            )
-            quote_hold_applied.add(shot.beat_id)
-        ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"shot:{shot.shot_id}:end"})
+            if hold_ms > 0:
+                ET.SubElement(voice, f"{{{SSML_NS}}}break", {"time": f"{hold_ms}ms"})
+        if include_shot_end_bookmarks:
+            ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"shot:{shot.shot_id}:end"})
+
     xml_text = ET.tostring(speak, encoding="unicode")
     rendered = "".join(ET.fromstring(xml_text).itertext())
     if rendered != context.spoken_text:
         raise AudioFailed("Compiled SSML text content does not match canonical spoken_text exactly")
-    for shot in context.shots:
-        if f"shot:{shot.shot_id}:start" not in xml_text:
-            warnings.append(f"Missing shot start marker for {shot.shot_id}")
     return xml_text, warnings
 
 
@@ -771,9 +783,21 @@ def _ticks_to_samples(offset_ticks: int, sample_rate_hz: int) -> int:
     return int(round((offset_ticks / 10_000_000.0) * sample_rate_hz))
 
 
+def _timeline_diagnostics() -> dict[str, Any]:
+    return {
+        "blocking_errors": [],
+        "missing_required_start_bookmarks": [],
+        "missing_optional_speech_end_bookmarks": [],
+        "missing_optional_end_bookmarks": [],
+        "missing_optional_span_markers": [],
+        "missing_optional_unit_markers": [],
+    }
+
+
 def build_audio_timeline(
     *,
     context: AudioContext,
+    direction: AudioDirection,
     ssml_text: str,
     wav_relative_path: str,
     wav_sha256: str,
@@ -783,71 +807,150 @@ def build_audio_timeline(
     total_samples: int,
     bookmark_events: list[dict[str, Any]],
     word_events: list[dict[str, Any]],
-    mode: str = "offline-fixture",
-    synthetic: bool = True,
+    mode: str,
+    synthetic: bool,
 ) -> dict[str, Any]:
     warnings: list[str] = []
+    diagnostics = _timeline_diagnostics()
+    blocking_errors: list[str] = diagnostics["blocking_errors"]
     bookmark_samples: dict[str, int] = {}
     for event in bookmark_events:
         mark = str(event.get("mark") or "")
-        ticks = int(event.get("audio_offset_ticks") or 0)
-        bookmark_samples[mark] = _ticks_to_samples(ticks, sample_rate_hz)
-    shot_starts: dict[str, int] = {}
-    status = "ready"
-    for shot in context.shots:
-        mark = f"shot:{shot.shot_id}:start"
-        if mark not in bookmark_samples:
-            warnings.append(f"Missing required bookmark {mark}")
-            status = "incomplete"
+        if not mark:
             continue
-        shot_starts[shot.shot_id] = bookmark_samples[mark]
-    ordered_starts = [shot_starts.get(shot.shot_id) for shot in context.shots]
-    if ordered_starts and ordered_starts[0] not in {0, None}:
-        warnings.append("First shot does not start at sample 0")
-        status = "incomplete"
-
-    shot_rows: list[dict[str, Any]] = []
-    for idx, shot in enumerate(context.shots):
-        start = shot_starts.get(shot.shot_id)
-        next_start = None
-        for probe in context.shots[idx + 1 :]:
-            if probe.shot_id in shot_starts:
-                next_start = shot_starts[probe.shot_id]
-                break
-        end = next_start if next_start is not None else total_samples
-        if start is None:
-            start = 0 if not shot_rows else shot_rows[-1]["end_sample"]
-        if end < start:
-            warnings.append(f"Shot {shot.shot_id} has invalid range ({start}, {end})")
-            status = "incomplete"
-            end = start
-        shot_rows.append(
-            {
-                "shot_id": shot.shot_id,
-                "beat_id": shot.beat_id,
-                "unit_ids": shot.unit_ids,
-                "asset_id": shot.asset_id,
-                "start_sample": start,
-                "end_sample": end,
-                "speech_end_sample": bookmark_samples.get(f"shot:{shot.shot_id}:end"),
-                "duration_seconds": round((end - start) / sample_rate_hz, 6),
-                "requested_pause_ms": shot.requested_pause_after_ms,
-                "requested_quote_hold_ms": shot.requested_quote_hold_ms,
-                "requested_extra_hold_ms": shot.requested_extra_hold_ms,
-                "verse_overlay": None,
-            }
+        bookmark_samples[mark] = _ticks_to_samples(
+            int(event.get("audio_offset_ticks") or 0), sample_rate_hz
         )
 
-    unit_rows: list[dict[str, Any]] = []
+    shot_start_markers: dict[str, int] = {}
+    for shot in context.shots:
+        marker = f"shot:{shot.shot_id}:start"
+        sample = bookmark_samples.get(marker)
+        if sample is None:
+            diagnostics["missing_required_start_bookmarks"].append(marker)
+        else:
+            shot_start_markers[shot.shot_id] = sample
+
+    if diagnostics["missing_required_start_bookmarks"]:
+        warnings.append(
+            "Missing required start bookmarks: "
+            + ", ".join(sorted(diagnostics["missing_required_start_bookmarks"]))
+        )
+        blocking_errors.extend(
+            f"missing_required_start:{marker}"
+            for marker in diagnostics["missing_required_start_bookmarks"]
+        )
+        return {
+            "schema_version": AUDIO_SCHEMA_VERSION,
+            "status": "incomplete",
+            "mode": mode,
+            "synthetic": synthetic,
+            "source": {
+                **context.source,
+                "source_hashes": context.source_hashes,
+                "voice": context.voice,
+                "ssml_sha256": _sha256(ssml_text.encode("utf-8")),
+            },
+            "audio": {
+                "relative_path": wav_relative_path,
+                "sha256": wav_sha256,
+                "sample_rate_hz": sample_rate_hz,
+                "channels": channels,
+                "sample_width_bytes": sample_width_bytes,
+                "total_samples": total_samples,
+                "duration_seconds": round(total_samples / sample_rate_hz, 6),
+            },
+            "shots": [],
+            "units": [],
+            "spans": [],
+            "words": [],
+            "captions_available": False,
+            "warnings": warnings,
+            "diagnostics": diagnostics,
+            "deferred_soundscape": context.future_soundscape,
+        }
+
+    shots: list[dict[str, Any]] = []
+    for idx, shot in enumerate(context.shots):
+        start_marker_sample = shot_start_markers[shot.shot_id]
+        start_sample = 0 if idx == 0 else start_marker_sample
+        if idx == 0 and start_marker_sample > 0:
+            warnings.append(
+                f"Leading silence attached to {shot.shot_id}: "
+                f"first measured start marker at sample {start_marker_sample}"
+            )
+        next_start = (
+            shot_start_markers[context.shots[idx + 1].shot_id]
+            if idx + 1 < len(context.shots)
+            else total_samples
+        )
+        speech_end_marker = f"shot:{shot.shot_id}:speech_end"
+        end_marker = f"shot:{shot.shot_id}:end"
+        speech_end_sample = bookmark_samples.get(speech_end_marker)
+        end_marker_sample = bookmark_samples.get(end_marker)
+        if speech_end_sample is None:
+            diagnostics["missing_optional_speech_end_bookmarks"].append(speech_end_marker)
+            warnings.append(f"Missing optional speech_end bookmark for shot {shot.shot_id}")
+        if end_marker_sample is None:
+            diagnostics["missing_optional_end_bookmarks"].append(end_marker)
+        shot_row = {
+            "shot_id": shot.shot_id,
+            "beat_id": shot.beat_id,
+            "unit_ids": shot.unit_ids,
+            "asset_id": shot.asset_id,
+            "verse_overlay": shot.verse_overlay,
+            "start_sample": start_sample,
+            "start_marker_sample": start_marker_sample,
+            "speech_end_sample": speech_end_sample,
+            "end_marker_sample": end_marker_sample,
+            "end_sample": next_start,
+            "duration_seconds": round((next_start - start_sample) / sample_rate_hz, 6),
+            "requested_pause_ms": shot.requested_pause_after_ms,
+            "requested_quote_hold_ms": shot.requested_quote_hold_ms,
+            "requested_extra_hold_ms": shot.requested_extra_hold_ms,
+        }
+        shots.append(shot_row)
+
+    starts = [row["start_marker_sample"] for row in shots]
+    if starts != sorted(starts):
+        warnings.append("Shot start markers are not monotonic")
+        blocking_errors.append("non_monotonic_start_markers")
+    for row in shots:
+        if row["start_marker_sample"] < 0 or row["start_marker_sample"] > total_samples:
+            warnings.append(f"Shot {row['shot_id']} start marker out of audio bounds")
+            blocking_errors.append(f"start_marker_out_of_bounds:{row['shot_id']}")
+        if row["end_sample"] < row["start_sample"]:
+            warnings.append(f"Shot {row['shot_id']} end precedes start")
+            blocking_errors.append(f"end_before_start:{row['shot_id']}")
+    if shots:
+        if shots[0]["start_sample"] != 0:
+            warnings.append("Timeline must begin at sample 0")
+            blocking_errors.append("timeline_must_begin_at_zero")
+        if shots[-1]["end_sample"] != total_samples:
+            warnings.append("Timeline must end at total_samples")
+            blocking_errors.append("timeline_must_end_at_total_samples")
+    for left, right in zip(shots, shots[1:], strict=False):
+        if left["end_sample"] != right["start_sample"]:
+            warnings.append(
+                f"Non-contiguous coverage between {left['shot_id']} and {right['shot_id']}"
+            )
+            blocking_errors.append(f"non_contiguous:{left['shot_id']}->{right['shot_id']}")
+
+    units: list[dict[str, Any]] = []
     for shot in context.shots:
         for link in shot.unit_links:
-            start_mark = f"unit:{link.unit_id}:start"
-            end_mark = f"unit:{link.unit_id}:end"
-            unit_start = bookmark_samples.get(start_mark)
-            unit_end = bookmark_samples.get(end_mark)
-            if unit_start is None or unit_end is None:
-                warnings.append(f"Optional unit timing missing for {link.unit_id}")
-            unit_rows.append(
+            start_marker = f"unit:{link.unit_id}:start"
+            end_marker = f"unit:{link.unit_id}:end"
+            start_sample = bookmark_samples.get(start_marker)
+            end_sample = bookmark_samples.get(end_marker)
+            if start_sample is None or end_sample is None:
+                diagnostics["missing_optional_unit_markers"].append(link.unit_id)
+                timing_source = "unavailable_no_unit_markers"
+                start_sample = None
+                end_sample = None
+            else:
+                timing_source = "bookmark"
+            units.append(
                 {
                     "unit_id": link.unit_id,
                     "beat_id": link.beat_id,
@@ -855,73 +958,92 @@ def build_audio_timeline(
                     "start_char": link.start_char,
                     "end_char": link.end_char,
                     "text": link.text,
-                    "start_sample": unit_start,
-                    "end_sample": unit_end,
-                    "timing_source": (
-                        "bookmark" if unit_start is not None and unit_end is not None else "unknown"
-                    ),
+                    "start_sample": start_sample,
+                    "end_sample": end_sample,
+                    "timing_source": timing_source,
+                    "shot_id": shot.shot_id,
                 }
             )
+    if diagnostics["missing_optional_unit_markers"]:
+        warnings.append("Unit-level timings unavailable: unit bookmarks were not emitted")
+
+    spans: list[dict[str, Any]] = []
+    for span in direction.performance_spans:
+        start_marker = f"span:{span.span_id}:start"
+        end_marker = f"span:{span.span_id}:end"
+        start_sample = bookmark_samples.get(start_marker)
+        end_sample = bookmark_samples.get(end_marker)
+        if start_sample is None or end_sample is None:
+            diagnostics["missing_optional_span_markers"].append(span.span_id)
+            start_sample = None
+            end_sample = None
+        spans.append(
+            {
+                "span_id": span.span_id,
+                "shot_id": span.shot_id,
+                "beat_id": span.beat_id,
+                "text": span.text,
+                "start_sample": start_sample,
+                "end_sample": end_sample,
+            }
+        )
 
     words: list[dict[str, Any]] = []
-    mapped_word_events = sorted(
-        word_events, key=lambda row: int(row.get("audio_offset_ticks") or 0)
-    )
-    for idx, evt in enumerate(mapped_word_events):
-        start = _ticks_to_samples(int(evt.get("audio_offset_ticks") or 0), sample_rate_hz)
-        dur_ticks = evt.get("duration_ticks")
-        if dur_ticks is not None:
-            end = start + _ticks_to_samples(int(dur_ticks), sample_rate_hz)
+    sorted_words = sorted(word_events, key=lambda row: int(row.get("audio_offset_ticks") or 0))
+    for idx, event in enumerate(sorted_words):
+        start_sample = _ticks_to_samples(int(event.get("audio_offset_ticks") or 0), sample_rate_hz)
+        duration_ticks = event.get("duration_ticks")
+        if duration_ticks is not None:
+            end_sample = start_sample + _ticks_to_samples(int(duration_ticks), sample_rate_hz)
             end_source = "measured_duration"
+        elif idx + 1 < len(sorted_words):
+            end_sample = _ticks_to_samples(
+                int(sorted_words[idx + 1].get("audio_offset_ticks") or 0), sample_rate_hz
+            )
+            end_source = "inferred_next_word"
         else:
-            if idx + 1 < len(mapped_word_events):
-                end = _ticks_to_samples(
-                    int(mapped_word_events[idx + 1].get("audio_offset_ticks") or 0),
-                    sample_rate_hz,
-                )
-                end_source = "inferred_next_word"
-            else:
-                end = start
-                end_source = "unknown"
-        shot_id = None
-        unit_id = None
-        for row in shot_rows:
-            if row["start_sample"] <= start < row["end_sample"]:
-                shot_id = row["shot_id"]
-                break
-        for row in unit_rows:
-            u_start = row.get("start_sample")
-            u_end = row.get("end_sample")
-            if u_start is not None and u_end is not None and u_start <= start < u_end:
-                unit_id = row["unit_id"]
-                break
+            end_sample = start_sample
+            end_source = "unknown"
+        shot_id = next(
+            (
+                row["shot_id"]
+                for row in shots
+                if row["start_sample"] <= start_sample < row["end_sample"]
+            ),
+            None,
+        )
+        unit_id = next(
+            (
+                row["unit_id"]
+                for row in units
+                if row["start_sample"] is not None
+                and row["end_sample"] is not None
+                and row["start_sample"] <= start_sample < row["end_sample"]
+            ),
+            None,
+        )
         words.append(
             {
-                "text": str(evt.get("text") or ""),
-                "text_offset": evt.get("text_offset"),
-                "word_length": evt.get("word_length"),
-                "audio_offset_ticks": int(evt.get("audio_offset_ticks") or 0),
-                "duration_ticks": dur_ticks,
-                "start_sample": start,
-                "end_sample": end,
+                "text": str(event.get("text") or ""),
+                "text_offset": event.get("text_offset"),
+                "word_length": event.get("word_length"),
+                "audio_offset_ticks": int(event.get("audio_offset_ticks") or 0),
+                "duration_ticks": duration_ticks,
+                "start_sample": start_sample,
+                "end_sample": end_sample,
                 "shot_id": shot_id,
                 "unit_id": unit_id,
-                "boundary_type": evt.get("boundary_type"),
+                "boundary_type": event.get("boundary_type"),
                 "end_source": end_source,
             }
         )
 
-    if shot_rows:
-        if shot_rows[0]["start_sample"] != 0:
-            status = "incomplete"
-        if shot_rows[-1]["end_sample"] != total_samples:
-            status = "incomplete"
-            warnings.append("Shot coverage does not end at total_samples")
+    status = "ready" if not blocking_errors else "incomplete"
     return {
-        "schema_version": "1",
+        "schema_version": AUDIO_SCHEMA_VERSION,
+        "status": status,
         "mode": mode,
         "synthetic": synthetic,
-        "status": status,
         "source": {
             **context.source,
             "source_hashes": context.source_hashes,
@@ -937,20 +1059,39 @@ def build_audio_timeline(
             "total_samples": total_samples,
             "duration_seconds": round(total_samples / sample_rate_hz, 6),
         },
-        "shots": shot_rows,
-        "units": unit_rows,
+        "shots": shots,
+        "units": units,
+        "spans": spans,
         "words": words,
-        "captions_available": bool(words),
+        "captions_available": any((row.get("text") or "").strip() for row in words),
         "warnings": warnings,
+        "diagnostics": diagnostics,
         "deferred_soundscape": context.future_soundscape,
     }
 
 
+def _read_json(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise AudioFailed(f"Expected JSON object in {path}")
+    return payload
+
+
+def _sha256_file(path: Path) -> str:
+    return _sha256(path.read_bytes())
+
+
+def _extract_wav_props(wav_bytes: bytes) -> tuple[int, int, int, int]:
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wav:
+        sample_rate = wav.getframerate()
+        channels = wav.getnchannels()
+        sample_width = wav.getsampwidth()
+        total_samples = wav.getnframes()
+    return sample_rate, channels, sample_width, total_samples
+
+
 def render_audio_markdown(
-    *,
-    context: AudioContext,
-    direction: AudioDirection,
-    timeline: dict[str, Any],
+    *, context: AudioContext, direction: AudioDirection, timeline: dict[str, Any]
 ) -> str:
     lines = [
         "# M5 Audio Report",
@@ -963,9 +1104,10 @@ def render_audio_markdown(
     ]
     for shot in timeline.get("shots", []):
         lines.append(
-            f"- {shot['shot_id']} ({shot['beat_id']}): "
-            f"{shot['duration_seconds']:.3f}s, pause={shot['requested_pause_ms']}ms, "
-            f"extra_hold={shot['requested_extra_hold_ms']}ms"
+            f"- {shot['shot_id']} ({shot['beat_id']}): {shot['duration_seconds']:.3f}s "
+            f"(pause={shot['requested_pause_ms']}ms, "
+            f"quote_hold={shot['requested_quote_hold_ms']}ms, "
+            f"extra_hold={shot['requested_extra_hold_ms']}ms)"
         )
     if timeline.get("warnings"):
         lines.extend(["", "## Warnings"])
@@ -973,65 +1115,306 @@ def render_audio_markdown(
     return "\n".join(lines) + "\n"
 
 
+async def run_audio_pipeline(
+    *,
+    episode_id: str,
+    revision: int,
+    script_json_path: Path,
+    script_context_path: Path,
+    script_report_path: Path,
+    storyboard_json_path: Path,
+    storyboard_context_path: Path,
+    storyboard_report_path: Path,
+    synthesizer: SpeechSynthesizer | None = None,
+    voice: str = DEFAULT_VOICE,
+) -> dict[str, Any]:
+    script_json_bytes = await asyncio.to_thread(script_json_path.read_bytes)
+    script_context = _read_json(script_context_path)
+    script_report = _read_json(script_report_path)
+    storyboard_context = _read_json(storyboard_context_path)
+    storyboard = _read_json(storyboard_json_path)
+    storyboard_report = _read_json(storyboard_report_path)
+    context = prepare_audio_context(
+        script_json_bytes=script_json_bytes,
+        script_context=script_context,
+        script_report=script_report,
+        storyboard_context=storyboard_context,
+        storyboard=storyboard,
+        storyboard_report=storyboard_report,
+        source={
+            "mode": "artifact",
+            "episode_id": episode_id,
+            "revision": revision,
+            "m3_run_id": storyboard_context.get("source", {}).get("m3_run_id"),
+            "m4_run_id": storyboard_context.get("source", {}).get("m4_run_id"),
+            "m3_episode_id": storyboard_context.get("source", {}).get("m3_episode_id"),
+            "m3_revision": storyboard_context.get("source", {}).get("m3_revision"),
+        },
+        voice=voice or DEFAULT_VOICE,
+        source_file_hashes={
+            "script_json_sha256": _sha256_file(script_json_path),
+            "script_context_sha256": _sha256_file(script_context_path),
+            "script_report_sha256": _sha256_file(script_report_path),
+            "storyboard_json_sha256": _sha256_file(storyboard_json_path),
+            "storyboard_context_sha256": _sha256_file(storyboard_context_path),
+            "storyboard_report_sha256": _sha256_file(storyboard_report_path),
+            "storyboard_sha256": _sha256_file(storyboard_json_path),
+        },
+    )
+    direction = build_audio_direction(context)
+    direction = direction.model_copy(update={"voice": voice or DEFAULT_VOICE})
+    ssml_text, ssml_warnings = compile_audio_ssml(context=context, direction=direction)
+    synth = synthesizer or FakeSpeechSynthesizer(voice=voice or DEFAULT_VOICE)
+    shot_plans = [
+        ShotSynthesisPlan(
+            shot_id=shot.shot_id,
+            speech_text=shot.narration_text_exact,
+            speech_seconds=shot.speech_seconds_estimate,
+            pause_seconds=shot.requested_pause_after_ms / 1000.0,
+            quote_hold_seconds=shot.requested_quote_hold_ms / 1000.0,
+            extra_hold_seconds=shot.requested_extra_hold_ms / 1000.0,
+        )
+        for shot in context.shots
+    ]
+    try:
+        output = await synth.synthesize(ssml=ssml_text, shot_plans=shot_plans)
+    except SpeechSynthesisError as exc:
+        raise AudioFailed(
+            "Azure Speech synthesis failed",
+            partial_result={
+                "context": context.model_dump(mode="json"),
+                "direction": direction.model_dump(mode="json"),
+                "ssml": ssml_text,
+            },
+            diagnostics={"provider_error": str(exc), "provider_diagnostics": exc.diagnostics},
+        ) from exc
+    if not output.wav_bytes:
+        raise AudioFailed(
+            "Speech synthesis returned empty WAV",
+            partial_result={
+                "context": context.model_dump(mode="json"),
+                "direction": direction.model_dump(mode="json"),
+                "ssml": ssml_text,
+                "speech_events": [row.__dict__ for row in output.events],
+            },
+        )
+    sample_rate, channels, sample_width, total_samples = _extract_wav_props(output.wav_bytes)
+    bookmark_events: list[dict[str, Any]] = []
+    word_events: list[dict[str, Any]] = []
+    serialized_events: list[dict[str, Any]] = []
+    for event in output.events:
+        row = {
+            "event_type": event.event_type,
+            "marker_id": event.marker_id,
+            "offset_ticks": event.offset_ticks,
+            "duration_ticks": event.duration_ticks,
+            "text": event.text,
+            "text_offset": event.text_offset,
+            "word_length": event.word_length,
+            "boundary_type": event.boundary_type,
+        }
+        serialized_events.append(row)
+        if event.event_type == "bookmark" and event.marker_id:
+            bookmark_events.append(
+                {"mark": event.marker_id, "audio_offset_ticks": event.offset_ticks}
+            )
+        elif event.event_type == "word_boundary":
+            word_events.append(
+                {
+                    "text": event.text or "",
+                    "text_offset": event.text_offset,
+                    "word_length": event.word_length,
+                    "audio_offset_ticks": event.offset_ticks,
+                    "duration_ticks": event.duration_ticks,
+                    "boundary_type": event.boundary_type,
+                }
+            )
+    timeline = build_audio_timeline(
+        context=context,
+        direction=direction,
+        ssml_text=ssml_text,
+        wav_relative_path="attempts/audio-01/narration.wav",
+        wav_sha256=_sha256(output.wav_bytes),
+        sample_rate_hz=sample_rate,
+        channels=channels,
+        sample_width_bytes=sample_width,
+        total_samples=total_samples,
+        bookmark_events=bookmark_events,
+        word_events=word_events,
+        mode="live" if output.provider == "azure-speech" else "offline-fixture",
+        synthetic=output.provider != "azure-speech",
+    )
+    if ssml_warnings:
+        timeline["warnings"] = sorted(set(list(timeline.get("warnings") or []) + ssml_warnings))
+    if timeline.get("status") != "ready":
+        raise AudioFailed(
+            "Audio timeline validation failed",
+            partial_result={
+                "context": context.model_dump(mode="json"),
+                "direction": direction.model_dump(mode="json"),
+                "ssml": ssml_text,
+                "wav_bytes": output.wav_bytes,
+                "speech_events": serialized_events,
+                "timeline": timeline,
+            },
+            diagnostics={"timeline_diagnostics": timeline.get("diagnostics")},
+        )
+    if output.provider == "azure-speech" and timeline.get("synthetic"):
+        raise AudioFailed(
+            "Live synthesis produced synthetic timeline",
+            partial_result={
+                "context": context.model_dump(mode="json"),
+                "direction": direction.model_dump(mode="json"),
+                "ssml": ssml_text,
+                "wav_bytes": output.wav_bytes,
+                "speech_events": serialized_events,
+                "timeline": timeline,
+            },
+        )
+    return {
+        "context": context.model_dump(mode="json"),
+        "direction": direction.model_dump(mode="json"),
+        "ssml": ssml_text,
+        "wav_bytes": output.wav_bytes,
+        "speech_events": serialized_events,
+        "timeline": timeline,
+    }
+
+
 async def persist_audio_result(
     store: ArtifactStore,
+    *,
     episode_id: str,
     revision: int,
     attempt: int,
-    *,
-    context: AudioContext,
-    direction: AudioDirection,
-    ssml_text: str,
-    timeline: dict[str, Any],
-    speech_events: dict[str, Any],
-    run_metadata: dict[str, Any],
+    result: dict[str, Any],
+    run_metadata: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    attempt_key = f"audio-{attempt:02d}"
-    base = ("attempts", attempt_key)
+    base = ("attempts", f"audio-{attempt:02d}")
     keys = {
         "audio_context": revision_key(episode_id, revision, *base, "audio_context.json"),
         "audio_direction": revision_key(episode_id, revision, *base, "audio_direction.json"),
         "narration_ssml": revision_key(episode_id, revision, *base, "narration.ssml"),
-        "audio_timeline": revision_key(episode_id, revision, *base, "audio_timeline.json"),
+        "narration_wav": revision_key(episode_id, revision, *base, "narration.wav"),
         "speech_events": revision_key(episode_id, revision, *base, "speech_events.json"),
+        "audio_timeline": revision_key(episode_id, revision, *base, "audio_timeline.json"),
         "audio_report": revision_key(episode_id, revision, *base, "audio_report.json"),
         "audio_markdown": revision_key(episode_id, revision, *base, "audio.md"),
-        "audio_attempts": revision_key(episode_id, revision, "attempts", "audio_attempts.json"),
+        "audio_attempts": revision_key(episode_id, revision, *base, "audio_attempts.json"),
     }
+    context = AudioContext.model_validate(result["context"])
+    direction = AudioDirection.model_validate(result["direction"])
+    timeline = result["timeline"]
     await put_json(store, keys["audio_context"], context.model_dump(mode="json"))
     await put_json(store, keys["audio_direction"], direction.model_dump(mode="json"))
     await store.put_bytes(
         keys["narration_ssml"],
-        (ssml_text.rstrip() + "\n").encode("utf-8"),
+        (str(result["ssml"]).rstrip() + "\n").encode("utf-8"),
         content_type="application/ssml+xml",
     )
+    await store.put_bytes(keys["narration_wav"], result["wav_bytes"], content_type="audio/wav")
+    await put_json(store, keys["speech_events"], {"events": result.get("speech_events") or []})
     await put_json(store, keys["audio_timeline"], timeline)
-    await put_json(store, keys["speech_events"], speech_events)
-    report = {
-        "status": timeline.get("status"),
-        "voice": context.voice,
-        "attempt": attempt,
-        "spans": len(direction.performance_spans),
-        "warnings": sorted(set(direction.warnings + list(timeline.get("warnings") or []))),
-        "run_metadata": run_metadata,
-        "source_hashes": context.source_hashes,
-    }
-    await put_json(store, keys["audio_report"], report)
-    markdown = render_audio_markdown(context=context, direction=direction, timeline=timeline)
     await store.put_bytes(
-        keys["audio_markdown"], markdown.encode("utf-8"), content_type="text/markdown"
+        keys["audio_markdown"],
+        render_audio_markdown(context=context, direction=direction, timeline=timeline).encode(
+            "utf-8"
+        ),
+        content_type="text/markdown",
+    )
+    warnings = sorted(set(direction.warnings + list(timeline.get("warnings") or [])))
+    status = "ready" if timeline.get("status") == "ready" else "incomplete"
+    if (
+        run_metadata
+        and run_metadata.get("live")
+        and (timeline.get("synthetic") or not result.get("wav_bytes"))
+    ):
+        status = "incomplete"
+    await put_json(
+        store, keys["audio_attempts"], {"attempts": [{"attempt": attempt, "status": status}]}
+    )
+    await put_json(
+        store,
+        keys["audio_report"],
+        {
+            "written_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "schema_version": AUDIO_SCHEMA_VERSION,
+            "status": status,
+            "voice": direction.voice,
+            "shot_count": len(timeline.get("shots") or []),
+            "duration_seconds": timeline.get("audio", {}).get("duration_seconds"),
+            "source_hashes": context.source_hashes,
+            "warnings": warnings,
+            "run_metadata": run_metadata or {},
+        },
+    )
+    return keys
+
+
+async def persist_audio_failure(
+    store: ArtifactStore,
+    *,
+    episode_id: str,
+    revision: int,
+    attempt: int,
+    partial_result: dict[str, Any],
+    error_message: str,
+    diagnostics: dict[str, Any] | None = None,
+    run_metadata: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    base = ("attempts", f"audio-{attempt:02d}")
+    keys: dict[str, str] = {}
+    if isinstance(partial_result.get("context"), dict):
+        keys["audio_context"] = revision_key(episode_id, revision, *base, "audio_context.json")
+        await put_json(store, keys["audio_context"], partial_result["context"])
+    if isinstance(partial_result.get("direction"), dict):
+        keys["audio_direction"] = revision_key(episode_id, revision, *base, "audio_direction.json")
+        await put_json(store, keys["audio_direction"], partial_result["direction"])
+    if isinstance(partial_result.get("ssml"), str):
+        keys["narration_ssml"] = revision_key(episode_id, revision, *base, "narration.ssml")
+        await store.put_bytes(
+            keys["narration_ssml"],
+            (partial_result["ssml"].rstrip() + "\n").encode("utf-8"),
+            content_type="application/ssml+xml",
+        )
+    if isinstance(partial_result.get("wav_bytes"), bytes):
+        keys["narration_wav"] = revision_key(episode_id, revision, *base, "narration.wav")
+        await store.put_bytes(
+            keys["narration_wav"], partial_result["wav_bytes"], content_type="audio/wav"
+        )
+    if isinstance(partial_result.get("speech_events"), list):
+        keys["speech_events"] = revision_key(episode_id, revision, *base, "speech_events.json")
+        await put_json(store, keys["speech_events"], {"events": partial_result["speech_events"]})
+    if isinstance(partial_result.get("timeline"), dict):
+        keys["audio_timeline"] = revision_key(episode_id, revision, *base, "audio_timeline.json")
+        await put_json(store, keys["audio_timeline"], partial_result["timeline"])
+    keys["audio_diagnostics"] = revision_key(episode_id, revision, *base, "audio_diagnostics.json")
+    keys["audio_report"] = revision_key(episode_id, revision, *base, "audio_report.json")
+    keys["audio_attempts"] = revision_key(episode_id, revision, *base, "audio_attempts.json")
+    await put_json(
+        store,
+        keys["audio_diagnostics"],
+        {
+            "written_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "error": error_message,
+            "diagnostics": diagnostics or {},
+        },
     )
     await put_json(
         store,
         keys["audio_attempts"],
+        {"attempts": [{"attempt": attempt, "status": "failed", "error": error_message}]},
+    )
+    await put_json(
+        store,
+        keys["audio_report"],
         {
-            "attempts": [
-                {
-                    "attempt": attempt,
-                    "status": timeline.get("status"),
-                    "warnings": report["warnings"],
-                }
-            ]
+            "written_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "schema_version": AUDIO_SCHEMA_VERSION,
+            "status": "failed",
+            "error": error_message,
+            "diagnostics": diagnostics or {},
+            "run_metadata": run_metadata or {},
         },
     )
     return keys

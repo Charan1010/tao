@@ -17,6 +17,10 @@ class SpeechEvent:
     marker_id: str | None
     offset_ticks: int
     duration_ticks: int | None
+    text: str | None = None
+    text_offset: int | None = None
+    word_length: int | None = None
+    boundary_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -226,12 +230,20 @@ class AzureSpeechSynthesizer:
 
         def _on_word(evt: Any) -> None:
             try:
+                text = str(getattr(evt, "text", "") or "")
+                text_offset = _safe_int(getattr(evt, "text_offset", None))
+                word_length = _safe_int(getattr(evt, "word_length", None))
+                boundary = getattr(evt, "boundary_type", None)
                 events.append(
                     SpeechEvent(
                         event_type="word_boundary",
                         marker_id=None,
                         offset_ticks=int(getattr(evt, "audio_offset", 0) or 0),
                         duration_ticks=_duration_to_ticks(getattr(evt, "duration", None)),
+                        text=text,
+                        text_offset=text_offset,
+                        word_length=word_length,
+                        boundary_type=str(boundary) if boundary is not None else None,
                     )
                 )
             except Exception as exc:  # noqa: BLE001
@@ -330,3 +342,12 @@ def _sanitize_error_text(value: Any) -> str:
         return ""
     compact = " ".join(text.split())
     return compact[:1000]
+
+
+def _safe_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except Exception:  # noqa: BLE001
+        return None
