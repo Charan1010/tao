@@ -811,8 +811,10 @@ def compile_audio_ssml(
                         {"rate": "+0%", "pitch": "+0st", "range": "+0%"},
                     )
                     spacer.text = gap
-        ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"shot:{shot.shot_id}:start"})
-        for span in spans_by_shot.get(shot.shot_id, []):
+        shot_spans = spans_by_shot.get(shot.shot_id, [])
+        if (not include_span_bookmarks) or (not shot_spans):
+            ET.SubElement(voice, f"{{{SSML_NS}}}bookmark", {"mark": f"shot:{shot.shot_id}:start"})
+        for span in shot_spans:
             if include_span_bookmarks:
                 ET.SubElement(
                     voice, f"{{{SSML_NS}}}bookmark", {"mark": f"span:{span.span_id}:start"}
@@ -868,6 +870,7 @@ def _timeline_diagnostics() -> dict[str, Any]:
     return {
         "blocking_errors": [],
         "missing_required_start_bookmarks": [],
+        "shot_start_marker_fallbacks": [],
         "missing_optional_speech_end_bookmarks": [],
         "missing_optional_end_bookmarks": [],
         "missing_optional_span_markers": [],
@@ -904,9 +907,26 @@ def build_audio_timeline(
         )
 
     shot_start_markers: dict[str, int] = {}
+    first_span_by_shot: dict[str, PerformanceSpan] = {}
+    for span in direction.performance_spans:
+        first_span_by_shot.setdefault(span.shot_id, span)
     for shot in context.shots:
         marker = f"shot:{shot.shot_id}:start"
         sample = bookmark_samples.get(marker)
+        if sample is None:
+            first_span = first_span_by_shot.get(shot.shot_id)
+            if first_span is not None:
+                span_marker = f"span:{first_span.span_id}:start"
+                span_sample = bookmark_samples.get(span_marker)
+                if span_sample is not None:
+                    sample = span_sample
+                    diagnostics["shot_start_marker_fallbacks"].append(
+                        {
+                            "shot_id": shot.shot_id,
+                            "fallback_marker": span_marker,
+                            "fallback_sample": span_sample,
+                        }
+                    )
         if sample is None:
             diagnostics["missing_required_start_bookmarks"].append(marker)
         else:
@@ -950,6 +970,8 @@ def build_audio_timeline(
             "diagnostics": diagnostics,
             "deferred_soundscape": context.future_soundscape,
         }
+    if diagnostics["shot_start_marker_fallbacks"]:
+        warnings.append("Recovered shot starts from first span-start markers")
 
     shots: list[dict[str, Any]] = []
     for idx, shot in enumerate(context.shots):

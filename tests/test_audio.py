@@ -113,6 +113,13 @@ def test_compile_audio_ssml_keeps_expressive_controls_and_pronunciation_markup()
     assert 'xmlns="http://www.w3.org/2001/10/synthesis"' in ssml
 
 
+def test_compile_audio_ssml_avoids_adjacent_shot_and_span_start_duplicates():
+    context = _context("gita")
+    direction = build_audio_direction(context)
+    ssml, _ = compile_audio_ssml(context=context, direction=direction)
+    assert 'mark="shot:S001:start" /><bookmark mark="span:V001:start"' not in ssml
+
+
 def test_timeline_assigns_leading_silence_to_first_shot_and_preserves_overlay():
     context = _context("gita")
     direction = build_audio_direction(context)
@@ -155,6 +162,50 @@ def test_timeline_assigns_leading_silence_to_first_shot_and_preserves_overlay():
     assert first["start_marker_sample"] == 1200
     assert first["verse_overlay"] is None
     assert any("Leading silence attached" in row for row in timeline["warnings"])
+
+
+def test_timeline_falls_back_to_first_span_start_when_shot_start_is_missing():
+    context = _context("gita")
+    direction = build_audio_direction(context)
+    ssml, _ = compile_audio_ssml(context=context, direction=direction)
+    sample_rate = 24_000
+    bookmark_events: list[dict[str, Any]] = []
+    first_span_by_shot: dict[str, str] = {}
+    for span in direction.performance_spans:
+        first_span_by_shot.setdefault(span.shot_id, span.span_id)
+    starts = [1200 + i * 20_000 for i in range(len(context.shots))]
+    for shot, sample in zip(context.shots, starts, strict=True):
+        span_id = first_span_by_shot[shot.shot_id]
+        bookmark_events.append(
+            {
+                "mark": f"span:{span_id}:start",
+                "audio_offset_ticks": int(round(sample / sample_rate * 10_000_000)),
+            }
+        )
+        bookmark_events.append(
+            {
+                "mark": f"shot:{shot.shot_id}:speech_end",
+                "audio_offset_ticks": int(round((sample + 10_000) / sample_rate * 10_000_000)),
+            }
+        )
+    timeline = build_audio_timeline(
+        context=context,
+        direction=direction,
+        ssml_text=ssml,
+        wav_relative_path="attempts/audio-01/narration.wav",
+        wav_sha256="b" * 64,
+        sample_rate_hz=sample_rate,
+        channels=1,
+        sample_width_bytes=2,
+        total_samples=starts[-1] + 20_000,
+        bookmark_events=bookmark_events,
+        word_events=[],
+        mode="live",
+        synthetic=False,
+    )
+    assert timeline["status"] == "ready"
+    assert not timeline["diagnostics"]["missing_required_start_bookmarks"]
+    assert timeline["diagnostics"]["shot_start_marker_fallbacks"]
 
 
 async def test_run_audio_pipeline_surfaces_provider_diagnostics_and_preserves_partial():
@@ -275,9 +326,12 @@ async def test_run_audio_pipeline_uses_measured_word_events_for_captions():
 
 
 async def test_run_audio_pipeline_llm_mode_applies_scripted_direction():
+    payload_capture: dict[str, Any] = {}
+
     def _respond(messages, tools):  # type: ignore[no-untyped-def]
         del tools
         payload = json.loads(messages[-1]["content"])
+        payload_capture["request"] = payload
         rows = []
         for idx, span in enumerate(payload["ordered_spans"]):
             rows.append(
@@ -351,6 +405,17 @@ async def test_run_audio_pipeline_llm_mode_applies_scripted_direction():
     )
     assert result["direction"]["mode"] == "llm"
     assert result["direction_report"]["mode_applied"] == "llm"
+    first_span = payload_capture["request"]["ordered_spans"][0]
+    assert first_span["kind"] == first_span["canonical_segment"]["kind"]
+    assert "support_evidence_ids" in first_span["beat"]
+    assert "claims" in first_span["beat"]
+    assert "quote_reveal" in first_span["beat"]
+    assert "pronunciation_notes" in first_span["beat"]
+    assert "framing" in first_span["shot"]
+    assert "motion" in first_span["shot"]
+    assert "transition" in first_span["shot"]
+    assert "hold_reason" in first_span["shot"]
+    assert "asset" in first_span["shot"]
 
 
 async def test_run_audio_pipeline_llm_invalid_draft_fails_before_speech():
