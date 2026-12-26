@@ -87,12 +87,64 @@ jobs:
             echo "No M4 storyboard snapshots found in downloaded artifact."
             exit 1
           fi
+      - name: Resolve M3 run/artifact from M4 source metadata
+        id: m3_source
+        run: |
+          python - "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          base = pathlib.Path("m4-input/artifacts")
+          contexts = sorted(base.glob("*/revisions/*/attempts/storyboard-01/storyboard_context.json"))
+          if not contexts:
+              raise SystemExit("No storyboard_context.json files found under m4-input/artifacts")
+          run_ids = set()
+          artifact_names = set()
+          for path in contexts:
+              data = json.loads(path.read_text(encoding="utf-8"))
+              source = data.get("source") or {}
+              run_id = str(source.get("m3_run_id") or "").strip()
+              if not run_id:
+                  raise SystemExit(f"Missing source.m3_run_id in {path}")
+              run_ids.add(run_id)
+              name = str(source.get("m3_artifact_name") or "").strip()
+              if name:
+                  artifact_names.add(name)
+          if len(run_ids) != 1:
+              raise SystemExit(f"Expected one unique M3 run id across episodes, got: {sorted(run_ids)}")
+          run_id = next(iter(run_ids))
+          artifact_name = (
+              next(iter(artifact_names))
+              if len(artifact_names) == 1
+              else f"azure-m3-scriptwriter-runs-{run_id}"
+          )
+          out = pathlib.Path(sys.argv[1])
+          with out.open("a", encoding="utf-8") as handle:
+              handle.write(f"run_id={run_id}\n")
+              handle.write(f"artifact_name={artifact_name}\n")
+          PY
+      - name: Download matching M3 artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ steps.m3_source.outputs.artifact_name }}
+          run-id: ${{ steps.m3_source.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: m3-input
+      - name: Validate downloaded M3 payload
+        run: |
+          count=$(find m3-input/artifacts -path '*/attempts/script-01/script.json' | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "No M3 script snapshots found in downloaded artifact."
+            exit 1
+          fi
       - name: Run M5 narration synthesis (live Azure Speech)
         run: |
           mkdir -p runs
           uv run python scripts/demo_audio.py \
             --input-mode artifact \
             --snapshot-root m4-input \
+            --m3-snapshot-root m3-input \
             --m4-run-id "${{ inputs.m4_run_id }}" \
             --episode-selection "${{ inputs.episode_selection }}" \
             --director-mode "${{ inputs.director_mode }}" \

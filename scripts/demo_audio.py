@@ -61,10 +61,11 @@ def _fixture_payload(name: str) -> dict[str, Any]:
 
 
 def _classify_family(storyboard_context: dict[str, Any]) -> str:
+    source = storyboard_context.get("source") or {}
     probe = " ".join(
         [
-            str((storyboard_context.get("source") or {}).get("question") or ""),
-            str((storyboard_context.get("source") or {}).get("title") or ""),
+            str(source.get("script_central_question") or ""),
+            str(source.get("script_title") or ""),
         ]
     ).lower()
     if "gita" in probe or "battle" in probe:
@@ -74,16 +75,32 @@ def _classify_family(storyboard_context: dict[str, Any]) -> str:
     return "unknown"
 
 
-def _load_artifact_snapshot(storyboard_attempt_dir: Path, *, m4_run_id: str) -> dict[str, Any]:
-    files = [
+def _classify_family_from_script(script: dict[str, Any]) -> str:
+    probe = " ".join(
+        [
+            str(script.get("central_question") or ""),
+            str(script.get("title") or ""),
+        ]
+    ).lower()
+    if "gita" in probe or "battle" in probe:
+        return "gita"
+    if "katha" in probe or "upanishad" in probe or "nachiketa" in probe:
+        return "katha"
+    return "unknown"
+
+
+def _load_artifact_snapshot(
+    storyboard_attempt_dir: Path,
+    *,
+    m4_run_id: str,
+    m3_snapshot_root: Path | None,
+) -> dict[str, Any]:
+    storyboard_files = [
         "storyboard.json",
         "storyboard_context.json",
         "storyboard_report.json",
-        "script.json",
-        "script_context.json",
-        "script_report.json",
     ]
-    for name in files:
+    for name in storyboard_files:
         path = storyboard_attempt_dir / name
         if not path.exists():
             raise SystemExit(f"Missing required file in M4 attempt directory: {path}")
@@ -104,11 +121,39 @@ def _load_artifact_snapshot(storyboard_attempt_dir: Path, *, m4_run_id: str) -> 
         raise SystemExit("M4 source episode id does not match artifact path episode id")
     if expected_m3_revision is not None and int(expected_m3_revision) != int(revision_token):
         raise SystemExit("M4 source revision does not match artifact path revision")
+    script_attempt_dir = storyboard_attempt_dir
+    script_files = ("script.json", "script_context.json", "script_report.json")
+    if not all((script_attempt_dir / name).exists() for name in script_files):
+        if m3_snapshot_root is None:
+            raise SystemExit(
+                "Missing M3 script files under storyboard snapshot. "
+                "Provide --m3-snapshot-root containing artifacts/*/revisions/*/attempts/script-01."
+            )
+        script_attempt_dir = (
+            m3_snapshot_root
+            / "artifacts"
+            / episode_id
+            / "revisions"
+            / revision_token
+            / "attempts"
+            / "script-01"
+        )
+        missing = [name for name in script_files if not (script_attempt_dir / name).exists()]
+        if missing:
+            raise SystemExit(
+                "Missing required file(s) in M3 attempt directory "
+                f"{script_attempt_dir}: {', '.join(missing)}"
+            )
+    family = _classify_family(storyboard_context)
+    if family == "unknown":
+        family = _classify_family_from_script(_read_json(script_attempt_dir / "script.json"))
     return {
-        "family": _classify_family(storyboard_context),
+        "family": family,
         "episode_id": episode_id,
         "revision": int(revision_token),
         "base_dir": storyboard_attempt_dir,
+        "storyboard_dir": storyboard_attempt_dir,
+        "script_dir": script_attempt_dir,
         "source": {
             "mode": "m4_artifact",
             "m4_run_id": m4_run_id,
@@ -176,7 +221,11 @@ async def _run_single(
     director_mode: str,
 ) -> dict[str, Any]:
     base = Path(row["base_dir"])
+    storyboard_dir = Path(row.get("storyboard_dir") or base)
+    script_dir = Path(row.get("script_dir") or base)
     _ensure_path_exists(base)
+    _ensure_path_exists(storyboard_dir)
+    _ensure_path_exists(script_dir)
     _verify_manifest_hashes(row)
 
     synth = (
@@ -192,12 +241,12 @@ async def _run_single(
     result = await run_audio_pipeline(
         episode_id=str(row["episode_id"]),
         revision=int(row["revision"]),
-        script_json_path=base / "script.json",
-        script_context_path=base / "script_context.json",
-        script_report_path=base / "script_report.json",
-        storyboard_json_path=base / "storyboard.json",
-        storyboard_context_path=base / "storyboard_context.json",
-        storyboard_report_path=base / "storyboard_report.json",
+        script_json_path=script_dir / "script.json",
+        script_context_path=script_dir / "script_context.json",
+        script_report_path=script_dir / "script_report.json",
+        storyboard_json_path=storyboard_dir / "storyboard.json",
+        storyboard_context_path=storyboard_dir / "storyboard_context.json",
+        storyboard_report_path=storyboard_dir / "storyboard_report.json",
         synthesizer=synth,
         voice=voice,
     )
@@ -247,8 +296,9 @@ async def main_async(args: argparse.Namespace) -> int:
         rows = [_fixture_payload("gita"), _fixture_payload("katha")]
     else:
         root = _resolve_path(args.snapshot_root)
+        m3_root = _resolve_path(args.m3_snapshot_root) if args.m3_snapshot_root else None
         rows = [
-            _load_artifact_snapshot(path, m4_run_id=args.m4_run_id)
+            _load_artifact_snapshot(path, m4_run_id=args.m4_run_id, m3_snapshot_root=m3_root)
             for path in _discover_storyboard_attempts(root)
         ]
     rows = _select_rows(rows, args.episode_selection)
@@ -307,6 +357,14 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--m4-run-id", default="unknown")
+    parser.add_argument(
+        "--m3-snapshot-root",
+        default="",
+        help=(
+            "Optional root containing artifacts/*/revisions/*/attempts/script-01 when "
+            "M3 script files are not colocated with storyboard snapshots."
+        ),
+    )
     parser.add_argument(
         "--episode-selection",
         choices=["gita", "katha", "both", "all"],
