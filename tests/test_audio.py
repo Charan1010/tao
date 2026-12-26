@@ -18,7 +18,7 @@ from backend.agents.audio import (
     prepare_audio_context,
     run_audio_pipeline,
 )
-from backend.agents.audio_director import AudioDirectorFailed, LLMVoiceDirector, _DIRECTION_CACHE
+from backend.agents.audio_director import _DIRECTION_CACHE, AudioDirectorFailed, LLMVoiceDirector
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.providers.azure_speech import (
     ShotSynthesisPlan,
@@ -608,7 +608,6 @@ async def test_llm_payload_reference_links_preserve_context_fields(fixture_name:
         assert row["max_additional_pause_ms"] in (0, 350)
     payload_sizes = result["direction_report"]["payload_sizes"]
     assert payload_sizes["deduplicated_bytes"] < payload_sizes["legacy_bytes"]
-
 
 
 def _direction_test_rows(direction):
