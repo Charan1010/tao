@@ -114,10 +114,24 @@ def _compact_episode_context(context: AudioContext) -> dict[str, Any]:
 def _span_payload(context: AudioContext, direction: AudioDirection) -> list[dict[str, Any]]:
     shots_by_id = {shot.shot_id: shot for shot in context.shots}
     beats_by_id = {beat.beat_id: beat for beat in context.beats}
+    enriched_shots = {
+        str(row.get("shot_id")): row for row in (context.director_context.get("shots") or [])
+    }
+    enriched_beats = {
+        str(row.get("beat_id")): row for row in (context.director_context.get("story_beats") or [])
+    }
+    canonical_segments = list(context.canonical_spoken_sequence.get("segments") or [])
     out: list[dict[str, Any]] = []
     for idx, span in enumerate(direction.performance_spans):
         shot = shots_by_id[span.shot_id]
         beat = beats_by_id[span.beat_id]
+        shot_row = enriched_shots.get(span.shot_id) or {}
+        beat_row = enriched_beats.get(span.beat_id) or {}
+        segment = (
+            canonical_segments[span.parent_segment_index]
+            if 0 <= span.parent_segment_index < len(canonical_segments)
+            else {}
+        )
         prev_text = direction.performance_spans[idx - 1].text if idx > 0 else None
         next_text = (
             direction.performance_spans[idx + 1].text
@@ -133,18 +147,29 @@ def _span_payload(context: AudioContext, direction: AudioDirection) -> list[dict
                 "parent_segment_index": span.parent_segment_index,
                 "start_char": span.start_char,
                 "end_char": span.end_char,
-                "kind": beat.narration_kind,
+                "kind": str(segment.get("kind") or beat.narration_kind),
                 "text": span.text,
+                "canonical_segment": {
+                    "index": span.parent_segment_index,
+                    "kind": str(segment.get("kind") or beat.narration_kind),
+                    "text": str(segment.get("text") or ""),
+                },
                 "neighbor_prev": prev_text,
                 "neighbor_next": next_text,
                 "beat": {
                     "function": beat.function,
                     "purpose": beat.purpose,
+                    "narration_kind": beat.narration_kind,
                     "delivery": beat.delivery,
                     "visual_family": beat.visual_family,
                     "visual_mood": beat.visual_mood,
                     "pause_after_ms": beat.pause_after_ms,
                     "quote_hold_ms": beat.quote_hold_ms,
+                    "pronunciation_notes": list(beat.pronunciation_notes),
+                    "support_evidence_ids": list(beat_row.get("support_evidence_ids") or []),
+                    "claims": list(beat_row.get("claims") or []),
+                    "quote_reveal": beat_row.get("quote_reveal"),
+                    "visual_intent": beat_row.get("visual_intent") or {},
                 },
                 "shot": {
                     "visual_role": shot.visual_role,
@@ -154,6 +179,12 @@ def _span_payload(context: AudioContext, direction: AudioDirection) -> list[dict
                     "requested_quote_hold_ms": shot.requested_quote_hold_ms,
                     "requested_extra_hold_ms": shot.requested_extra_hold_ms,
                     "verse_overlay": shot.verse_overlay,
+                    "framing": shot_row.get("framing"),
+                    "motion": shot_row.get("motion"),
+                    "transition": shot_row.get("transition"),
+                    "hold_reason": shot_row.get("hold_reason"),
+                    "timing_estimate": shot_row.get("timing_estimate") or {},
+                    "asset": shot_row.get("asset"),
                 },
             }
         )
