@@ -11,6 +11,7 @@ from backend.agents.visual_cinematic import (
     cut_candidates,
     enforce_anchors,
     reference_prompt,
+    refine_scene_before_generation,
 )
 from backend.agents.visual_context import VisualContext, VisualFailed
 from backend.agents.visual_director import baseline_direction
@@ -18,7 +19,7 @@ from backend.agents.visual_pipeline import VisualLimits, prepare_resume, run_vis
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.storage.local import LocalArtifactStore
 from scripts.demo_visual import fixture_context
-from tests.test_visual import CountingFixture, bitmap
+from tests.test_visual import CountingFixture, bitmap, good_review
 
 
 def measured_fixture(family="gita"):
@@ -251,9 +252,9 @@ async def test_cinematic_refinement_reuses_unchanged_and_creates_timed_insert(tm
 
 
 @pytest.mark.asyncio
-async def test_cinematic_requires_prior_and_no_paid_without_approval(tmp_path):
+async def test_cinematic_requires_director_and_review(tmp_path):
     c = measured_fixture()
-    with pytest.raises(VisualFailed, match="prior M6"):
+    with pytest.raises(VisualFailed, match="LLM direction and review"):
         await run_visual_pipeline(
             c,
             LocalArtifactStore(tmp_path),
@@ -261,3 +262,212 @@ async def test_cinematic_requires_prior_and_no_paid_without_approval(tmp_path):
             provider=CountingFixture(),
             cinematic_refine=True,
         )
+
+
+def test_forward_anchor_is_normalized_to_first_asset():
+    c = measured_fixture("katha")
+    p = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+    p["episode_look"]["continuity_anchors"] = [
+        {
+            "continuity_id": "person",
+            "kind": "person",
+            "stable_traits": "Same young adult",
+            "anchor_asset_id": ids[2],
+            "applies_to_asset_ids": [ids[0], ids[2], ids[3]],
+        },
+        {
+            "continuity_id": "river",
+            "kind": "location",
+            "stable_traits": "Same river valley",
+            "anchor_asset_id": ids[4],
+            "applies_to_asset_ids": [ids[2], ids[4]],
+        },
+    ]
+    revised, _ = enforce_anchors(c, p, [])
+    anchors = revised["episode_look"]["continuity_anchors"]
+    assert [a["anchor_asset_id"] for a in anchors] == [ids[0], ids[2]]
+    assert revised["asset_directions"][2]["references"][0]["asset_id"] == ids[0]
+    assert revised["asset_directions"][4]["references"][0]["asset_id"] == ids[2]
+
+
+def scene_response(aid, previous=None):
+    return {
+        "asset_id": aid,
+        "image_prompt": f"Coherent film, scene {aid}, natural gesture and modest light.",
+        "previous_reference": previous,
+        "bridge_reason": "Match color and angle while retaining the next planned scene's role.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_scene_adaptation_rejects_future_reference_and_retains_canon():
+    c = measured_fixture()
+    p = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+    bad = scene_response(
+        ids[1], {"asset_id": ids[2], "role": "palette", "preserve": "colors", "change": "action"}
+    )
+    good = scene_response(
+        ids[1], {"asset_id": ids[0], "role": "palette", "preserve": "colors", "change": "action"}
+    )
+    llm = ScriptedLanguageModel([scripted_json(bad), scripted_json(good)])
+    updated, attempts, _ = await refine_scene_before_generation(
+        c, p, ids[1], {ids[0]: bitmap()}, llm
+    )
+    assert updated is not None
+    assert attempts[0]["errors"]
+    assert updated["asset_directions"][1]["references"][0]["asset_id"] == ids[0]
+    assert updated["asset_directions"][0] == p["asset_directions"][0]
+    assert updated["asset_directions"][2:] == p["asset_directions"][2:]
+    message = llm.requests[0]["messages"][1]["content"]
+    data = json.loads(message[0]["text"])
+    assert data["actual_previous_image_ids"] == [ids[0]]
+    assert any(s["next"] is not None for s in data["adjacent_shots"])
+    assert len(data["sequence_plan"]) == len(ids)
+    assert any(x["type"] == "image_url" for x in message)
+
+
+@pytest.mark.asyncio
+async def test_fresh_single_workflow_no_prior_with_sequence_repair_and_cap(tmp_path):
+    c = measured_fixture()
+    plan = anchor_plan(c)
+    ids = [a["asset_id"] for a in c.assets]
+    provider = CountingFixture()
+    responses = [scene_response(a) for a in ids]
+    responses[2] = scene_response(
+        ids[2], {"asset_id": ids[1], "role": "palette", "preserve": "colors", "change": "action"}
+    )
+    director = ScriptedLanguageModel([scripted_json(plan), *[scripted_json(r) for r in responses]])
+    cues = base_cues(c)
+    first = response_for(
+        cues,
+        ids,
+        repairs=[
+            {
+                "asset_id": ids[1],
+                "reason": "Improve cut from both neighboring actual images",
+                "revised_image_prompt": "Adjacent-match shot, natural hand, quiet palette.",
+            }
+        ],
+    )
+    final = response_for(cues, ids)
+    reviewer = ScriptedLanguageModel([scripted_json(first), scripted_json(final)])
+    store = LocalArtifactStore(tmp_path)
+    result = await run_visual_pipeline(
+        c,
+        store,
+        director=director,
+        provider=provider,
+        review_model=reviewer,
+        limits=VisualLimits(max_images=len(ids) + 1, max_repairs=1),
+        cinematic_refine=True,
+    )
+    assert result.report["status"] == "ready_for_review"
+    assert result.report["cinematic_first_pass"] is True
+    assert result.report["resumed_from_run_id"] is None
+    assert [r.asset_id for r in provider.calls] == [*ids, ids[1]]
+    assert result.report["new_images"] == len(ids) + 1
+    assert result.report["sequence_repairs"] == [{"asset_id": ids[1], "status": "replaced"}]
+    assert f"scene {ids[2]}" in provider.calls[2].prompt
+    assert [r.asset_id for r in provider.calls[2].references] == [ids[0], ids[1]]
+    assert any(p["type"] == "image_url" for p in director.requests[3]["messages"][1]["content"])
+    assert sum(
+        x["type"] == "image_url" for x in reviewer.requests[0]["messages"][1]["content"]
+    ) == len(ids)
+    assert len(result.shot_manifest["shots"]) == len(c.shots)
+    visual = result.shot_manifest["visual_cues"]
+    assert all(
+        a["end_sample"] == b["start_sample"] for a, b in zip(visual, visual[1:], strict=False)
+    )
+    # No base images duplicated; final selected repaired asset points at its own verified cache.
+    resume = await prepare_resume(c, store, provider, run_id="2", mode="llm")
+    assert len(resume.records) == len(ids)
+
+
+@pytest.mark.asyncio
+async def test_fresh_base_budget_is_not_spent_on_optional_sequence_repairs(tmp_path):
+    c = measured_fixture()
+    plan = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+    provider = CountingFixture()
+    director = ScriptedLanguageModel(
+        [scripted_json(plan), *[scripted_json(scene_response(a)) for a in ids]]
+    )
+    cues = base_cues(c)
+    assessment = response_for(
+        cues,
+        ids,
+        repairs=[
+            {
+                "asset_id": ids[1],
+                "reason": "Material continuity issue",
+                "revised_image_prompt": "Correct the actual scene.",
+            }
+        ],
+    )
+    reviewer = ScriptedLanguageModel(
+        [scripted_json(assessment), scripted_json(response_for(cues, ids))]
+    )
+    result = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path),
+        director=director,
+        provider=provider,
+        review_model=reviewer,
+        limits=VisualLimits(max_images=len(ids), max_repairs=2),
+        cinematic_refine=True,
+    )
+    assert [r.asset_id for r in provider.calls] == ids
+    assert result.report["sequence_repairs"][0]["status"] == "deferred_budget_or_mode"
+
+
+@pytest.mark.parametrize("code", ["anatomy", "physical_coherence", "text"])
+def test_major_visible_defects_fail_even_with_excellent_aesthetics(code):
+    from backend.agents.visual_review import VisualReview
+
+    review = good_review()
+    review["issues"] = [
+        {
+            "code": code,
+            "severity": "major",
+            "observation": "Visible physical defect",
+            "suggested_change": "Correct it",
+        }
+    ]
+    assert not VisualReview.model_validate(review).passes
+    review["issues"][0]["severity"] = "minor"
+    assert VisualReview.model_validate(review).passes
+
+
+@pytest.mark.asyncio
+async def test_scene_adaptation_failure_keeps_validated_global_plan(tmp_path):
+    c = measured_fixture()
+    p = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+    invalid = scene_response("A999")
+    director = ScriptedLanguageModel(
+        [
+            scripted_json(p),
+            scripted_json(invalid),
+            scripted_json(invalid),
+            *[scripted_json(scene_response(a)) for a in ids[1:]],
+        ]
+    )
+    cues = base_cues(c)
+    assessment = response_for(cues, ids)
+    reviewer = ScriptedLanguageModel([scripted_json(assessment), scripted_json(assessment)])
+    provider = CountingFixture()
+    result = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path),
+        director=director,
+        provider=provider,
+        review_model=reviewer,
+        limits=VisualLimits(max_images=len(ids)),
+        cinematic_refine=True,
+    )
+    assert result.report["scene_continuity_fallbacks"] == [ids[0]]
+    assert [r.asset_id for r in provider.calls] == ids
+    assert result.report["status"] == "ready_for_review"
+    assert provider.calls[0].prompt.startswith(p["asset_directions"][0]["image_prompt"])

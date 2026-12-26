@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, canonical_bytes, sha256
 from backend.providers.azure_llm import LanguageModel, Message, Usage
 
-PROMPT_VERSION = "tao-m6-visual-director-v1"
+PROMPT_VERSION = "tao-m6-visual-director-v2"
 SCHEMA = json.loads((DOCS / "visual_direction.schema.json").read_text(encoding="utf-8"))
 PROMPT = (DOCS / "03_VISUAL_DIRECTOR_PROMPT.md").read_text(encoding="utf-8")
 STYLE = (DOCS / "M4_Director_Style_Guide.md").read_text(encoding="utf-8")

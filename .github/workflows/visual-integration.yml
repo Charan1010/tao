@@ -39,21 +39,21 @@ on:
       review_mode:
         description: "Human contact sheet, LLM image review, or bounded LLM repair"
         type: choice
-        default: human
+        default: llm_repair
         options: [human, llm, llm_repair]
       max_images:
         description: "Maximum NEW image submissions across both episodes (13 base; increase for repairs)"
         type: number
-        default: 13
+        default: 17
         required: true
       resume_m6_run_id:
         description: "Optional prior M6 artifact run to reuse direction and existing images"
         default: ""
         required: false
       cinematic_refine:
-        description: "Optional sequence-level continuity and timed close-up refinement (requires prior M6)"
+        description: "Cinematic one-run generation, continuity review and timed close-ups (prior M6 optional)"
         type: boolean
-        default: false
+        default: true
       allow_paid_calls:
         description: "Type YES for billed LLM/image calls; blank for fixture"
         required: false
@@ -107,8 +107,8 @@ jobs:
               exit 1
             fi
           fi
-          if [[ "$CINEMATIC_REFINE" == true && ( "$INPUT_MODE" != "artifact" || -z "$RESUME_M6_RUN_ID" || -z "$M5_RUN_ID" || "$DIRECTOR_MODE" != llm || "$REVIEW_MODE" == human ) ]]; then
-            echo "Cinematic refinement requires prior M6, M5 timing, LLM direction and review."; exit 1
+          if [[ "$CINEMATIC_REFINE" == true && "$INPUT_MODE" == artifact && ( -z "$M5_RUN_ID" || "$DIRECTOR_MODE" != llm || "$REVIEW_MODE" == human ) ]]; then
+            echo "Cinematic generation requires M5 timing, LLM direction and review; prior M6 is optional."; exit 1
           fi
           if [[ "$INPUT_MODE" == "artifact" ]]; then
             for v in "$M2_RUN_ID" "$M3_RUN_ID" "$M4_RUN_ID"; do

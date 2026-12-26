@@ -224,14 +224,15 @@ async def run(args: argparse.Namespace) -> int:
                 )
         mandatory_changes = {}
         if args.cinematic_refine:
-            if not resumes or args.director_mode != "llm" or args.review_mode == "human":
-                raise VisualFailed("Cinematic refinement requires a prior M6 run, LLM and review")
+            if args.director_mode != "llm" or args.review_mode == "human":
+                raise VisualFailed("Cinematic generation requires LLM direction and review")
             for context in contexts:
                 cut_candidates(context)
-                if len(resumes[context.episode_id].records) != len(context.assets):
-                    raise VisualFailed("Cinematic refinement requires complete prior base assets")
-                _, changes = enforce_anchors(context, resumes[context.episode_id].plan, [])
-                mandatory_changes[context.episode_id] = len(changes)
+                if context.episode_id in resumes:
+                    _, changes = enforce_anchors(context, resumes[context.episode_id].plan, [])
+                    mandatory_changes[context.episode_id] = sum(
+                        x["asset_id"] in resumes[context.episode_id].records for x in changes
+                    )
             if sum(mandatory_changes.values()) > args.max_images:
                 raise VisualFailed("Image budget below mandatory continuity repairs")
 

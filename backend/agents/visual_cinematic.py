@@ -16,6 +16,7 @@ from backend.agents.visual_review import image_part
 from backend.providers.azure_llm import LanguageModel, Message, Usage, strict_json_schema
 
 SEQUENCE_PROMPT = (DOCS / "08_CINEMATIC_SEQUENCE_PROMPT.md").read_text(encoding="utf-8")
+SCENE_PROMPT = (DOCS / "10_FIRST_PASS_CONTINUITY_PROMPT.md").read_text(encoding="utf-8")
 
 
 class Strict(BaseModel):
@@ -169,11 +170,17 @@ def enforce_anchors(
     rows = modified["asset_directions"]
     expected = [r["asset_id"] for r in rows]
     fixes = {r.asset_id: r for r in repairs}
+    # A director may nominate a visually ideal later hero frame. Generation is
+    # sequential: anchor from the earliest consuming asset instead.
+    for anchor in modified["episode_look"]["continuity_anchors"]:
+        if anchor["kind"] in {"person", "location", "object"}:
+            anchor["anchor_asset_id"] = min(anchor["applies_to_asset_ids"], key=expected.index)
     changes = []
     for row in rows:
         aid = row["asset_id"]
         before = copy.deepcopy(row)
         refs = list(row["references"])
+        mandatory: list[dict] = []
         for anchor in modified["episode_look"]["continuity_anchors"]:
             anchor_id, kind = anchor["anchor_asset_id"], anchor["kind"]
             if (
@@ -185,12 +192,13 @@ def enforce_anchors(
             role = "identity" if kind == "person" else kind
             if expected.index(anchor_id) >= expected.index(aid):
                 raise VisualFailed("Cinematic references require an earlier canonical anchor")
-            if any(r["asset_id"] == anchor_id for r in refs):
-                # Prior image already conditioned by the canonical anchor. Preserve its
-                # accepted bytes unless another material issue calls for a repair.
+            if any(r["asset_id"] == anchor_id for r in mandatory):
                 continue
-            refs = [r for r in refs if r["role"] != role]
-            refs.append(
+            existing = next((r for r in refs if r["asset_id"] == anchor_id), None)
+            if existing is not None:
+                mandatory.append(existing)
+                continue
+            mandatory.append(
                 {
                     "asset_id": anchor_id,
                     "role": role,
@@ -199,8 +207,26 @@ def enforce_anchors(
                     "do not inherit unrelated pose, props or scene details.",
                 }
             )
-        if len(refs) > 2:
-            raise VisualFailed(f"{aid}: canonical anchor set exceeds two verified references")
+        # Physical FLUX limit: first preserve actual canonical identities and
+        # locations, then discretionary references. Remaining traits are in the
+        # director's episode look and prompt, never invented third input images.
+        priority = {"identity": 0, "location": 1, "object": 2, "palette": 3, "composition": 4}
+        if len(mandatory) > 2:
+            mandatory.sort(key=lambda r: priority[r["role"]])
+        if all(r in refs for r in mandatory) and len(mandatory) <= 2:
+            # Old accepted valid rows should remain byte-for-byte cacheable.
+            refs = refs[:2]
+        else:
+            reserved_ids = {r["asset_id"] for r in mandatory}
+            reserved_roles = {r["role"] for r in mandatory}
+            refs = (
+                mandatory
+                + [
+                    r
+                    for r in refs
+                    if r["asset_id"] not in reserved_ids and r["role"] not in reserved_roles
+                ]
+            )[:2]
         row["references"] = refs
         if aid in fixes:
             row["image_prompt"] = fixes[aid].revised_image_prompt
@@ -336,3 +362,168 @@ async def assess_sequence(
             },
         ]
     return AssessmentResult(None, attempts, usage)
+
+
+class PreviousReference(Strict):
+    asset_id: str
+    role: Literal["identity", "location", "palette", "composition", "object"]
+    preserve: str = Field(min_length=1, max_length=160)
+    change: str = Field(min_length=1, max_length=160)
+
+
+class SceneDirection(Strict):
+    asset_id: str
+    image_prompt: str = Field(min_length=10, max_length=1600)
+    previous_reference: PreviousReference | None
+    bridge_reason: str = Field(min_length=1, max_length=500)
+
+
+def scene_context(
+    context: VisualContext, plan: dict, aid: str, images: dict[str, bytes]
+) -> tuple[dict, list[str]]:
+    """Ordered consuming shots and adjacent cue intent, plus actual available predecessor."""
+    shots = context.shots
+    neighbors = []
+    predecessors: list[str] = []
+    for index, shot in enumerate(shots):
+        if shot["asset_id"] != aid:
+            continue
+        neighbors.append(
+            {
+                "previous": shots[index - 1] if index else None,
+                "current": shot,
+                "next": shots[index + 1] if index + 1 < len(shots) else None,
+            }
+        )
+        # A programmatic reading card may separate two generated scenes. Keep its
+        # intent in the shot window, but use the preceding actual still if available.
+        before = next(
+            (s["asset_id"] for s in reversed(shots[:index]) if s["asset_id"] is not None), None
+        )
+        if before in images and before != aid and before not in predecessors:
+            predecessors.append(before)
+    row = next(r for r in plan["asset_directions"] if r["asset_id"] == aid)
+    relevant = {aid}
+    for window in neighbors:
+        relevant.update(s["asset_id"] for s in window.values() if s and s["asset_id"])
+    evidence_ids = {
+        evidence_id
+        for direction in plan["asset_directions"]
+        if direction["asset_id"] in relevant
+        for evidence_id in direction["evidence_ids"]
+    }
+    # The plan includes all later intended scenes; no future image is fabricated.
+    payload = {
+        "episode": context.payload["episode"],
+        "episode_look": plan["episode_look"],
+        "sequence_plan": plan["asset_directions"],
+        "ordered_shots": shots,
+        "current_asset": row,
+        "adjacent_shots": neighbors,
+        "actual_previous_image_ids": predecessors,
+        "existing_references": row["references"],
+        "audio": context.payload["optional_audio"],
+        "treatment": context.payload["treatment"],
+        "beats": context.payload["beats"],
+        "units": context.payload["units"],
+        "research": {
+            "coverage": context.payload["research"]["coverage"],
+            "evidence": {
+                i: context.payload["research"]["evidence_registry"][i] for i in sorted(evidence_ids)
+            },
+        },
+    }
+    return payload, predecessors
+
+
+async def refine_scene_before_generation(
+    context: VisualContext,
+    plan: dict,
+    aid: str,
+    images: dict[str, bytes],
+    llm: LanguageModel,
+) -> tuple[dict | None, list[dict], Usage]:
+    """One bounded scene adaptation with actual previous-image vision before FLUX."""
+    payload, predecessors = scene_context(context, plan, aid, images)
+    row = payload["current_asset"]
+    supplied = list(dict.fromkeys(predecessors + [r["asset_id"] for r in row["references"]]))
+    content = [{"type": "text", "text": canonical_bytes(payload).decode()}]
+    for previous_id in supplied:
+        if previous_id in images:
+            content.extend(
+                [
+                    {"type": "text", "text": "Actual earlier selected image " + previous_id},
+                    image_part(images[previous_id]),
+                ]
+            )
+    messages: list[Message] = [
+        {"role": "system", "content": SCENE_PROMPT},
+        {"role": "user", "content": content},
+    ]
+    attempts: list[dict] = []
+    usage = Usage()
+    for _ in range(2):
+        try:
+            response = await llm.complete(
+                messages,
+                response_schema=("scene_continuity", strict_json_schema(SceneDirection)),
+                max_output_tokens=2000,
+            )
+        except Exception as exc:  # noqa: BLE001
+            attempts.append({"transport_error": type(exc).__name__})
+            break
+        usage.add(response.usage)
+        raw = response.content or ""
+        try:
+            direction = SceneDirection.model_validate_json(raw)
+            errors = []
+            if direction.asset_id != aid:
+                errors.append("Wrong current asset ID")
+            changed = copy.deepcopy(plan)
+            revised = next(r for r in changed["asset_directions"] if r["asset_id"] == aid)
+            ref = direction.previous_reference
+            if ref is not None:
+                if (
+                    ref.asset_id not in predecessors
+                    or ref.asset_id in {r["asset_id"] for r in revised["references"]}
+                    or len(revised["references"]) >= 2
+                ):
+                    errors.append(
+                        "Additional reference must be an available unique previous still "
+                        "within the two-reference limit"
+                    )
+                elif ref.role in {"identity", "location", "object"} and not any(
+                    anchor["kind"] == ("person" if ref.role == "identity" else ref.role)
+                    and {aid, ref.asset_id} <= set(anchor["applies_to_asset_ids"])
+                    for anchor in changed["episode_look"]["continuity_anchors"]
+                ):
+                    errors.append(
+                        "Identity/location/object reference needs a declared shared anchor"
+                    )
+                else:
+                    revised["references"].append(ref.model_dump())
+            revised["image_prompt"] = reference_prompt(
+                direction.image_prompt, revised["references"]
+            )
+            validation, missing = validate_direction(changed, context)
+            errors.extend(validation)
+            if missing:
+                errors.append("Missing direction rows")
+            if not errors:
+                attempts.append(
+                    {"response": raw, "errors": [], "actual_previous_image_ids": predecessors}
+                )
+                return changed, attempts, usage
+        except ValidationError as exc:
+            errors = [str(e["loc"]) + ": " + e["msg"] for e in exc.errors(include_input=False)]
+        attempts.append(
+            {"response": raw, "errors": errors, "actual_previous_image_ids": predecessors}
+        )
+        messages += [
+            {"role": "assistant", "content": raw},
+            {
+                "role": "user",
+                "content": "Correct only the same current asset. " + "; ".join(errors),
+            },
+        ]
+    return None, attempts, usage

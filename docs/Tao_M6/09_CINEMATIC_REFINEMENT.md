@@ -1,10 +1,23 @@
-# Optional M6 cinematic refinement (before M7)
-This is a second visual pass on a successful prior M6 run, not another full image generation.
+# M6 cinematic generation in one workflow (before M7)
+Fresh generation is the normal production path. The same workflow plans the full film, adapts each current shot prompt using actual earlier selected stills and intended next shots, generates once per base asset, then reviews the actual sequence and selectively repairs or inserts only within the existing image budget. Optional prior-run resume is for recovery or comparison, not a required second workflow.
 No M2–M5 edits, no new approved M4 shot IDs or rewriting the audio.
 
-- Requires explicit live artifact mode, matching prior M6 artifact and actual M5 timing,
-  LLM director plus image reviewer, paid-call confirmation. Workflow field `cinematic_refine`
-  defaults false, so the existing baseline remains reproducible. Costs count NEW image submissions.
+- Requires explicit live artifact mode, actual M5 timing, LLM director plus image reviewer,
+  paid-call confirmation. Workflow field `cinematic_refine` defaults true; prior M6 is optional.
+  Set it false to reproduce the baseline. Costs count NEW image submissions; the default cap
+  is 17 for 13 base assets and up to four optional additional submissions.
+- The global director gives the ordered episode look and canonical anchors. Before each first
+  fresh FLUX submission, a bounded GPT direction call sees the whole plan, the immediate prior
+  and next planned shots, exact beats/research/timing, and actual selected available earlier
+  images. It adapts just the current prompt, optionally requesting an earlier reference if useful
+  and capacity permits; canonical dependencies cannot be removed. Future images do not exist yet.
+  The previous image informs palette, atmosphere, focal/screen direction and match-cut bridges
+  without forcing unrelated people or props into a new scene. If one targeted adaptation
+  remains invalid after correction, use the already validated global direction for that asset
+  and record the fallback; actual-image sequence review still runs.
+- Obvious extra limbs, duplicated bodies, impossible object contact and legible generated text
+  are quality defects, not just aesthetic scoring preferences. Bounded repair is concrete and
+  targeted; base-image budget is reserved first.
 - First sequence vision pass sees the actual ordered selected stills, M3 beat purpose and claims,
   M2 curated research, M4 shot treatment/framing/motion and M5 delivery/timing. It returns strict
   geometry/transition advice, at most two material repairs, and at most two optional close/detail
@@ -39,4 +52,6 @@ No M2–M5 edits, no new approved M4 shot IDs or rewriting the audio.
   episode sample ranges. This is not a new live creative output. No raw private artifacts
   are committed to Git.
 
-The owner selects the first live cinematic pass using the pinned successful M6 artifact.
+The owner selects cinematic mode with prior M6 blank for a fresh production-like run.
+A complete prior artifact can still be reused for targeted refinement; partial prior artifacts
+can resume missing images. No separate workflow is required.
