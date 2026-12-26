@@ -1,0 +1,271 @@
+{
+  "actual_shot_durations_seconds": [
+    17.289,
+    14.522,
+    11.111,
+    18.478,
+    15.511,
+    4.0,
+    17.044,
+    13.733,
+    12.5,
+    16.6,
+    19.467
+  ],
+  "attempts": 1,
+  "average_nonquote_shot_duration_seconds": 15.66,
+  "average_shot_duration_seconds": 14.569,
+  "canonical_total_seconds_estimate": 152.25555555555553,
+  "estimated_total_seconds_with_extra_holds": 160.256,
+  "issues": [
+    {
+      "code": "long_shot_estimate",
+      "message": "S001 estimated speech duration is long (16.9s)",
+      "severity": "warning"
+    },
+    {
+      "code": "long_nonquote_shot",
+      "message": "S001 nonquote speech duration is 16.9s; consider splitting into contiguous clause-level shots",
+      "severity": "warning"
+    },
+    {
+      "code": "long_nonquote_shot",
+      "message": "S002 nonquote speech duration is 14.2s; consider splitting into contiguous clause-level shots",
+      "severity": "warning"
+    },
+    {
+      "code": "spoken_quote_not_localized",
+      "message": "S003 quote beat B03 has spoken_quote but the selected units do not include a spoken_quote segment",
+      "severity": "warning"
+    },
+    {
+      "code": "extra_hold_exceeds_advisory",
+      "message": "S003 extra_hold_seconds=8.0 exceeds advisory 5.0s; review pacing manually",
+      "severity": "warning"
+    },
+    {
+      "code": "long_shot_estimate",
+      "message": "S004 estimated speech duration is long (17.8s)",
+      "severity": "warning"
+    },
+    {
+      "code": "long_nonquote_shot",
+      "message": "S005 nonquote speech duration is 15.1s; consider splitting into contiguous clause-level shots",
+      "severity": "warning"
+    },
+    {
+      "code": "spoken_quote_not_localized",
+      "message": "S006 quote beat B05 has spoken_quote but the selected units do not include a spoken_quote segment",
+      "severity": "warning"
+    },
+    {
+      "code": "long_shot_estimate",
+      "message": "S007 estimated speech duration is long (16.4s)",
+      "severity": "warning"
+    },
+    {
+      "code": "long_nonquote_shot",
+      "message": "S008 nonquote speech duration is 13.3s; consider splitting into contiguous clause-level shots",
+      "severity": "warning"
+    },
+    {
+      "code": "long_nonquote_shot",
+      "message": "S009 nonquote speech duration is 12.0s; consider splitting into contiguous clause-level shots",
+      "severity": "warning"
+    },
+    {
+      "code": "long_shot_estimate",
+      "message": "S010 estimated speech duration is long (16.0s)",
+      "severity": "warning"
+    },
+    {
+      "code": "long_nonquote_shot",
+      "message": "S010 nonquote speech duration is 16.0s; consider splitting into contiguous clause-level shots",
+      "severity": "warning"
+    },
+    {
+      "code": "long_shot_estimate",
+      "message": "S011 estimated speech duration is long (18.7s)",
+      "severity": "warning"
+    },
+    {
+      "code": "long_nonquote_shot",
+      "message": "S011 nonquote speech duration is 18.7s; consider splitting into contiguous clause-level shots",
+      "severity": "warning"
+    },
+    {
+      "code": "quote_overlay_repeated",
+      "message": "beat B03 quote reveal appears 2 times; verify repetition is intentional",
+      "severity": "warning"
+    },
+    {
+      "code": "quote_overlay_repeated",
+      "message": "beat B05 quote reveal appears 2 times; verify repetition is intentional",
+      "severity": "warning"
+    },
+    {
+      "code": "sparse_shot_plan",
+      "message": "shot plan may be sparse for 152.3s (shots=11, avg speech=13.4s)",
+      "severity": "warning"
+    },
+    {
+      "code": "asset_prompt_requests_legible_text",
+      "message": "A002 image_prompt appears to request rendered writing/text; keep artwork text-free and rely on hydrated verse overlays",
+      "severity": "warning"
+    }
+  ],
+  "llm_usage": {
+    "calls": 1,
+    "input_tokens": 8435,
+    "output_tokens": 2181
+  },
+  "model": "gpt-4.1-mini",
+  "profile": {
+    "aspect_ratio": "9:16",
+    "height": 1920,
+    "max_short_duration_seconds": 180,
+    "width": 1080
+  },
+  "prompt_version": "tao-m4-director-runtime-prompt-v1",
+  "proposed_extra_hold_seconds": 8.0,
+  "provider": "azure",
+  "run_metadata": {
+    "aspect_ratio": "9:16",
+    "elapsed_seconds": 11.560916087999999,
+    "episode_family": "katha",
+    "m3_artifact_name": "azure-m3-scriptwriter-runs-51839237702",
+    "m3_run_id": "51839237702",
+    "mode": "live-provider",
+    "provider": "azure"
+  },
+  "schema_version": "1",
+  "script_editorial_notes": "This 90-second essay uses primarily the two key Katha Upanishad verses E01, E02 for main exposition, with supplementary insight from related verses on transient pleasures E03-E05. It introduces the Sanskrit terms cautiously, provides clear reflective narration for beginners, and balances textual quotes with interpretation and modern relatable framing.",
+  "script_open_gaps": [],
+  "script_readiness": "draft_for_review",
+  "shot_count": 11,
+  "source": {
+    "advisory_nonquote_shot_seconds": {
+      "target_max": 8.0,
+      "target_min": 5.0
+    },
+    "advisory_shot_budget": {
+      "max_shots": 30,
+      "min_shots": 19,
+      "target_shots": 23
+    },
+    "m3_artifact_name": "azure-m3-scriptwriter-runs-51839237702",
+    "m3_artifact_path": "/home/runner/work/tao/tao/m3-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001/attempts/script-01",
+    "m3_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+    "m3_revision": 1,
+    "m3_run_id": "51839237702",
+    "mode": "m3_artifact",
+    "script_central_question": "In Katha Upanishad, what is the difference between the good and the pleasant?",
+    "script_context_provenance": {
+      "effective_target_seconds": 90,
+      "episode_id": "",
+      "promoted_evidence_loci": [
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "promoted_supplementary_evidence_ids": [
+        "E03",
+        "E04",
+        "E05"
+      ],
+      "prompt_version": "tao-m3-runtime-prompt-90s-v1",
+      "revalidated_evidence_ids": [
+        "E01",
+        "E02"
+      ],
+      "revalidation_failures": [],
+      "revalidation_rejected_evidence": [],
+      "selected_evidence_loci": [
+        "up:katha.1.2.1",
+        "up:katha.1.2.2",
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "source_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+      "source_evidence_key": "attempts/research-01/evidence.json",
+      "source_receipt_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ],
+      "source_receipts_index_key": "attempts/research-01/mcp_receipts_index.json",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "source_target_seconds": 75
+    },
+    "script_editorial_notes": "This 90-second essay uses primarily the two key Katha Upanishad verses E01, E02 for main exposition, with supplementary insight from related verses on transient pleasures E03-E05. It introduces the Sanskrit terms cautiously, provides clear reflective narration for beginners, and balances textual quotes with interpretation and modern relatable framing.",
+    "script_open_gaps": [],
+    "script_readiness": "draft_for_review",
+    "script_report_provenance": {
+      "effective_target_seconds": 90,
+      "episode_id": "",
+      "promoted_evidence_loci": [
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "promoted_supplementary_evidence_ids": [
+        "E03",
+        "E04",
+        "E05"
+      ],
+      "prompt_version": "tao-m3-runtime-prompt-90s-v1",
+      "revalidated_evidence_ids": [
+        "E01",
+        "E02"
+      ],
+      "revalidation_failures": [],
+      "revalidation_rejected_evidence": [],
+      "selected_evidence_loci": [
+        "up:katha.1.2.1",
+        "up:katha.1.2.2",
+        "up:katha.1.1.23",
+        "up:katha.1.1.26",
+        "up:katha.1.1.27"
+      ],
+      "source_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+      "source_evidence_key": "attempts/research-01/evidence.json",
+      "source_receipt_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ],
+      "source_receipts_index_key": "attempts/research-01/mcp_receipts_index.json",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "source_target_seconds": 75
+    },
+    "script_report_run_metadata": {
+      "elapsed_seconds": 10.725746188000002,
+      "fixture": null,
+      "mode": "live-provider",
+      "provider": "azure",
+      "source_episode_id": "32c49301-caa4-4a89-a1fb-1494fb999312",
+      "source_research_revision_dir": "/home/runner/work/tao/tao/m2-input/artifacts/32c49301-caa4-4a89-a1fb-1494fb999312/revisions/0001",
+      "source_run": "https://github.com/Charan1010/tao/actions/runs/51771934367",
+      "target_seconds": 90
+    },
+    "script_schema_version": "1",
+    "script_target_seconds": 90,
+    "script_title": "The Choice Between the Good and the Pleasant in Katha Upanishad",
+    "source_script_sha256": "436f52f0d0a4bb16a5badff253b2a22a46713b712582eacb8090c75a0254c240"
+  },
+  "unique_asset_count": 7,
+  "written_at": "2026-12-25T22:57:33+00:00"
+}

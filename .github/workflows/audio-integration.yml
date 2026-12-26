@@ -1,0 +1,145 @@
+name: M5 audio integration (manual, paid)
+
+on:
+  workflow_dispatch:
+    inputs:
+      input_mode:
+        description: "Input source: m4_artifact (live handoff) or fixture_offline"
+        required: true
+        default: "m4_artifact"
+      m4_run_id:
+        description: "Completed M4 workflow run ID to consume"
+        required: false
+        default: "51860709263"
+      m4_artifact_name:
+        description: "Optional explicit M4 artifact name; leave empty to infer azure-m4-storyboard-runs-{m4_run_id}"
+        required: false
+        default: ""
+      episode_selection:
+        description: "Episodes to run (gita, katha, both)"
+        required: true
+        default: "both"
+      voice:
+        description: "Azure Speech voice name (optional override)"
+        required: false
+        default: ""
+      director_mode:
+        description: "Direction mode (deterministic or llm). Current implementation uses deterministic."
+        required: true
+        default: "deterministic"
+      allow_paid_calls:
+        description: "Type YES to authorize billed calls"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  audio-live:
+    if: ${{ inputs.input_mode == 'm4_artifact' && inputs.allow_paid_calls == 'YES' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
+      AZURE_SPEECH_REGION: ${{ vars.AZURE_SPEECH_REGION }}
+      AZURE_SPEECH_VOICE: ${{ inputs.voice != '' && inputs.voice || vars.AZURE_SPEECH_VOICE }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Validate paid live mode inputs
+        run: |
+          if [ -z "${{ inputs.m4_run_id }}" ]; then
+            echo "m4_run_id is required when input_mode=m4_artifact."
+            exit 1
+          fi
+          if [ "${{ inputs.director_mode }}" != "deterministic" ] && [ "${{ inputs.director_mode }}" != "llm" ]; then
+            echo "director_mode must be deterministic or llm."
+            exit 1
+          fi
+          if [ -z "$AZURE_SPEECH_KEY" ] || [ -z "$AZURE_SPEECH_REGION" ]; then
+            echo "AZURE_SPEECH_KEY and AZURE_SPEECH_REGION are required."
+            exit 1
+          fi
+      - name: Resolve M4 artifact name
+        id: artifact_name
+        run: |
+          if [ -n "${{ inputs.m4_artifact_name }}" ]; then
+            echo "name=${{ inputs.m4_artifact_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=azure-m4-storyboard-runs-${{ inputs.m4_run_id }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download selected M4 artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ steps.artifact_name.outputs.name }}
+          run-id: ${{ inputs.m4_run_id }}
+          github-token: ${{ github.token }}
+          path: m4-input
+      - name: Validate downloaded M4 payload
+        run: |
+          count=$(find m4-input/artifacts -path '*/attempts/storyboard-01/storyboard.json' | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "No M4 storyboard snapshots found in downloaded artifact."
+            exit 1
+          fi
+      - name: Run M5 narration synthesis (live Azure Speech)
+        run: |
+          mkdir -p runs
+          uv run python scripts/demo_audio.py \
+            --input-mode artifact \
+            --snapshot-root m4-input \
+            --m4-run-id "${{ inputs.m4_run_id }}" \
+            --episode-selection "${{ inputs.episode_selection }}" \
+            --director-mode "${{ inputs.director_mode }}" \
+            --voice "${AZURE_SPEECH_VOICE:-en-IN-NeerjaNeural}" \
+            --live \
+            --authorize-paid-calls \
+            --out-dir runs
+      - name: Upload M5 run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: azure-m5-audio-runs-${{ github.run_id }}
+          path: |
+            runs/m5_audio_run_summary.json
+            runs/index.jsonl
+            runs/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  audio-offline-fixture:
+    if: ${{ inputs.input_mode == 'fixture_offline' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Run explicit offline fixture mode
+        run: |
+          mkdir -p runs
+          uv run python scripts/demo_audio.py \
+            --input-mode fixture \
+            --episode-selection "${{ inputs.episode_selection }}" \
+            --director-mode "${{ inputs.director_mode }}" \
+            --voice "${{ inputs.voice != '' && inputs.voice || 'en-IN-NeerjaNeural' }}" \
+            --out-dir runs
+      - name: Upload M5 run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scripted-m5-audio-runs-${{ github.run_id }}
+          path: |
+            runs/m5_audio_run_summary.json
+            runs/index.jsonl
+            runs/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14
