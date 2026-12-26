@@ -13,6 +13,7 @@ dependencies = [
     "httpx2>=2.18",
     "openai>=1.0",
     "azure-cognitiveservices-speech>=1.43",
+    "pillow>=11.0",
 ]
 
 [dependency-groups]

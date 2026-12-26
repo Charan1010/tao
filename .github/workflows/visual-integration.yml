@@ -1,0 +1,180 @@
+name: M6 visual integration (manual, paid)
+
+on:
+  workflow_dispatch:
+    inputs:
+      input_mode:
+        description: "Artifact live, fixture offline, or one paid image smoke"
+        type: choice
+        default: artifact
+        options: [artifact, fixture, smoke]
+        required: true
+      m2_run_id:
+        description: "Pinned Azure M2 research run"
+        default: "51771934367"
+        required: true
+      m3_run_id:
+        description: "Pinned Azure M3 scriptwriter run"
+        default: "51839237702"
+        required: true
+      m4_run_id:
+        description: "Pinned Azure M4 storyboard run"
+        default: "51860709263"
+        required: true
+      m5_run_id:
+        description: "Optional accepted Azure M5 timing run (blank = no measured hints)"
+        default: "51999856065"
+        required: false
+      episode_selection:
+        description: "Episodes to generate"
+        type: choice
+        default: both
+        options: [both, gita, katha]
+        required: true
+      director_mode:
+        description: "LLM visual director or direct M4 prompt baseline"
+        type: choice
+        default: llm
+        options: [llm, deterministic]
+      review_mode:
+        description: "Human contact sheet, LLM image review, or bounded LLM repair"
+        type: choice
+        default: human
+        options: [human, llm, llm_repair]
+      max_images:
+        description: "Maximum image submissions across both episodes (13 base; increase for repairs)"
+        type: number
+        default: 13
+        required: true
+      allow_paid_calls:
+        description: "Type YES for billed LLM/image calls; blank for fixture"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  visual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      INPUT_MODE: ${{ inputs.input_mode }}
+      M2_RUN_ID: ${{ inputs.m2_run_id }}
+      M3_RUN_ID: ${{ inputs.m3_run_id }}
+      M4_RUN_ID: ${{ inputs.m4_run_id }}
+      M5_RUN_ID: ${{ inputs.m5_run_id }}
+      EPISODE_SELECTION: ${{ inputs.episode_selection }}
+      DIRECTOR_MODE: ${{ inputs.director_mode }}
+      REVIEW_MODE: ${{ inputs.review_mode }}
+      MAX_IMAGES: ${{ inputs.max_images }}
+      ALLOW_PAID: ${{ inputs.allow_paid_calls }}
+      AZURE_FLUX_URL: ${{ vars.AZURE_FLUX_URL }}
+      AZURE_FLUX_DEPLOYMENT: ${{ vars.AZURE_FLUX_DEPLOYMENT || 'FLUX.2-pro' }}
+      AZURE_FLUX_API_KEY: ${{ secrets.AZURE_FLUX_API_KEY }}
+      AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+      AZURE_OPENAI_DEPLOYMENT: ${{ vars.AZURE_OPENAI_DEPLOYMENT || 'gpt-4.1-mini' }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Preflight authorization and inputs
+        shell: bash
+        run: |
+          mkdir -p runs
+          if [[ "$INPUT_MODE" != "fixture" ]]; then
+            if [[ "$ALLOW_PAID" != YES ]]; then
+              echo "Explicit YES authorization is required." >&2
+              exit 1
+            fi
+            if [[ -z "$AZURE_FLUX_URL" || -z "$AZURE_FLUX_API_KEY" ]]; then
+              echo "AZURE_FLUX_URL and AZURE_FLUX_API_KEY are required." >&2
+              exit 1
+            fi
+          fi
+          if [[ "$INPUT_MODE" == "artifact" ]]; then
+            for v in "$M2_RUN_ID" "$M3_RUN_ID" "$M4_RUN_ID"; do
+              [[ "$v" =~ ^[0-9]+$ ]] || { echo "Numeric source run ID required."; exit 1; }
+            done
+            if [[ -n "$M5_RUN_ID" && ! "$M5_RUN_ID" =~ ^[0-9]+$ ]]; then
+              echo "Invalid optional M5 run ID"; exit 1
+            fi
+            if [[ "$DIRECTOR_MODE" == llm || "$REVIEW_MODE" != human ]]; then
+              if [[ -z "$AZURE_OPENAI_BASE_URL" || -z "$AZURE_OPENAI_API_KEY" ]]; then
+                echo "Azure LLM endpoint and key required."; exit 1
+              fi
+            fi
+            if [[ "$REVIEW_MODE" == llm_repair && "$DIRECTOR_MODE" != llm ]]; then
+              echo "Quality repair requires LLM direction."; exit 1
+            fi
+          fi
+      - name: Download pinned M2 artifact
+        if: inputs.input_mode == 'artifact'
+        uses: actions/download-artifact@v5
+        with:
+          name: azure-live-runs-${{ inputs.m2_run_id }}
+          run-id: ${{ inputs.m2_run_id }}
+          github-token: ${{ github.token }}
+          path: m2-input
+      - name: Download pinned M3 artifact
+        if: inputs.input_mode == 'artifact'
+        uses: actions/download-artifact@v5
+        with:
+          name: azure-m3-scriptwriter-runs-${{ inputs.m3_run_id }}
+          run-id: ${{ inputs.m3_run_id }}
+          github-token: ${{ github.token }}
+          path: m3-input
+      - name: Download pinned M4 artifact
+        if: inputs.input_mode == 'artifact'
+        uses: actions/download-artifact@v5
+        with:
+          name: azure-m4-storyboard-runs-${{ inputs.m4_run_id }}
+          run-id: ${{ inputs.m4_run_id }}
+          github-token: ${{ github.token }}
+          path: m4-input
+      - name: Download optional pinned M5 artifact
+        if: inputs.input_mode == 'artifact' && inputs.m5_run_id != ''
+        uses: actions/download-artifact@v5
+        with:
+          name: azure-m5-audio-runs-${{ inputs.m5_run_id }}
+          run-id: ${{ inputs.m5_run_id }}
+          github-token: ${{ github.token }}
+          path: m5-input
+      - name: Run one paid FLUX smoke
+        if: inputs.input_mode == 'smoke'
+        run: |
+          uv run python scripts/demo_visual.py --input-mode smoke --authorize-paid-calls --out-dir runs
+      - name: Run M6 visual generation with pinned artifacts
+        if: inputs.input_mode == 'artifact'
+        shell: bash
+        run: |
+          extra=()
+          if [[ -n "$M5_RUN_ID" ]]; then
+            extra+=(--m5-snapshot-root m5-input --m5-run-id "$M5_RUN_ID")
+          fi
+          uv run python scripts/demo_visual.py --input-mode artifact \
+            --m2-snapshot-root m2-input --m2-run-id "$M2_RUN_ID" \
+            --m3-snapshot-root m3-input --m3-run-id "$M3_RUN_ID" \
+            --m4-snapshot-root m4-input --m4-run-id "$M4_RUN_ID" \
+            --episode-selection "$EPISODE_SELECTION" --director-mode "$DIRECTOR_MODE" \
+            --review-mode "$REVIEW_MODE" --llm azure --max-images "$MAX_IMAGES" \
+            "${extra[@]}" --authorize-paid-calls --out-dir runs
+      - name: Run M6 zero-network fixture
+        if: inputs.input_mode == 'fixture'
+        run: |
+          uv run python scripts/demo_visual.py --input-mode fixture \
+            --episode-selection "$EPISODE_SELECTION" --director-mode "$DIRECTOR_MODE" \
+            --llm scripted --review-mode human --max-images "$MAX_IMAGES" --out-dir runs
+      - name: Upload M6 output, diagnostics and contact sheets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m6-${{ inputs.input_mode }}-visual-runs-${{ github.run_id }}
+          path: runs/**
+          if-no-files-found: warn
+          retention-days: 14

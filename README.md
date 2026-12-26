@@ -16,8 +16,9 @@ change to the original design).
 | M2 follow-up — planner/research redesign, semantic catalog, provider-neutral LLM (Azure/Ollama/Groq/xAI) | Done, tested offline |
 | M3 — scriptwriter (curation, grounded beat draft, quote hydration, report persistence) | Done, fixture-validated offline |
 | M4 — storyboard planner (director draft + deterministic validation/hydration + artifacts) | Implemented and fixture-validated offline; manual paid Azure workflow ready |
-| M5 — narration context, expressive direction, SSML + measured timeline contract | Implemented offline with fixture validation; manual live Azure audition still opt-in |
-| M6–M9 | Not started. No Azure resources exist; no paid calls have been made. |
+| M5 — narration context, LLM expressive direction, SSML + measured timeline contract | Live phrase-level Neerja accepted (run 51999856065) |
+| M6 — visual director, FLUX still-image generation, references, review and asset manifest | Offline fixture validated; explicit paid workflow provided; creative live audition pending |
+| M7–M9 | Not started. |
 
 ## Prerequisites (Windows PowerShell)
 
@@ -130,3 +131,18 @@ Manual paid CI:
 - Run **LLM integration (manual, paid)** with `authorize_paid_calls=YES` for live M2 checks.
 - Run **M3 scriptwriter integration (manual, paid)** to produce M3 script snapshots from an explicit M2 run.
 - Run **M4 storyboard integration (manual, paid)** with `allow_paid_calls=YES` and explicit `m3_run_id` to consume selected M3 snapshots and produce storyboard artifacts.
+
+### M6 visual generation
+
+See [the M6 implementation and reference package](docs/Tao_M6/00_START_HERE.md) and
+[actual CLI/run notes](docs/Tao_M6/07_IMPLEMENTED_M6.md).
+
+```powershell
+uv run python scripts/demo_visual.py --input-mode fixture --episode-selection both --director-mode llm --llm scripted
+```
+
+Manual paid workflow **M6 visual integration (manual, paid)** consumes explicit M2/M3/M4
+snapshots and optional exact M5 timing snapshot; use `allow_paid_calls=YES` only when desired.
+Set existing `AZURE_FLUX_URL`, `AZURE_FLUX_DEPLOYMENT` variables and `AZURE_FLUX_API_KEY` secret.
+The separate smoke mode calls FLUX once. M6 distinguishes technical readiness from human
+approval. No video rendering, generated text, audio or automatic publishing in M6.

@@ -1,0 +1,440 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tao M6 proposed visual direction",
+  "description": "Cross-record validation in Python is mandatory. This schema is a design contract, not provider request JSON.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": [
+        "1"
+      ]
+    },
+    "episode_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^[0-9a-f-]{36}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "episode_look": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "visual_medium": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "palette": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "lighting_progression": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "composition_language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "motifs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "minItems": 0,
+          "maxItems": 12
+        },
+        "continuity_anchors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "continuity_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "person",
+                  "location",
+                  "object",
+                  "palette"
+                ]
+              },
+              "stable_traits": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 800
+              },
+              "anchor_asset_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4,
+                "pattern": "^A[0-9]{3}$"
+              },
+              "applies_to_asset_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4,
+                  "pattern": "^A[0-9]{3}$"
+                },
+                "minItems": 1,
+                "maxItems": 48
+              }
+            },
+            "required": [
+              "continuity_id",
+              "kind",
+              "stable_traits",
+              "anchor_asset_id",
+              "applies_to_asset_ids"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 24
+        },
+        "creative_note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800
+        }
+      },
+      "required": [
+        "visual_medium",
+        "palette",
+        "lighting_progression",
+        "composition_language",
+        "motifs",
+        "continuity_anchors",
+        "creative_note"
+      ]
+    },
+    "asset_directions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4,
+            "pattern": "^A[0-9]{3}$"
+          },
+          "shot_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4,
+              "pattern": "^S[0-9]{3}$"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "beat_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 3,
+              "pattern": "^B[0-9]{2}$"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16,
+              "pattern": "^(M2:|M3:)E[0-9]{2,3}$"
+            },
+            "minItems": 0,
+            "maxItems": 128
+          },
+          "source_field_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "minItems": 1,
+            "maxItems": 40
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "subject_action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600
+          },
+          "setting": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "medium": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "palette": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "lighting": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 350
+          },
+          "depth_texture": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 350
+          },
+          "composition": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "framing": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 400
+              },
+              "viewpoint": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "focal_x": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "focal_y": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "subject_safe_rect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "width": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "height": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ]
+              },
+              "blank_regions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "x": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "y": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "width": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "height": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ]
+                },
+                "minItems": 0,
+                "maxItems": 4
+              },
+              "motion_margin": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 400
+              }
+            },
+            "required": [
+              "framing",
+              "viewpoint",
+              "focal_x",
+              "focal_y",
+              "subject_safe_rect",
+              "blank_regions",
+              "motion_margin"
+            ]
+          },
+          "continuity_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "minItems": 0,
+            "maxItems": 12
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "asset_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4,
+                  "pattern": "^A[0-9]{3}$"
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "identity",
+                    "location",
+                    "palette",
+                    "composition",
+                    "object"
+                  ]
+                },
+                "preserve": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "change": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "asset_id",
+                "role",
+                "preserve",
+                "change"
+              ]
+            },
+            "minItems": 0,
+            "maxItems": 2
+          },
+          "image_prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 3000
+          },
+          "generation_preset": {
+            "type": "string",
+            "enum": [
+              "standard"
+            ]
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800
+          },
+          "risk_flags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 250
+            },
+            "minItems": 0,
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "asset_id",
+          "shot_ids",
+          "beat_ids",
+          "evidence_ids",
+          "source_field_paths",
+          "purpose",
+          "subject_action",
+          "setting",
+          "medium",
+          "palette",
+          "lighting",
+          "depth_texture",
+          "composition",
+          "continuity_ids",
+          "references",
+          "image_prompt",
+          "generation_preset",
+          "rationale",
+          "risk_flags"
+        ]
+      },
+      "minItems": 0,
+      "maxItems": 48
+    }
+  },
+  "required": [
+    "schema_version",
+    "episode_id",
+    "revision",
+    "episode_look",
+    "asset_directions"
+  ]
+}
