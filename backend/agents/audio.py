@@ -368,10 +368,13 @@ def build_audio_timeline(
 ) -> dict[str, Any]:
     starts: dict[str, int] = {}
     speech_ends: dict[str, int] = {}
+    observed_bookmark_ids: list[str] = []
+    warnings: list[str] = []
     for event in speech_events:
         if event.event_type != "bookmark" or not event.marker_id:
             continue
         marker = event.marker_id
+        observed_bookmark_ids.append(marker)
         if marker.startswith("shot:") and marker.endswith(":start"):
             shot_id = marker.split(":")[1]
             starts[shot_id] = _ticks_to_samples(event.offset_ticks, sample_rate_hz)
@@ -379,24 +382,61 @@ def build_audio_timeline(
             shot_id = marker.split(":")[1]
             speech_ends[shot_id] = _ticks_to_samples(event.offset_ticks, sample_rate_hz)
 
+    diagnostics = {
+        "observed_bookmark_ids": observed_bookmark_ids,
+        "missing_start_bookmark_shot_ids": [],
+        "missing_speech_end_bookmark_shot_ids": [],
+        "warnings": warnings,
+    }
+
     shots_out: list[dict[str, Any]] = []
     for idx, shot in enumerate(context.shot_plans):
         shot_id = shot["shot_id"]
-        start_sample = starts.get(shot_id)
-        if start_sample is None:
-            raise AudioFailed(f"Missing required start bookmark for shot {shot_id}")
+        start_marker_sample = starts.get(shot_id)
+        if start_marker_sample is None:
+            diagnostics["missing_start_bookmark_shot_ids"].append(shot_id)
+            raise AudioFailed(
+                f"Missing required start bookmark for shot {shot_id}",
+                diagnostics=diagnostics,
+            )
+        start_sample = 0 if idx == 0 else start_marker_sample
+        if idx == 0 and start_marker_sample > 0:
+            warnings.append(
+                f"Leading silence attached to {shot_id}: first measured start marker at sample "
+                f"{start_marker_sample}"
+            )
         speech_end_sample = speech_ends.get(shot_id)
         if speech_end_sample is None:
-            raise AudioFailed(f"Missing required speech_end bookmark for shot {shot_id}")
+            diagnostics["missing_speech_end_bookmark_shot_ids"].append(shot_id)
+            warnings.append(
+                f"Missing optional speech_end bookmark for shot {shot_id}; timing left unknown for "
+                "its units"
+            )
         if idx + 1 < len(context.shot_plans):
             next_id = context.shot_plans[idx + 1]["shot_id"]
             end_sample = starts.get(next_id)
             if end_sample is None:
-                raise AudioFailed(f"Missing required start bookmark for shot {next_id}")
+                diagnostics["missing_start_bookmark_shot_ids"].append(next_id)
+                raise AudioFailed(
+                    f"Missing required start bookmark for shot {next_id}",
+                    diagnostics=diagnostics,
+                )
         else:
             end_sample = total_samples
         if end_sample < start_sample:
-            raise AudioFailed(f"Invalid shot sample boundaries for {shot_id}")
+            raise AudioFailed(
+                f"Invalid shot sample boundaries for {shot_id}",
+                diagnostics=diagnostics,
+            )
+        if speech_end_sample is not None and (
+            speech_end_sample < start_marker_sample or speech_end_sample > end_sample
+        ):
+            warnings.append(
+                f"Ignoring unreliable speech_end bookmark for shot {shot_id}: "
+                f"{speech_end_sample} outside [{start_marker_sample}, {end_sample}]"
+            )
+            diagnostics["missing_speech_end_bookmark_shot_ids"].append(shot_id)
+            speech_end_sample = None
         shots_out.append(
             {
                 "shot_id": shot_id,
@@ -404,6 +444,7 @@ def build_audio_timeline(
                 "unit_ids": shot["unit_ids"],
                 "asset_id": None if shot.get("verse_overlay") else shot.get("asset_id"),
                 "start_sample": start_sample,
+                "start_marker_sample": start_marker_sample,
                 "speech_end_sample": speech_end_sample,
                 "end_sample": end_sample,
                 "duration_seconds": round((end_sample - start_sample) / sample_rate_hz, 6),
@@ -418,25 +459,48 @@ def build_audio_timeline(
             }
         )
     if shots_out[0]["start_sample"] != 0:
-        raise AudioFailed("Timeline must begin at sample 0")
+        raise AudioFailed("Timeline must begin at sample 0", diagnostics=diagnostics)
     if shots_out[-1]["end_sample"] != total_samples:
-        raise AudioFailed("Timeline must end at total_samples")
+        raise AudioFailed("Timeline must end at total_samples", diagnostics=diagnostics)
     for previous, current in zip(shots_out, shots_out[1:], strict=False):
         if previous["end_sample"] != current["start_sample"]:
-            raise AudioFailed("Timeline has hole/overlap between adjacent shots")
+            raise AudioFailed(
+                "Timeline has hole/overlap between adjacent shots",
+                diagnostics=diagnostics,
+            )
 
     units_out: list[dict[str, Any]] = []
     units_by_id = {str(unit["unit_id"]): unit for unit in context.storyboard_context["units"]}
     for shot in shots_out:
         unit_ids = shot["unit_ids"]
-        cursor = shot["start_sample"]
-        speech_span = max(0, shot["speech_end_sample"] - shot["start_sample"])
+        speech_start_sample = int(shot["start_marker_sample"])
+        speech_end_sample = shot["speech_end_sample"]
+        if speech_end_sample is None:
+            for unit_id in unit_ids:
+                unit = units_by_id[unit_id]
+                units_out.append(
+                    {
+                        "unit_id": unit_id,
+                        "beat_id": unit["beat_id"],
+                        "parent_segment_index": unit["parent_segment_index"],
+                        "start_char": unit["start_char"],
+                        "end_char": unit["end_char"],
+                        "text": unit["text"],
+                        "start_sample": None,
+                        "end_sample": None,
+                        "timing_source": "unknown_missing_shot_speech_end",
+                        "shot_id": shot["shot_id"],
+                    }
+                )
+            continue
+        cursor = speech_start_sample
+        speech_span = max(0, speech_end_sample - speech_start_sample)
         weight_total = sum(max(1, int(units_by_id[uid]["word_count"])) for uid in unit_ids)
         for idx, unit_id in enumerate(unit_ids):
             unit = units_by_id[unit_id]
             weight = max(1, int(unit["word_count"]))
             if idx == len(unit_ids) - 1:
-                end = shot["speech_end_sample"]
+                end = speech_end_sample
             else:
                 end = cursor + int(round(speech_span * (weight / weight_total)))
             units_out.append(
@@ -480,7 +544,8 @@ def build_audio_timeline(
         "units": units_out,
         "words": [],
         "captions_available": False,
-        "warnings": [],
+        "warnings": warnings,
+        "diagnostics": diagnostics,
         "deferred_soundscape": {
             "global": context.storyboard.get("treatment", {}).get("soundscape"),
             "editorial_notes": context.storyboard.get("editorial_notes") or [],
@@ -510,16 +575,26 @@ def render_audio_markdown(
         "",
     ]
     for shot in timeline["shots"]:
+        speech_end_display = (
+            "unknown" if shot.get("speech_end_sample") is None else str(shot["speech_end_sample"])
+        )
         lines.extend(
             [
                 f"### {shot['shot_id']} · {shot['beat_id']}",
                 f"- Units: {', '.join(shot['unit_ids'])}",
                 f"- Start sample: {shot['start_sample']}",
+                f"- Speech end sample: {speech_end_display}",
                 f"- End sample: {shot['end_sample']}",
                 f"- Duration: {shot['duration_seconds']:.3f}s",
                 "",
             ]
         )
+    warnings = timeline.get("warnings") or []
+    if warnings:
+        lines.extend(["## Warnings", ""])
+        for warning in warnings:
+            lines.append(f"- {warning}")
+        lines.append("")
     return "\n".join(lines).strip() + "\n"
 
 
@@ -582,21 +657,38 @@ async def run_audio_pipeline(
             },
         ) from exc
     total_samples = _extract_wav_total_samples(output.wav_bytes)
-    timeline = build_audio_timeline(
-        context=context,
-        speech_events=output.events,
-        sample_rate_hz=output.sample_rate_hz,
-        total_samples=total_samples,
-        wav_sha256=sha256_hex(output.wav_bytes),
-        voice=voice,
-        provider=output.provider,
-    )
+    serialized_events = [row.__dict__ for row in output.events]
+    try:
+        timeline = build_audio_timeline(
+            context=context,
+            speech_events=output.events,
+            sample_rate_hz=output.sample_rate_hz,
+            total_samples=total_samples,
+            wav_sha256=sha256_hex(output.wav_bytes),
+            voice=voice,
+            provider=output.provider,
+        )
+    except AudioFailed as exc:
+        raise AudioFailed(
+            "Audio timeline validation failed",
+            partial_result={
+                "context": context.model_dump(mode="json"),
+                "direction": direction,
+                "ssml": ssml,
+                "wav_bytes": output.wav_bytes,
+                "speech_events": serialized_events,
+            },
+            diagnostics={
+                "timeline_error": str(exc),
+                "timeline_diagnostics": exc.diagnostics,
+            },
+        ) from exc
     return {
         "context": context.model_dump(mode="json"),
         "direction": direction,
         "ssml": ssml,
         "wav_bytes": output.wav_bytes,
-        "speech_events": [row.__dict__ for row in output.events],
+        "speech_events": serialized_events,
         "timeline": timeline,
     }
 
@@ -680,6 +772,8 @@ async def persist_audio_failure(
     context = partial_result.get("context")
     direction = partial_result.get("direction")
     ssml = partial_result.get("ssml")
+    wav_bytes = partial_result.get("wav_bytes")
+    speech_events = partial_result.get("speech_events")
     if isinstance(context, dict):
         context_key = revision_key(episode_id, revision, *prefix, "audio_context.json")
         await put_json(store, context_key, context)
@@ -692,6 +786,14 @@ async def persist_audio_failure(
         ssml_key = revision_key(episode_id, revision, *prefix, "narration.ssml")
         await store.put_bytes(ssml_key, ssml.encode("utf-8"), content_type="application/xml")
         keys["narration_ssml"] = ssml_key
+    if isinstance(wav_bytes, bytes):
+        wav_key = revision_key(episode_id, revision, *prefix, "narration.wav")
+        await store.put_bytes(wav_key, wav_bytes, content_type="audio/wav")
+        keys["narration_wav"] = wav_key
+    if isinstance(speech_events, list):
+        events_key = revision_key(episode_id, revision, *prefix, "speech_events.json")
+        await put_json(store, events_key, {"events": speech_events})
+        keys["speech_events"] = events_key
 
     diagnostics_key = revision_key(episode_id, revision, *prefix, "audio_diagnostics.json")
     attempts_key = revision_key(episode_id, revision, *prefix, "audio_attempts.json")
