@@ -83,7 +83,6 @@ def _sha256_text(text: str) -> str:
 
 def _compact_episode_context(context: AudioContext) -> dict[str, Any]:
     caps = context.source.get("voice_capabilities") or {}
-    research = context.director_context.get("research") or {}
     return {
         "voice": {"name": context.voice, "locale": context.locale, "capabilities": caps},
         "policy_bounds": {
@@ -101,17 +100,137 @@ def _compact_episode_context(context: AudioContext) -> dict[str, Any]:
         },
         "episode": context.director_context.get("episode") or {},
         "treatment": context.director_context.get("treatment") or {},
-        "research": {
-            "research_findings": research.get("research_findings") or [],
-            "claim_mappings": research.get("claim_mappings") or [],
-            "evidence_candidates": research.get("evidence_candidates") or [],
-            "graph_context": research.get("graph_context") or [],
-            "supplementary_context": research.get("supplementary_context") or [],
-        },
     }
 
 
-def _span_payload(context: AudioContext, direction: AudioDirection) -> list[dict[str, Any]]:
+def _research_payload(context: AudioContext) -> dict[str, Any]:
+    research = context.director_context.get("research") or {}
+    return {
+        "research_findings": research.get("research_findings") or [],
+        "claim_mappings": research.get("claim_mappings") or [],
+        "evidence_candidates": research.get("evidence_candidates") or [],
+        "graph_context": research.get("graph_context") or [],
+        "supplementary_context": research.get("supplementary_context") or [],
+    }
+
+
+def _is_reading_hold_shot(shot: Any) -> bool:
+    return bool(getattr(shot, "requested_quote_hold_ms", 0) > 0)
+
+
+def _build_structured_payload(
+    context: AudioContext, direction: AudioDirection
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    shots_by_id = {shot.shot_id: shot for shot in context.shots}
+    beats_by_id = {beat.beat_id: beat for beat in context.beats}
+    enriched_shots = {
+        str(row.get("shot_id")): row for row in (context.director_context.get("shots") or [])
+    }
+    enriched_beats = {
+        str(row.get("beat_id")): row for row in (context.director_context.get("story_beats") or [])
+    }
+    canonical_segments = list(context.canonical_spoken_sequence.get("segments") or [])
+    beat_contexts: list[dict[str, Any]] = []
+    for beat in context.beats:
+        beat_row = enriched_beats.get(beat.beat_id) or {}
+        beat_contexts.append(
+            {
+                "beat_id": beat.beat_id,
+                "beat": {
+                    "function": beat.function,
+                    "purpose": beat.purpose,
+                    "narration_kind": beat.narration_kind,
+                    "delivery": beat.delivery,
+                    "visual_family": beat.visual_family,
+                    "visual_mood": beat.visual_mood,
+                    "pause_after_ms": beat.pause_after_ms,
+                    "quote_hold_ms": beat.quote_hold_ms,
+                    "pronunciation_notes": list(beat.pronunciation_notes),
+                    "support_evidence_ids": list(beat_row.get("support_evidence_ids") or []),
+                    "claims": list(beat_row.get("claims") or []),
+                    "quote_reveal": beat_row.get("quote_reveal"),
+                    "visual_intent": beat_row.get("visual_intent") or {},
+                },
+            }
+        )
+
+    shot_contexts: list[dict[str, Any]] = []
+    for shot in context.shots:
+        shot_row = enriched_shots.get(shot.shot_id) or {}
+        shot_contexts.append(
+            {
+                "shot_id": shot.shot_id,
+                "shot": {
+                    "visual_role": shot.visual_role,
+                    "delivery": shot.delivery,
+                    "mood": shot.mood,
+                    "requested_pause_after_ms": shot.requested_pause_after_ms,
+                    "requested_quote_hold_ms": shot.requested_quote_hold_ms,
+                    "requested_extra_hold_ms": shot.requested_extra_hold_ms,
+                    "verse_overlay": shot.verse_overlay,
+                    "framing": shot_row.get("framing"),
+                    "motion": shot_row.get("motion"),
+                    "transition": shot_row.get("transition"),
+                    "hold_reason": shot_row.get("hold_reason"),
+                    "timing_estimate": shot_row.get("timing_estimate") or {},
+                    "asset": shot_row.get("asset"),
+                },
+            }
+        )
+
+    canonical_segments_payload = [
+        {
+            "index": idx,
+            "beat_id": str(segment.get("beat_id") or ""),
+            "kind": str(segment.get("kind") or ""),
+            "text": str(segment.get("text") or ""),
+        }
+        for idx, segment in enumerate(canonical_segments)
+    ]
+
+    shot_span_counts: dict[str, int] = {}
+    for span in direction.performance_spans:
+        shot_span_counts[span.shot_id] = shot_span_counts.get(span.shot_id, 0) + 1
+    shot_seen: dict[str, int] = {}
+    ordered_spans: list[dict[str, Any]] = []
+    for idx, span in enumerate(direction.performance_spans):
+        shot = shots_by_id[span.shot_id]
+        beat = beats_by_id[span.beat_id]
+        segment = (
+            canonical_segments[span.parent_segment_index]
+            if 0 <= span.parent_segment_index < len(canonical_segments)
+            else {}
+        )
+        shot_seen[span.shot_id] = shot_seen.get(span.shot_id, 0) + 1
+        is_last_in_shot = shot_seen[span.shot_id] >= shot_span_counts.get(span.shot_id, 0)
+        additional_pause_allowed = (not is_last_in_shot) and (not _is_reading_hold_shot(shot))
+        ordered_spans.append(
+            {
+                "span_id": span.span_id,
+                "shot_id": span.shot_id,
+                "beat_id": span.beat_id,
+                "unit_ids": span.unit_ids,
+                "parent_segment_index": span.parent_segment_index,
+                "start_char": span.start_char,
+                "end_char": span.end_char,
+                "kind": str(segment.get("kind") or beat.narration_kind),
+                "text": span.text,
+                "additional_pause_allowed": additional_pause_allowed,
+                "max_additional_pause_ms": 350 if additional_pause_allowed else 0,
+                "previous_span_id": (
+                    direction.performance_spans[idx - 1].span_id if idx > 0 else None
+                ),
+                "next_span_id": (
+                    direction.performance_spans[idx + 1].span_id
+                    if idx + 1 < len(direction.performance_spans)
+                    else None
+                ),
+            }
+        )
+    return beat_contexts, shot_contexts, canonical_segments_payload, ordered_spans
+
+
+def _legacy_span_payload(context: AudioContext, direction: AudioDirection) -> list[dict[str, Any]]:
     shots_by_id = {shot.shot_id: shot for shot in context.shots}
     beats_by_id = {beat.beat_id: beat for beat in context.beats}
     enriched_shots = {
@@ -132,12 +251,6 @@ def _span_payload(context: AudioContext, direction: AudioDirection) -> list[dict
             if 0 <= span.parent_segment_index < len(canonical_segments)
             else {}
         )
-        prev_text = direction.performance_spans[idx - 1].text if idx > 0 else None
-        next_text = (
-            direction.performance_spans[idx + 1].text
-            if idx + 1 < len(direction.performance_spans)
-            else None
-        )
         out.append(
             {
                 "span_id": span.span_id,
@@ -154,8 +267,12 @@ def _span_payload(context: AudioContext, direction: AudioDirection) -> list[dict
                     "kind": str(segment.get("kind") or beat.narration_kind),
                     "text": str(segment.get("text") or ""),
                 },
-                "neighbor_prev": prev_text,
-                "neighbor_next": next_text,
+                "neighbor_prev": direction.performance_spans[idx - 1].text if idx > 0 else None,
+                "neighbor_next": (
+                    direction.performance_spans[idx + 1].text
+                    if idx + 1 < len(direction.performance_spans)
+                    else None
+                ),
                 "beat": {
                     "function": beat.function,
                     "purpose": beat.purpose,
@@ -193,18 +310,42 @@ def _span_payload(context: AudioContext, direction: AudioDirection) -> list[dict
 
 def _messages(
     context: AudioContext, direction: AudioDirection, *, prompt_hash: str
-) -> list[Message]:
+) -> tuple[list[Message], dict[str, int]]:
+    beat_contexts, shot_contexts, canonical_segments, ordered_spans = _build_structured_payload(
+        context, direction
+    )
     payload = {
         "prompt_version": PROMPT_VERSION,
         "prompt_sha256": prompt_hash,
         "source_hashes": context.source_hashes,
         "episode_context": _compact_episode_context(context),
-        "ordered_spans": _span_payload(context, direction),
+        "research": _research_payload(context),
+        "beat_contexts": beat_contexts,
+        "shot_contexts": shot_contexts,
+        "canonical_segments": canonical_segments,
+        "ordered_spans": ordered_spans,
     }
-    return [
-        {"role": "system", "content": _prompt_text()},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-    ]
+    legacy_payload = {
+        "prompt_version": PROMPT_VERSION,
+        "prompt_sha256": prompt_hash,
+        "source_hashes": context.source_hashes,
+        "episode_context": {
+            **_compact_episode_context(context),
+            "research": _research_payload(context),
+        },
+        "ordered_spans": _legacy_span_payload(context, direction),
+    }
+    payload_sizes = {
+        "legacy_bytes": len(json.dumps(legacy_payload, ensure_ascii=False).encode("utf-8")),
+        "deduplicated_bytes": len(json.dumps(payload, ensure_ascii=False).encode("utf-8")),
+    }
+    return (
+        [
+            {"role": "system", "content": _prompt_text()},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ],
+        payload_sizes,
+    )
 
 
 def _cache_key(
@@ -254,6 +395,74 @@ def _repair_messages(
             ),
         },
     ]
+
+
+def _normalize_draft_payload(
+    *, payload: dict[str, Any], direction: AudioDirection, context: AudioContext
+) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    spans = payload.get("spans")
+    if not isinstance(spans, list):
+        return payload, ["spans must be an array"], []
+
+    expected_ids = [row.span_id for row in direction.performance_spans]
+    got_ids = [str(row.get("span_id")) if isinstance(row, dict) else "" for row in spans]
+    if got_ids != expected_ids:
+        return payload, ["Span IDs must exactly match immutable span IDs and order"], []
+
+    shot_span_ids: dict[str, list[str]] = {}
+    spans_by_id = {row.span_id: row for row in direction.performance_spans}
+    for row in direction.performance_spans:
+        shot_span_ids.setdefault(row.shot_id, []).append(row.span_id)
+    last_span_ids = {ids[-1] for ids in shot_span_ids.values() if ids}
+    reading_hold_shot_ids = {
+        shot.shot_id for shot in context.shots if getattr(shot, "requested_quote_hold_ms", 0) > 0
+    }
+
+    issues: list[str] = []
+    adjustments: list[dict[str, Any]] = []
+    remaining_budget = 2000
+    for row in spans:
+        if not isinstance(row, dict):
+            issues.append("Each span draft must be an object")
+            continue
+        span_id = str(row.get("span_id") or "")
+        immutable = spans_by_id.get(span_id)
+        if immutable is None:
+            issues.append(f"Unknown span_id: {span_id}")
+            continue
+        requested_pause = row.get("additional_pause_after_ms")
+        style = row.get("style")
+        styledegree = row.get("styledegree")
+        adjustment: dict[str, Any] = {"span_id": span_id, "requested_pause": requested_pause}
+        reasons: list[str] = []
+        if style is None and styledegree is not None:
+            row["styledegree"] = None
+            reasons.append("styledegree_cleared_for_null_style")
+        if isinstance(requested_pause, bool) or not isinstance(requested_pause, int):
+            issues.append(f"additional_pause_after_ms must be an integer @ {span_id}")
+            adjustment["applied_pause"] = requested_pause
+            adjustment["reasons"] = reasons or ["invalid_pause_type"]
+            adjustments.append(adjustment)
+            continue
+
+        applied_pause = max(0, min(350, requested_pause))
+        if applied_pause != requested_pause:
+            reasons.append("clamped_to_policy_range")
+        pause_allowed = (span_id not in last_span_ids) and (
+            immutable.shot_id not in reading_hold_shot_ids
+        )
+        if not pause_allowed and applied_pause > 0:
+            applied_pause = 0
+            reasons.append("pause_disallowed_for_shot_boundary_or_hold")
+        if applied_pause > remaining_budget:
+            applied_pause = max(0, remaining_budget)
+            reasons.append("clamped_to_episode_budget")
+        remaining_budget -= applied_pause
+        row["additional_pause_after_ms"] = applied_pause
+        adjustment["applied_pause"] = applied_pause
+        adjustment["reasons"] = reasons
+        adjustments.append(adjustment)
+    return payload, issues, adjustments
 
 
 def _validate_draft(
@@ -366,7 +575,7 @@ class LLMVoiceDirector:
         styles_supported = set(
             (context.source.get("voice_capabilities") or {}).get("styles") or []
         ).intersection(_STYLE_ALLOWLIST)
-        base_messages = _messages(context, base_direction, prompt_hash=prompt_hash)
+        base_messages, payload_sizes = _messages(context, base_direction, prompt_hash=prompt_hash)
         messages = list(base_messages)
         usage = Usage()
         attempts: list[dict[str, Any]] = []
@@ -397,13 +606,29 @@ class LLMVoiceDirector:
             parse_failure: str | None = None
             draft: VoiceDirectionDraft | None = None
             validation_errors: list[str] = []
+            normalization_adjustments: list[dict[str, Any]] = []
             try:
-                draft = VoiceDirectionDraft.model_validate_json(raw_content)
-                validation_errors = _validate_draft(
-                    draft=draft,
+                payload = json.loads(raw_content)
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON root must be an object")
+                (
+                    adjusted_payload,
+                    normalization_errors,
+                    normalization_adjustments,
+                ) = _normalize_draft_payload(
+                    payload=payload,
                     direction=base_direction,
-                    styles_supported=styles_supported,
+                    context=context,
                 )
+                draft = VoiceDirectionDraft.model_validate(adjusted_payload)
+                validation_errors = [
+                    *normalization_errors,
+                    *_validate_draft(
+                        draft=draft,
+                        direction=base_direction,
+                        styles_supported=styles_supported,
+                    ),
+                ]
             except Exception as exc:  # noqa: BLE001
                 parse_failure = str(exc)
                 parse_error = f"schema parse failed: {exc}"
@@ -414,6 +639,7 @@ class LLMVoiceDirector:
                     "usage": vars(response.usage),
                     "parse_failure": parse_failure,
                     "validation_errors": validation_errors,
+                    "normalization_adjustments": normalization_adjustments,
                     "raw_output": raw_content,
                 }
             )
@@ -430,6 +656,7 @@ class LLMVoiceDirector:
                     "model": model,
                     "usage": vars(usage),
                     "attempt_count": attempt,
+                    "payload_sizes": payload_sizes,
                 }
                 _DIRECTION_CACHE[cache_key] = {
                     "direction": directed.model_dump(mode="json"),
@@ -459,6 +686,7 @@ class LLMVoiceDirector:
                 "provider": provider,
                 "model": model,
                 "usage": vars(usage),
+                "payload_sizes": payload_sizes,
             },
             attempts=attempts,
         )

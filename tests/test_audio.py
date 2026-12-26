@@ -10,6 +10,7 @@ import pytest
 
 from backend.agents.audio import (
     AudioFailed,
+    _voice_capabilities,
     build_audio_direction,
     build_audio_timeline,
     compile_audio_ssml,
@@ -17,6 +18,7 @@ from backend.agents.audio import (
     prepare_audio_context,
     run_audio_pipeline,
 )
+from backend.agents.audio_director import _DIRECTION_CACHE
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.providers.azure_speech import (
     ShotSynthesisPlan,
@@ -118,6 +120,14 @@ def test_compile_audio_ssml_avoids_adjacent_shot_and_span_start_duplicates():
     direction = build_audio_direction(context)
     ssml, _ = compile_audio_ssml(context=context, direction=direction)
     assert 'mark="shot:S001:start" /><bookmark mark="span:V001:start"' not in ssml
+
+
+def test_voice_capabilities_trim_wrapped_neerja_voice():
+    exact = _voice_capabilities("en-IN-NeerjaNeural", None)
+    wrapped = _voice_capabilities("\ten-IN-NeerjaNeural  ", None)
+    assert wrapped["voice"] == "en-IN-NeerjaNeural"
+    assert set(["empathetic", "cheerful", "newscast"]).issubset(set(exact["styles"]))
+    assert wrapped["styles"] == exact["styles"]
 
 
 def test_timeline_assigns_leading_silence_to_first_shot_and_preserves_overlay():
@@ -326,26 +336,32 @@ async def test_run_audio_pipeline_uses_measured_word_events_for_captions():
 
 
 async def test_run_audio_pipeline_llm_mode_applies_scripted_direction():
+    _DIRECTION_CACHE.clear()
     payload_capture: dict[str, Any] = {}
 
     def _respond(messages, tools):  # type: ignore[no-untyped-def]
         del tools
         payload = json.loads(messages[-1]["content"])
         payload_capture["request"] = payload
+        assert "research" in payload
+        assert "beat_contexts" in payload
+        assert "shot_contexts" in payload
+        assert "canonical_segments" in payload
         rows = []
         for idx, span in enumerate(payload["ordered_spans"]):
+            requested_pause = 800 if idx < 8 else 400
             rows.append(
                 {
                     "span_id": span["span_id"],
                     "intent": "Warm human pacing for this meaning-driven line",
                     "style": "empathetic" if idx == 0 else None,
-                    "styledegree": 1.0 if idx == 0 else None,
+                    "styledegree": 1.0 if idx == 0 else (0.9 if idx == 1 else None),
                     "rate_pct": 1 if idx == 0 else 0,
                     "pitch_st": 0.2 if idx == 0 else 0.0,
                     "range_pct": 10 if idx == 0 else 6,
                     "volume_pct": 0,
                     "contour": [{"position_pct": 35, "pitch_delta_st": 0.4}] if idx == 0 else [],
-                    "additional_pause_after_ms": 0,
+                    "additional_pause_after_ms": requested_pause,
                     "reason": "Keeps emotional arc without changing text",
                 }
             )
@@ -405,20 +421,56 @@ async def test_run_audio_pipeline_llm_mode_applies_scripted_direction():
     )
     assert result["direction"]["mode"] == "llm"
     assert result["direction_report"]["mode_applied"] == "llm"
-    first_span = payload_capture["request"]["ordered_spans"][0]
-    assert first_span["kind"] == first_span["canonical_segment"]["kind"]
-    assert "support_evidence_ids" in first_span["beat"]
-    assert "claims" in first_span["beat"]
-    assert "quote_reveal" in first_span["beat"]
-    assert "pronunciation_notes" in first_span["beat"]
-    assert "framing" in first_span["shot"]
-    assert "motion" in first_span["shot"]
-    assert "transition" in first_span["shot"]
-    assert "hold_reason" in first_span["shot"]
-    assert "asset" in first_span["shot"]
+    request = payload_capture["request"]
+    first_span = request["ordered_spans"][0]
+    assert "canonical_segment" not in first_span
+    assert "neighbor_prev" not in first_span
+    assert "neighbor_next" not in first_span
+    assert "previous_span_id" in first_span
+    assert "next_span_id" in first_span
+    beat_by_id = {row["beat_id"]: row["beat"] for row in request["beat_contexts"]}
+    shot_by_id = {row["shot_id"]: row["shot"] for row in request["shot_contexts"]}
+    segment_by_index = {row["index"]: row for row in request["canonical_segments"]}
+    for row in request["ordered_spans"]:
+        assert row["beat_id"] in beat_by_id
+        assert row["shot_id"] in shot_by_id
+        segment = segment_by_index[row["parent_segment_index"]]
+        assert row["kind"] == segment["kind"]
+        assert row["text"] == segment["text"][row["start_char"] : row["end_char"]]
+        assert isinstance(row["additional_pause_allowed"], bool)
+        assert row["max_additional_pause_ms"] in (0, 350)
+    assert set(["framing", "motion", "transition", "hold_reason", "asset"]).issubset(
+        set(shot_by_id[first_span["shot_id"]].keys())
+    )
+    assert set(["support_evidence_ids", "claims", "quote_reveal", "pronunciation_notes"]).issubset(
+        set(beat_by_id[first_span["beat_id"]].keys())
+    )
+
+    spans = result["direction"]["performance_spans"]
+    assert spans[1]["style"] is None
+    assert spans[1]["styledegree"] is None
+    total_optional_pause = sum(int(span["additional_pause_after_ms"]) for span in spans)
+    assert total_optional_pause <= 2000
+    shot_to_last_span: dict[str, str] = {}
+    for span in spans:
+        shot_to_last_span[span["shot_id"]] = span["span_id"]
+    for span in spans:
+        if shot_to_last_span[span["shot_id"]] == span["span_id"]:
+            assert span["additional_pause_after_ms"] == 0
+    payload_sizes = result["direction_report"]["payload_sizes"]
+    assert payload_sizes["deduplicated_bytes"] < payload_sizes["legacy_bytes"]
+    assert any(
+        "pause_disallowed_for_shot_boundary_or_hold" in adj.get("reasons", [])
+        for adj in result["direction_attempts"][0]["normalization_adjustments"]
+    )
+    assert any(
+        "clamped_to_episode_budget" in adj.get("reasons", [])
+        for adj in result["direction_attempts"][0]["normalization_adjustments"]
+    )
 
 
 async def test_run_audio_pipeline_llm_invalid_draft_fails_before_speech():
+    _DIRECTION_CACHE.clear()
     called = {"count": 0}
     llm = ScriptedLanguageModel(
         [
@@ -462,3 +514,97 @@ async def test_run_audio_pipeline_llm_invalid_draft_fails_before_speech():
             **_fixture("gita"),
         )
     assert called["count"] == 0
+
+
+@pytest.mark.parametrize("fixture_name", ["gita", "katha"])
+async def test_llm_payload_reference_links_preserve_context_fields(fixture_name: str):
+    _DIRECTION_CACHE.clear()
+    payload_capture: dict[str, Any] = {}
+
+    def _respond(messages, tools):  # type: ignore[no-untyped-def]
+        del tools
+        payload = json.loads(messages[-1]["content"])
+        payload_capture["request"] = payload
+        rows = [
+            {
+                "span_id": row["span_id"],
+                "intent": "Context-aware expressive direction that preserves immutable narration",
+                "style": None,
+                "styledegree": None,
+                "rate_pct": 0,
+                "pitch_st": 0.0,
+                "range_pct": 0,
+                "volume_pct": 0,
+                "contour": [],
+                "additional_pause_after_ms": 0,
+                "reason": "Baseline expressive control for payload-link validation",
+            }
+            for row in payload["ordered_spans"]
+        ]
+        return scripted_json({"spans": rows})
+
+    class _MockSynth:
+        async def synthesize(
+            self, *, ssml: str, shot_plans: list[ShotSynthesisPlan], output_wav_path=None
+        ):
+            del output_wav_path
+            sample_rate = 24_000
+            starts = [1200 + i * 18_000 for i in range(len(shot_plans))]
+            events: list[SpeechEvent] = []
+            for idx, shot in enumerate(shot_plans):
+                start = starts[idx]
+                events.append(
+                    SpeechEvent(
+                        event_type="bookmark",
+                        marker_id=f"shot:{shot.shot_id}:start",
+                        offset_ticks=int(round(start / sample_rate * 10_000_000)),
+                        duration_ticks=None,
+                    )
+                )
+                events.append(
+                    SpeechEvent(
+                        event_type="bookmark",
+                        marker_id=f"shot:{shot.shot_id}:speech_end",
+                        offset_ticks=int(round((start + 9000) / sample_rate * 10_000_000)),
+                        duration_ticks=None,
+                    )
+                )
+            total_samples = starts[-1] + 18_000
+            return SpeechSynthesisOutput(
+                wav_bytes=_silent_wav_bytes(
+                    sample_rate_hz=sample_rate, total_samples=total_samples
+                ),
+                sample_rate_hz=sample_rate,
+                channels=1,
+                sample_width_bytes=2,
+                events=events,
+                provider="azure-speech",
+                voice="en-IN-NeerjaNeural",
+                character_count=200,
+            )
+
+    llm = ScriptedLanguageModel([_respond])
+    episode_id, revision = _episode_and_revision(fixture_name)
+    result = await run_audio_pipeline(
+        episode_id=episode_id,
+        revision=revision,
+        synthesizer=_MockSynth(),
+        voice="en-IN-NeerjaNeural",
+        director_mode="llm",
+        llm=llm,
+        **_fixture(fixture_name),
+    )
+    request = payload_capture["request"]
+    beats = {row["beat_id"]: row["beat"] for row in request["beat_contexts"]}
+    shots = {row["shot_id"]: row["shot"] for row in request["shot_contexts"]}
+    segments = {row["index"]: row for row in request["canonical_segments"]}
+    for row in request["ordered_spans"]:
+        assert row["beat_id"] in beats
+        assert row["shot_id"] in shots
+        assert row["parent_segment_index"] in segments
+        segment_text = segments[row["parent_segment_index"]]["text"]
+        assert segment_text[row["start_char"] : row["end_char"]] == row["text"]
+        assert isinstance(row["additional_pause_allowed"], bool)
+        assert row["max_additional_pause_ms"] in (0, 350)
+    payload_sizes = result["direction_report"]["payload_sizes"]
+    assert payload_sizes["deduplicated_bytes"] < payload_sizes["legacy_bytes"]
