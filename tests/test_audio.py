@@ -1,333 +1,220 @@
 from __future__ import annotations
 
-import io
 import json
-import wave
+import uuid
 from pathlib import Path
 
 import pytest
 
 from backend.agents.audio import (
     AudioFailed,
+    build_audio_direction,
     build_audio_timeline,
-    build_ssml,
-    persist_audio_failure,
+    compile_audio_ssml,
+    persist_audio_result,
     prepare_audio_context,
-    run_audio_pipeline,
 )
-from backend.providers.azure_speech import ShotSynthesisPlan, SpeechEvent, SpeechSynthesisError
+from backend.storage.interface import get_json, revision_key
 from backend.storage.local import LocalArtifactStore
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "docs" / "Tao_M5" / "fixtures"
 
 
-def _paths(family: str) -> dict[str, Path]:
-    base = FIXTURES / family
+def _fixture(name: str) -> dict[str, object]:
+    base = FIXTURES / name
+    script_bytes = (base / "script.json").read_bytes()
     return {
-        "script_json_path": base / "script.json",
-        "script_context_path": base / "script_context.json",
-        "script_report_path": base / "script_report.json",
-        "storyboard_json_path": base / "storyboard.json",
-        "storyboard_context_path": base / "storyboard_context.json",
-        "storyboard_report_path": base / "storyboard_report.json",
+        "script_bytes": script_bytes,
+        "script_context": json.loads((base / "script_context.json").read_text(encoding="utf-8")),
+        "script_report": json.loads((base / "script_report.json").read_text(encoding="utf-8")),
+        "storyboard_context": json.loads(
+            (base / "storyboard_context.json").read_text(encoding="utf-8")
+        ),
+        "storyboard": json.loads((base / "storyboard.json").read_text(encoding="utf-8")),
+        "storyboard_report": json.loads(
+            (base / "storyboard_report.json").read_text(encoding="utf-8")
+        ),
+        "source": {
+            "mode": "fixture",
+            "m3_run_id": "51839237702",
+            "m4_run_id": "51860709263",
+            "m3_artifact_path": str(base),
+            "m4_artifact_path": str(base),
+        },
     }
 
 
-def _episode_and_revision(family: str) -> tuple[str, int]:
-    manifest = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))
-    row = manifest["episodes"][family]
-    return str(row["episode_id"]), int(str(row["revision"]))
-
-
-def _silent_wav_bytes(*, sample_rate_hz: int = 24_000, seconds: float = 1.0) -> bytes:
-    frames = int(round(sample_rate_hz * seconds))
-    with io.BytesIO() as buffer:
-        with wave.open(buffer, "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(sample_rate_hz)
-            wav.writeframes(b"\x00" * frames * 2)
-        return buffer.getvalue()
-
-
-def test_prepare_audio_context_accepts_fixture_and_preserves_m3_context():
-    episode_id, revision = _episode_and_revision("gita")
-    context = prepare_audio_context(
-        episode_id=episode_id,
-        revision=revision,
-        **_paths("gita"),
+def _context(name: str):
+    row = _fixture(name)
+    return prepare_audio_context(
+        script_json_bytes=row["script_bytes"],
+        script_context=row["script_context"],
+        script_report=row["script_report"],
+        storyboard_context=row["storyboard_context"],
+        storyboard=row["storyboard"],
+        storyboard_report=row["storyboard_report"],
+        source=row["source"],
     )
-    assert context.script["story_beats"]
-    first_beat = context.script["story_beats"][0]
-    assert first_beat["function"]
-    assert first_beat["purpose"]
-    assert first_beat["narration_kind"]
-    assert context.shot_plans
-    assert context.shot_plans[0]["speech_text"] == context.shot_plans[0]["speech_text"].strip()
 
 
-def test_prepare_audio_context_rejects_source_script_sha_mismatch(tmp_path):
-    episode_id, revision = _episode_and_revision("gita")
-    paths = _paths("gita")
-    storyboard_context = json.loads(paths["storyboard_context_path"].read_text(encoding="utf-8"))
-    storyboard_context["source"]["source_script_sha256"] = "0" * 64
-    fake_context = tmp_path / "storyboard_context.json"
-    fake_context.write_text(json.dumps(storyboard_context), encoding="utf-8")
-    with pytest.raises(AudioFailed, match="hash mismatch"):
+def test_prepare_audio_context_preserves_links_and_exact_text():
+    context = _context("gita")
+    assert context.voice == "en-IN-NeerjaNeural"
+    assert context.shots[0].shot_id == "S001"
+    assert context.shots[1].requested_extra_hold_ms == 8000
+    assert context.beats[0].function == "hook"
+    assert context.beats[1].narration_kind == "connective_tissue"
+    assert context.shots[0].narration_text_exact.startswith("Imagine dedicating yourself")
+
+
+def test_prepare_audio_context_rejects_mismatched_sha():
+    row = _fixture("gita")
+    broken = dict(row["storyboard_context"])
+    broken_source = dict(broken["source"])
+    broken_source["source_script_sha256"] = "0" * 64
+    broken["source"] = broken_source
+    with pytest.raises(AudioFailed, match="source_script_sha256"):
         prepare_audio_context(
-            episode_id=episode_id,
-            revision=revision,
-            script_json_path=paths["script_json_path"],
-            script_context_path=paths["script_context_path"],
-            script_report_path=paths["script_report_path"],
-            storyboard_json_path=paths["storyboard_json_path"],
-            storyboard_context_path=fake_context,
-            storyboard_report_path=paths["storyboard_report_path"],
+            script_json_bytes=row["script_bytes"],
+            script_context=row["script_context"],
+            script_report=row["script_report"],
+            storyboard_context=broken,
+            storyboard=row["storyboard"],
+            storyboard_report=row["storyboard_report"],
+            source=row["source"],
         )
 
 
-def test_build_ssml_escapes_reserved_characters():
-    episode_id, revision = _episode_and_revision("gita")
-    context = prepare_audio_context(
-        episode_id=episode_id,
-        revision=revision,
-        **_paths("gita"),
+def test_build_audio_direction_applies_meaningful_variation_and_pronunciation():
+    context = _context("katha")
+    direction = build_audio_direction(context)
+    intents = {row.intent for row in direction.performance_spans}
+    assert "hook" in intents
+    assert "spoken_quote" in intents
+    assert "closing" in intents
+    quote_spans = [row for row in direction.performance_spans if row.intent == "spoken_quote"]
+    assert quote_spans
+    assert all(row.effective_rate_pct == -8 for row in quote_spans)
+    pronunciation_spans = [row for row in direction.performance_spans if row.pronunciation]
+    assert any("Śreyas" in row.text for row in pronunciation_spans)
+    assert any(
+        note.term.lower() == "śreyas" for row in pronunciation_spans for note in row.pronunciation
     )
-    context.shot_plans[0]["speech_text"] = 'A & B < C > D "quote"'
-    direction = {"shot_directions": [], "voice": "en-IN-NeerjaNeural"}
-    ssml = build_ssml(context=context, direction=direction, voice="en-IN-NeerjaNeural")
-    assert 'A &amp; B &lt; C &gt; D "quote"' in ssml
 
 
-async def test_run_audio_pipeline_fixture_produces_measured_contiguous_timeline():
-    episode_id, revision = _episode_and_revision("katha")
-    result = await run_audio_pipeline(
-        episode_id=episode_id,
-        revision=revision,
-        **_paths("katha"),
+def test_compile_audio_ssml_preserves_exact_text_and_handles_unsupported_style():
+    context = _context("gita")
+    direction = build_audio_direction(
+        context,
+        voice_capabilities={"voice": context.voice, "locale": "en-IN", "styles": []},
     )
-    timeline = result["timeline"]
+    ssml, warnings = compile_audio_ssml(context=context, direction=direction)
+    assert "<mstts:express-as" not in ssml
+    assert "shot:S001:start" in ssml
+    assert "Imagine dedicating yourself fully to a task" in ssml
+    assert any("style dropped" in row for row in direction.warnings)
+    assert warnings == []
+    assert ssml.count('time="8000ms"') == 1
+
+
+def test_build_audio_timeline_reports_missing_required_bookmarks():
+    context = _context("gita")
+    direction = build_audio_direction(context)
+    ssml, _ = compile_audio_ssml(context=context, direction=direction)
+    timeline = build_audio_timeline(
+        context=context,
+        ssml_text=ssml,
+        wav_relative_path="attempts/audio-01/narration.wav",
+        wav_sha256="a" * 64,
+        sample_rate_hz=24_000,
+        channels=1,
+        sample_width_bytes=2,
+        total_samples=240_000,
+        bookmark_events=[],
+        word_events=[],
+    )
+    assert timeline["status"] == "incomplete"
+    assert any("Missing required bookmark" in row for row in timeline["warnings"])
+
+
+def test_build_audio_timeline_measured_ranges_are_contiguous():
+    context = _context("gita")
+    direction = build_audio_direction(context)
+    ssml, _ = compile_audio_ssml(context=context, direction=direction)
+    start_samples = [0, 60_000, 84_000, 132_000, 168_000, 192_000, 216_000, 228_000]
+    events = []
+    for shot, sample in zip(context.shots, start_samples, strict=True):
+        events.append(
+            {
+                "mark": f"shot:{shot.shot_id}:start",
+                "audio_offset_ticks": int(sample / 24000 * 10_000_000),
+            }
+        )
+        events.append(
+            {
+                "mark": f"shot:{shot.shot_id}:end",
+                "audio_offset_ticks": int((sample + 20000) / 24000 * 10_000_000),
+            }
+        )
+    timeline = build_audio_timeline(
+        context=context,
+        ssml_text=ssml,
+        wav_relative_path="attempts/audio-01/narration.wav",
+        wav_sha256="b" * 64,
+        sample_rate_hz=24_000,
+        channels=1,
+        sample_width_bytes=2,
+        total_samples=240_000,
+        bookmark_events=events,
+        word_events=[
+            {
+                "text": "Imagine",
+                "text_offset": 0,
+                "word_length": 7,
+                "audio_offset_ticks": 0,
+                "duration_ticks": 8_000_000,
+                "boundary_type": "Word",
+            }
+        ],
+    )
     assert timeline["status"] == "ready"
-    assert timeline["synthetic"] is True
-    shots = timeline["shots"]
-    assert shots
-    assert shots[0]["start_sample"] == 0
-    assert shots[-1]["end_sample"] == timeline["audio"]["total_samples"]
-    for left, right in zip(shots, shots[1:], strict=False):
-        assert left["end_sample"] == right["start_sample"]
+    assert timeline["shots"][0]["start_sample"] == 0
+    assert timeline["shots"][-1]["end_sample"] == 240_000
+    assert timeline["words"][0]["end_source"] == "measured_duration"
 
 
-def test_repeated_quote_overlay_hold_counted_once_per_beat():
-    episode_id, revision = _episode_and_revision("katha")
-    context = prepare_audio_context(
-        episode_id=episode_id,
-        revision=revision,
-        **_paths("katha"),
+async def test_persist_audio_result_writes_expected_artifacts(tmp_path):
+    context = _context("gita")
+    direction = build_audio_direction(context)
+    ssml, _ = compile_audio_ssml(context=context, direction=direction)
+    events = [{"mark": "shot:S001:start", "audio_offset_ticks": 0}]
+    timeline = build_audio_timeline(
+        context=context,
+        ssml_text=ssml,
+        wav_relative_path="attempts/audio-01/narration.wav",
+        wav_sha256="c" * 64,
+        sample_rate_hz=24_000,
+        channels=1,
+        sample_width_bytes=2,
+        total_samples=24_000,
+        bookmark_events=events,
+        word_events=[],
     )
-    per_beat_positive_holds: dict[str, int] = {}
-    for shot in context.shot_plans:
-        if shot["quote_hold_seconds"] > 0:
-            beat_id = shot["beat_id"]
-            per_beat_positive_holds[beat_id] = per_beat_positive_holds.get(beat_id, 0) + 1
-    assert all(count == 1 for count in per_beat_positive_holds.values())
-
-
-async def test_run_audio_pipeline_exposes_synthesis_diagnostics_in_audiofailed():
-    class _FailingSynth:
-        async def synthesize(
-            self,
-            *,
-            ssml: str,
-            shot_plans: list[ShotSynthesisPlan],
-            output_wav_path=None,
-        ):
-            del ssml, shot_plans, output_wav_path
-            raise SpeechSynthesisError(
-                "Azure Speech synthesis failed",
-                diagnostics={
-                    "result_reason": "Canceled",
-                    "error_code": "ServiceError",
-                },
-            )
-
-    episode_id, revision = _episode_and_revision("gita")
-    with pytest.raises(AudioFailed, match="Azure Speech synthesis failed") as exc_info:
-        await run_audio_pipeline(
-            episode_id=episode_id,
-            revision=revision,
-            synthesizer=_FailingSynth(),
-            **_paths("gita"),
-        )
-    assert exc_info.value.partial_result["ssml"]
-    assert exc_info.value.diagnostics["provider_diagnostics"]["result_reason"] == "Canceled"
-
-
-async def test_persist_audio_failure_writes_ssml_and_diagnostics(tmp_path):
     store = LocalArtifactStore(tmp_path)
-    keys = await persist_audio_failure(
+    episode_id = str(uuid.uuid4())
+    keys = await persist_audio_result(
         store,
-        episode_id="2a002002-f531-454a-9e23-5c430c187efa",
-        revision=1,
-        attempt=1,
-        partial_result={
-            "context": {"source": {"mode": "fixture"}, "shot_plans": []},
-            "direction": {"voice": "en-IN-NeerjaNeural"},
-            "ssml": "<speak>test</speak>",
-            "wav_bytes": _silent_wav_bytes(seconds=0.1),
-            "speech_events": [{"event_type": "bookmark", "marker_id": "shot:S001:start"}],
-        },
-        error_message="Azure Speech synthesis failed",
-        diagnostics={"result_reason": "Canceled"},
-        run_metadata={"source": {"mode": "fixture"}},
-    )
-    assert "narration_ssml" in keys
-    diagnostics = json.loads((await store.get_bytes(keys["audio_diagnostics"])).decode("utf-8"))
-    assert diagnostics["diagnostics"]["result_reason"] == "Canceled"
-    report = json.loads((await store.get_bytes(keys["audio_report"])).decode("utf-8"))
-    assert report["status"] == "failed"
-    assert "narration_wav" in keys
-    assert "speech_events" in keys
-
-
-def test_timeline_missing_final_speech_end_is_nonfatal_with_warning():
-    episode_id, revision = _episode_and_revision("gita")
-    context = prepare_audio_context(
-        episode_id=episode_id,
-        revision=revision,
-        **_paths("gita"),
-    )
-    sample_rate = 24_000
-    spacing = 20_000
-    events: list[SpeechEvent] = []
-    for idx, shot in enumerate(context.shot_plans):
-        shot_id = shot["shot_id"]
-        start = idx * spacing
-        events.append(
-            SpeechEvent(
-                event_type="bookmark",
-                marker_id=f"shot:{shot_id}:start",
-                offset_ticks=int(round((start / sample_rate) * 10_000_000)),
-                duration_ticks=None,
-            )
-        )
-        if shot_id != "S008":
-            speech_end = start + int(spacing * 0.7)
-            events.append(
-                SpeechEvent(
-                    event_type="bookmark",
-                    marker_id=f"shot:{shot_id}:speech_end",
-                    offset_ticks=int(round((speech_end / sample_rate) * 10_000_000)),
-                    duration_ticks=None,
-                )
-            )
-    total_samples = len(context.shot_plans) * spacing
-    timeline = build_audio_timeline(
+        episode_id,
+        1,
+        1,
         context=context,
-        speech_events=events,
-        sample_rate_hz=sample_rate,
-        total_samples=total_samples,
-        wav_sha256="0" * 64,
-        voice="en-IN-NeerjaNeural",
-        provider="azure-speech",
+        direction=direction,
+        ssml_text=ssml,
+        timeline=timeline,
+        speech_events={"bookmarks": events, "words": []},
+        run_metadata={"mode": "offline-fixture"},
     )
-    final_shot = next(shot for shot in timeline["shots"] if shot["shot_id"] == "S008")
-    assert final_shot["speech_end_sample"] is None
-    assert any(
-        "Missing optional speech_end bookmark for shot S008" in w for w in timeline["warnings"]
-    )
-    final_units = [unit for unit in timeline["units"] if unit["shot_id"] == "S008"]
-    assert final_units and all(unit["start_sample"] is None for unit in final_units)
-
-
-def test_timeline_missing_middle_speech_end_is_nonfatal_and_preserves_coverage():
-    episode_id, revision = _episode_and_revision("katha")
-    context = prepare_audio_context(
-        episode_id=episode_id,
-        revision=revision,
-        **_paths("katha"),
-    )
-    sample_rate = 24_000
-    spacing = 12_000
-    events: list[SpeechEvent] = []
-    for idx, shot in enumerate(context.shot_plans):
-        shot_id = shot["shot_id"]
-        start = idx * spacing
-        events.append(
-            SpeechEvent(
-                event_type="bookmark",
-                marker_id=f"shot:{shot_id}:start",
-                offset_ticks=int(round((start / sample_rate) * 10_000_000)),
-                duration_ticks=None,
-            )
-        )
-        if shot_id != "S006":
-            speech_end = start + int(spacing * 0.65)
-            events.append(
-                SpeechEvent(
-                    event_type="bookmark",
-                    marker_id=f"shot:{shot_id}:speech_end",
-                    offset_ticks=int(round((speech_end / sample_rate) * 10_000_000)),
-                    duration_ticks=None,
-                )
-            )
-    total_samples = len(context.shot_plans) * spacing
-    timeline = build_audio_timeline(
-        context=context,
-        speech_events=events,
-        sample_rate_hz=sample_rate,
-        total_samples=total_samples,
-        wav_sha256="0" * 64,
-        voice="en-IN-NeerjaNeural",
-        provider="azure-speech",
-    )
-    shot_s006 = next(shot for shot in timeline["shots"] if shot["shot_id"] == "S006")
-    shot_s007 = next(shot for shot in timeline["shots"] if shot["shot_id"] == "S007")
-    assert shot_s006["end_sample"] == shot_s007["start_sample"]
-    assert shot_s006["speech_end_sample"] is None
-    assert any(
-        "Missing optional speech_end bookmark for shot S006" in w for w in timeline["warnings"]
-    )
-    s006_units = [unit for unit in timeline["units"] if unit["shot_id"] == "S006"]
-    assert s006_units and all(
-        unit["timing_source"] == "unknown_missing_shot_speech_end" for unit in s006_units
-    )
-
-
-def test_timeline_missing_required_start_fails_without_fabrication():
-    episode_id, revision = _episode_and_revision("katha")
-    context = prepare_audio_context(
-        episode_id=episode_id,
-        revision=revision,
-        **_paths("katha"),
-    )
-    sample_rate = 24_000
-    spacing = 12_000
-    events: list[SpeechEvent] = []
-    for idx, shot in enumerate(context.shot_plans):
-        shot_id = shot["shot_id"]
-        if shot_id == "S007":
-            continue
-        start = idx * spacing
-        events.append(
-            SpeechEvent(
-                event_type="bookmark",
-                marker_id=f"shot:{shot_id}:start",
-                offset_ticks=int(round((start / sample_rate) * 10_000_000)),
-                duration_ticks=None,
-            )
-        )
-    total_samples = len(context.shot_plans) * spacing
-    with pytest.raises(
-        AudioFailed, match="Missing required start bookmark for shot S007"
-    ) as exc_info:
-        build_audio_timeline(
-            context=context,
-            speech_events=events,
-            sample_rate_hz=sample_rate,
-            total_samples=total_samples,
-            wav_sha256="0" * 64,
-            voice="en-IN-NeerjaNeural",
-            provider="azure-speech",
-        )
-    assert "S007" in exc_info.value.diagnostics["missing_start_bookmark_shot_ids"]
+    report = await get_json(store, keys["audio_report"])
+    assert report["voice"] == "en-IN-NeerjaNeural"
+    assert keys["audio_markdown"] == revision_key(episode_id, 1, "attempts", "audio-01", "audio.md")
