@@ -25,6 +25,7 @@ from backend.agents.visual_context import (  # noqa: E402
 )
 from backend.agents.visual_director import baseline_direction  # noqa: E402
 from backend.agents.visual_pipeline import VisualLimits, prepare_resume, run_visual_pipeline  # noqa: E402
+from backend.agents.visual_style import STYLE_NAMES, with_style  # noqa: E402
 from backend.core.config import LlmProvider, get_settings  # noqa: E402
 from backend.providers.azure_image import (  # noqa: E402
     AzureFluxImageProvider,
@@ -158,8 +159,18 @@ def artifact_contexts(args: argparse.Namespace) -> list[VisualContext]:
 
 async def run(args: argparse.Namespace) -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    summary = {"input_mode": args.input_mode, "director_mode": args.director_mode, "results": []}
+    style_mode = getattr(args, "visual_style", "0")
+    summary = {
+        "input_mode": args.input_mode,
+        "director_mode": args.director_mode,
+        "visual_style_mode": style_mode,
+        "results": [],
+    }
     try:
+        if style_mode not in STYLE_NAMES or (
+            style_mode != "0" and (args.director_mode != "llm" or args.input_mode == "smoke")
+        ):
+            raise VisualFailed("New visual style requires LLM direction and non-smoke input")
         if args.cinematic_refine and args.input_mode != "artifact":
             raise VisualFailed("Cinematic refinement requires live artifact mode")
         if (args.resume_snapshot_root or args.resume_run_id) and args.input_mode != "artifact":
@@ -210,6 +221,7 @@ async def run(args: argparse.Namespace) -> int:
             contexts = artifact_contexts(args)
             if args.llm != "azure" and (args.director_mode == "llm" or args.review_mode != "human"):
                 raise VisualFailed("Live LLM direction/review requires Azure provider")
+        contexts = [with_style(c, style_mode) for c in contexts]
         if bool(args.resume_snapshot_root) != bool(args.resume_run_id):
             raise VisualFailed("Resume run ID and snapshot root must be supplied together")
         if args.resume_run_id and args.input_mode != "artifact":
@@ -370,6 +382,12 @@ def main() -> int:
         p.add_argument(f"--{stage}-snapshot-root", type=Path)
         p.add_argument(f"--{stage}-run-id")
     p.add_argument("--cinematic-refine", action="store_true")
+    p.add_argument(
+        "--visual-style",
+        choices=STYLE_NAMES,
+        default="0",
+        help="0 current; 1 rich golden silhouette; 2 minimal atmospheric silhouette",
+    )
     p.add_argument("--resume-snapshot-root", type=Path)
     p.add_argument("--resume-run-id")
     p.add_argument("--authorize-paid-calls", action="store_true")
