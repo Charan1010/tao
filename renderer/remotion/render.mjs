@@ -40,9 +40,10 @@ try{
     await renderStill({composition,serveUrl,inputProps,frame,scale,output:path.join(previewDir,`frame-${String(frame).padStart(5,'0')}.png`),...options});
   console.log('Preview stills ready',plan.episode);
   let last=-1;
+  // Server telemetry is voluntary for Free License users; no remote license key/usage event.
   await renderMedia({composition,serveUrl,inputProps,codec:'h264',audioCodec:'aac',
     pixelFormat:'yuv420p',enforceAudioTrack:true,outputLocation:path.join(out,'review.mp4'),scale,concurrency,crf:24,
-    licenseKey:'free-license',sampleRate:plan.sample_rate_hz,...options,
+    sampleRate:plan.sample_rate_hz,...options,
     onProgress:({progress})=>{const pct=Math.floor(progress*100);if(pct>=last+5){last=pct;console.log('Render',pct+'%');}}});
   console.log('Rendered',out);
 } finally {

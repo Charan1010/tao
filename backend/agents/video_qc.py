@@ -77,8 +77,14 @@ def verify_video(out: Path, plan: dict, scale: float) -> dict:
     if int(video["nb_frames"]) != plan["duration_frames"]:
         raise VideoFailed("Rendered video frame count differs from plan")
     duration = plan["total_samples"] / plan["sample_rate_hz"]
-    if abs(float(audio["duration"]) - duration) > 1 / plan["fps"] + 0.03:
-        raise VideoFailed("Rendered audio duration differs from measured WAV")
+    if not 0 <= float(video["duration"]) - duration < 1 / plan["fps"] + 0.0001:
+        raise VideoFailed("Rendered picture duration differs from measured audio clock")
+    # AAC packets at 24kHz are 1024 samples. Remotion pads the final picture
+    # frame and the codec may pad another packet or two. Inspect the decoded
+    # tail to distinguish legitimate silent packet padding from extra speech.
+    packet_allowance = 2 * 1024 / plan["sample_rate_hz"]
+    if not 0 <= float(audio["duration"]) - duration <= 1 / plan["fps"] + packet_allowance:
+        raise VideoFailed("Rendered audio duration unexpectedly differs from measured WAV")
     wav = out / "public/media/narration.wav"
     if digest(wav.read_bytes()) != plan["audio"]["sha256"]:
         raise VideoFailed("Prepared source WAV changed")
@@ -106,8 +112,14 @@ def verify_video(out: Path, plan: dict, scale: float) -> dict:
     )
     decoded = array.array("h")
     decoded.frombytes(result.stdout)
-    if abs(len(decoded) - len(original)) > plan["sample_rate_hz"] * (1 / plan["fps"] + 0.05):
+    padding = len(decoded) - len(original)
+    if not 0 <= padding <= math.ceil(plan["sample_rate_hz"] / plan["fps"]) + 2 * 1024:
         raise VideoFailed("Decoded MP4 narration sample count unexpectedly differs")
+    tail = decoded[len(original) :]
+    tail_rms = math.sqrt(sum(x * x for x in tail) / len(tail)) / 32768 if tail else 0
+    tail_db = 20 * math.log10(max(tail_rms, 1e-12))
+    if tail_db > -55:
+        raise VideoFailed("Rendered audio contains non-silent unexpected padding")
     sync = envelope_alignment(original, decoded, plan["sample_rate_hz"])
     report = {
         "status": "ready_with_warnings" if plan["publication_blocked"] else "ready_for_review",
@@ -118,6 +130,9 @@ def verify_video(out: Path, plan: dict, scale: float) -> dict:
         "duration_seconds": float(video["duration"]),
         "audio_duration_seconds": float(audio["duration"]),
         "decoded_audio_samples": len(decoded),
+        "decoded_silent_codec_padding_samples": padding,
+        "decoded_silent_codec_padding_seconds": padding / plan["sample_rate_hz"],
+        "decoded_padding_rms_dbfs": round(tail_db, 2),
         "audio_sync": sync,
         "sha256": digest(media.read_bytes()),
         "scale": scale,

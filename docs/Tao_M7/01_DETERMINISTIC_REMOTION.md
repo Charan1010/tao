@@ -24,7 +24,7 @@ launching the browser. Use `--scale 1` for 1080×1920; scale 0.5 is a private
 `TAO_CHROMIUM` to an actual installed Chrome/Chromium executable if needed;
 otherwise Remotion installs its compatible headless browser. Confirm free
 license eligibility (solo owner, as currently understood) before use; the
-local renderer uses the documented free-license flag, no paid account/key.
+local server renderer qualifies for Free License and omits the optional telemetry/license key. Official [licensing FAQ](https://www.remotion.dev/docs/license/faq) says server-side telemetry is voluntary for Free License users. No paid account/key or usage event.
 ffprobe and decoded PCM audio-envelope inspection are used for output validation only, not assembly. Use --verify-only to independently recheck existing output after validating the pinned source again.
 
 The **M7 Remotion video review** GitHub workflow downloads the owner-pinned
@@ -60,3 +60,5 @@ pipeline.
 Review files per episode: `review.mp4`, `render_plan.json`,
 `render_report.json`, `credits.json`, diagnostic boundary/midpoint frames.
 Also includes motion_plan.json and captions.vtt; original media is kept only in the local prepared render directory.
+
+Encoded AAC may pad up to two silent 1024-sample packets after the final visual frame. QC verifies decoded pad is silent, no original WAV samples lost, frame duration within one frame of source, and measured envelope synchronization.
