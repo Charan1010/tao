@@ -34,6 +34,7 @@ from backend.agents.visual_review import (
     revalidate_existing_review,
     review_image,
 )
+from backend.agents.visual_style import selected_style, style_matches
 from backend.providers.azure_image import (
     ImageFailed,
     ImageProvider,
@@ -66,6 +67,7 @@ class ResumeVisual:
     plan: dict
     records: dict[str, dict]
     run_id: str
+    style: dict | None = None
 
 
 def _provider_config(provider: ImageProvider) -> dict:
@@ -94,6 +96,11 @@ async def prepare_resume(
     try:
         prior_context = json.loads(await previous.get_bytes(prefix + "/visual_context.json"))
         report = json.loads(await previous.get_bytes(prefix + "/visual_report.json"))
+        style = selected_style(context)
+        if not style_matches(prior_context.get("visual_style"), style) or not style_matches(
+            report.get("visual_style"), style
+        ):
+            raise VisualFailed("Resume artifact visual style mismatch")
         # A verified prior direction failure generated no plan or images; only
         # this episode starts fresh while successful siblings remain reusable.
         if (
@@ -111,6 +118,7 @@ async def prepare_resume(
     if (
         prior_context["source"] != context.payload["source"]
         or manifest["source"] != context.payload["source"]
+        or not style_matches(manifest.get("visual_style"), style)
         or report["director"]["mode"] != mode
         or report["image_provider"] != provider.provider
         or report["image_model"] != provider.model
@@ -134,6 +142,7 @@ async def prepare_resume(
         request = json.loads(await previous.get_bytes(parent + "/request.json"))
         if (
             request["source"] != context.payload["source"]
+            or not style_matches(request.get("visual_style"), style)
             or request["direction_sha256"] != sha256(canonical_bytes(row))
             or request["provider"] != provider.provider
             or request["model"] != provider.model
@@ -147,6 +156,7 @@ async def prepare_resume(
         meta = json.loads(await previous.get_bytes(cache + "/result.json"))
         if (
             reservation["config"] != _provider_config(provider)
+            or not style_matches(reservation.get("visual_style"), style)
             or reservation["request"]["prompt"] != request["prompt"]
         ):
             raise VisualFailed("Resume FLUX configuration differs from original")
@@ -167,7 +177,7 @@ async def prepare_resume(
             "reference_hashes": reservation["request"]["references"],
             "direction_sha256": request["direction_sha256"],
         }
-    return ResumeVisual(previous, plan, records, run_id)
+    return ResumeVisual(previous, plan, records, run_id, style)
 
 
 def dimensions(context: VisualContext, limits: VisualLimits) -> tuple[int, int]:
@@ -207,9 +217,15 @@ async def _generate_or_reuse(
 ) -> tuple[ImageResult, bool, str]:
     """Cache verified immutable original bytes only. Pending submit blocks blind retries."""
     configuration = _provider_config(provider)
+    style = selected_style(context)
     key = sha256(
         canonical_bytes(
-            {"config": configuration, "source": source_key, "request": request.metadata()}
+            {
+                "config": configuration,
+                "source": source_key,
+                "request": request.metadata(),
+                **({"visual_style": style} if style["mode"] != "0" else {}),
+            }
         )
     )
     prefix = revision_key(context.episode_id, context.revision, "visual-cache", key)
@@ -221,7 +237,11 @@ async def _generate_or_reuse(
     if previous is not None and not await store.exists(reservation):
         if await previous.exists(reservation):
             claim = json.loads(await previous.get_bytes(reservation))
-            if claim["config"] != configuration or claim["request"] != request.metadata():
+            if (
+                claim["config"] != configuration
+                or claim["request"] != request.metadata()
+                or not style_matches(claim.get("visual_style"), style)
+            ):
                 raise ImageFailed("Previous reservation differs from current request")
             await _save_json(store, reservation, claim)
             if await previous.exists(result_key):
@@ -272,6 +292,7 @@ async def _generate_or_reuse(
                 "reservation_id": str(uuid.uuid4()),
                 "request": request.metadata(),
                 "config": configuration,
+                "visual_style": style,
             },
         )
     except ArtifactExists as exc:
@@ -323,6 +344,11 @@ async def run_visual_pipeline(
     cinematic_refine: bool = False,
 ) -> VisualResult:
     limits = limits or VisualLimits()
+    style = selected_style(context)
+    if style["mode"] != "0" and mode != "llm":
+        raise VisualFailed("Selected visual style requires LLM direction")
+    if resume and not style_matches(resume.style, style):
+        raise VisualFailed("Resume artifact visual style mismatch")
     adaptive_first_pass = cinematic_refine and resume is None
     if cinematic_refine and (review_model is None or director is None or mode != "llm"):
         raise VisualFailed("Cinematic generation needs measured M5, LLM direction and review")
@@ -358,6 +384,7 @@ async def run_visual_pipeline(
             "director": outcome.report,
             "new_images": 0,
             "episode_id": context.episode_id,
+            "visual_style": style,
         }
         await _save_json(store, prefix + "/visual_report.json", report)
         return VisualResult(report, {}, {})
@@ -534,6 +561,7 @@ async def run_visual_pipeline(
                     "provider": provider.provider,
                     "model": provider.model,
                     "source": context.payload["source"],
+                    "visual_style": style,
                     "direction_sha256": sha256(canonical_bytes(row)),
                 },
             )
@@ -873,6 +901,7 @@ async def run_visual_pipeline(
                     "changes": cinematic_changes,
                     "measured_cut_candidates": candidates,
                     "source": context.payload["source"],
+                    "visual_style": style,
                 },
             )
     insert_rows = []
@@ -971,6 +1000,7 @@ async def run_visual_pipeline(
                 {
                     **request.metadata(),
                     "source": context.payload["source"],
+                    "visual_style": style,
                     "proposal": proposal.model_dump(),
                     "cut": cut,
                 },
@@ -1079,7 +1109,7 @@ async def run_visual_pipeline(
         await _save_json(
             store,
             prefix + "/insert_manifest.json",
-            {"source": context.payload["source"], "inserts": insert_rows},
+            {"source": context.payload["source"], "visual_style": style, "inserts": insert_rows},
         )
         # The one whole-sequence review describes the actual pre-repair
         # sequence. A targeted replacement was individually compared to its
@@ -1104,6 +1134,7 @@ async def run_visual_pipeline(
             prefix + "/cinematic_sequence_manifest.json",
             {
                 "source": context.payload["source"],
+                "visual_style": style,
                 "visual_cues": final_cues,
                 "assessment": assessment,
                 "assessment_scope": "pre_targeted_replacements",
@@ -1139,6 +1170,7 @@ async def run_visual_pipeline(
             prefix + "/cinematic_sequence_manifest.json",
             {
                 "source": context.payload["source"],
+                "visual_style": style,
                 "visual_cues": final_cues,
                 "status": "needs_review" if len(image_data) == len(context.assets) else "partial",
                 "assessment": None,
@@ -1160,6 +1192,7 @@ async def run_visual_pipeline(
     manifest = {
         "schema_version": "1",
         "source": context.payload["source"],
+        "visual_style": style,
         "assets": [assets[a["asset_id"]] for a in context.assets],
     }
     shot_rows = []
@@ -1179,6 +1212,7 @@ async def run_visual_pipeline(
     shot_manifest = {
         "schema_version": "1",
         "source": context.payload["source"],
+        "visual_style": style,
         "timing_kind": (
             context.payload["optional_audio"]["timing_kind"]
             if context.payload["optional_audio"]
@@ -1217,6 +1251,7 @@ async def run_visual_pipeline(
         "episode_id": context.episode_id,
         "revision": context.revision,
         "director": outcome.report,
+        "visual_style": style,
         "asset_count": len(context.assets),
         "shot_count": len(context.shots),
         "ready_count": ready_count,

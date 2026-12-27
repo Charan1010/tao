@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.agents.visual_context import VisualContext
 from backend.agents.visual_director import requests_generated_text
+from backend.agents.visual_style import style_context, style_instruction
 from backend.providers.azure_llm import (
     LanguageModel,
     Message,
@@ -136,6 +137,7 @@ async def review_image(
             )
     neighbor_ids = {s["asset_id"] for w in windows for s in w.values() if s and s["asset_id"]}
     description = {
+        **style_context(context),
         "look": plan["episode_look"],
         "neighboring_shot_intent": windows,
         "neighboring_asset_intent": [
@@ -225,7 +227,7 @@ async def review_image(
                 "set comparison_verdict to improved only if the specific defect is materially "
                 "resolved or reduced without a new material defect; otherwise "
                 "same/worse/not_comparable. "
-                "If no comparison provided, use null."
+                "If no comparison provided, use null." + style_instruction(context)
             ),
         },
         {"role": "user", "content": content},

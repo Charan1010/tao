@@ -54,6 +54,12 @@ on:
         description: "Cinematic one-run generation, continuity review and timed close-ups (prior M6 optional)"
         type: boolean
         default: true
+      visual_style:
+        description: "0 current; 1 rich golden silhouette; 2 minimal atmospheric silhouette"
+        type: choice
+        default: "0"
+        options: ["0", "1", "2"]
+        required: true
       allow_paid_calls:
         description: "Type YES for billed LLM/image calls; blank for fixture"
         required: false
@@ -79,6 +85,7 @@ jobs:
       MAX_IMAGES: ${{ inputs.max_images }}
       RESUME_M6_RUN_ID: ${{ inputs.resume_m6_run_id }}
       CINEMATIC_REFINE: ${{ inputs.cinematic_refine }}
+      VISUAL_STYLE: ${{ inputs.visual_style }}
       ALLOW_PAID: ${{ inputs.allow_paid_calls }}
       AZURE_FLUX_URL: ${{ vars.AZURE_FLUX_URL }}
       AZURE_FLUX_DEPLOYMENT: ${{ vars.AZURE_FLUX_DEPLOYMENT || 'FLUX.2-pro' }}
@@ -97,6 +104,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p runs
+          if [[ "$VISUAL_STYLE" != 0 && ( "$DIRECTOR_MODE" != llm || "$INPUT_MODE" == smoke ) ]]; then
+            echo "Selected style requires LLM direction and non-smoke input."; exit 1
+          fi
           if [[ "$INPUT_MODE" != "fixture" ]]; then
             if [[ "$ALLOW_PAID" != YES ]]; then
               echo "Explicit YES authorization is required." >&2
@@ -192,14 +202,14 @@ jobs:
             --m3-snapshot-root m3-input --m3-run-id "$M3_RUN_ID" \
             --m4-snapshot-root m4-input --m4-run-id "$M4_RUN_ID" \
             --episode-selection "$EPISODE_SELECTION" --director-mode "$DIRECTOR_MODE" \
-            --review-mode "$REVIEW_MODE" --llm azure --max-images "$MAX_IMAGES" \
+            --visual-style "$VISUAL_STYLE" --review-mode "$REVIEW_MODE" --llm azure --max-images "$MAX_IMAGES" \
             "${extra[@]}" --authorize-paid-calls --out-dir runs
       - name: Run M6 zero-network fixture
         if: inputs.input_mode == 'fixture'
         run: |
           uv run python scripts/demo_visual.py --input-mode fixture \
             --episode-selection "$EPISODE_SELECTION" --director-mode "$DIRECTOR_MODE" \
-            --llm scripted --review-mode human --max-images "$MAX_IMAGES" --out-dir runs
+            --visual-style "$VISUAL_STYLE" --llm scripted --review-mode human --max-images "$MAX_IMAGES" --out-dir runs
       - name: Upload M6 output, diagnostics and contact sheets
         if: always()
         uses: actions/upload-artifact@v4

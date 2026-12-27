@@ -11,6 +11,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, canonical_bytes, sha256
+from backend.agents.visual_style import selected_style, style_instruction
 from backend.providers.azure_llm import LanguageModel, Message, Usage, safe_llm_diagnostic
 
 PROMPT_VERSION = "tao-m6-visual-director-v4"
@@ -371,6 +372,7 @@ class DirectionResult:
     usage: Usage
     mode: str
     canonical_anchors: bool = False
+    style_suffix: str = ""
 
     @property
     def report(self) -> dict:
@@ -378,7 +380,9 @@ class DirectionResult:
             "mode": self.mode,
             "prompt_version": "M6-canonical-v3" if self.canonical_anchors else PROMPT_VERSION,
             "prompt_sha256": sha256(
-                (CINEMATIC_SYSTEM if self.canonical_anchors else SYSTEM).encode()
+                (
+                    (CINEMATIC_SYSTEM if self.canonical_anchors else SYSTEM) + self.style_suffix
+                ).encode()
             ),
             "schema_sha256": sha256(
                 canonical_bytes(CINEMATIC_SCHEMA if self.canonical_anchors else SCHEMA)
@@ -390,6 +394,7 @@ class DirectionResult:
 
 
 def _messages(context: VisualContext) -> list[Message]:
+    selected_style(context)  # validate profile before sending any model request
     payload = {
         **context.payload,
         "asset_constraints": [
@@ -402,7 +407,7 @@ def _messages(context: VisualContext) -> list[Message]:
         ],
     }
     return [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": SYSTEM + style_instruction(context)},
         {"role": "user", "content": canonical_bytes(payload).decode()},
     ]
 
@@ -415,6 +420,8 @@ async def direct_visuals(
     canonical_anchors: bool = False,
 ) -> DirectionResult:
     if mode == "deterministic":
+        if selected_style(context)["mode"] != "0":
+            raise VisualFailed("Selected visual style requires LLM direction")
         plan = baseline_direction(context)
         errors, _ = validate_direction(plan, context)
         return DirectionResult(None if errors else plan, [{"errors": errors}], Usage(), mode)
@@ -422,7 +429,7 @@ async def direct_visuals(
         raise VisualFailed("LLM mode requires a configured director")
     messages = _messages(context)
     if canonical_anchors:
-        messages[0] = {"role": "system", "content": CINEMATIC_SYSTEM}
+        messages[0] = {"role": "system", "content": CINEMATIC_SYSTEM + style_instruction(context)}
     attempts: list[dict] = []
     usage = Usage()
     previous = None
@@ -532,7 +539,9 @@ async def direct_visuals(
                 }
             )
             if not errors and not missing:
-                return DirectionResult(plan, attempts, usage, mode, canonical_anchors)
+                return DirectionResult(
+                    plan, attempts, usage, mode, canonical_anchors, style_instruction(context)
+                )
             if idx + 1 < max_attempts:
                 # A valid global plan with local row errors can be corrected without
                 # disturbing successful rows. Global errors still need full correction.
@@ -592,7 +601,9 @@ async def direct_visuals(
                 }
             )
             break
-    return DirectionResult(None, attempts, usage, mode, canonical_anchors)
+    return DirectionResult(
+        None, attempts, usage, mode, canonical_anchors, style_instruction(context)
+    )
 
 
 async def repair_visual_asset(
