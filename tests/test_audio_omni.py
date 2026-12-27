@@ -11,7 +11,13 @@ import pytest
 from pydantic import ValidationError
 
 from backend.agents.audio import AudioFailed, run_audio_pipeline
-from backend.agents.audio_omni import OMNI_DEFAULT, OmniShotControls, resolve_voice
+from backend.agents.audio_omni import (
+    OMNI_DEFAULT,
+    OMNI_INDIAN_VOICES,
+    OmniShotControls,
+    capabilities,
+    resolve_voice,
+)
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.providers.azure_speech import (
     SpeechEvent,
@@ -176,7 +182,9 @@ async def test_omni_invalid_direction_never_synthesizes():
     assert mock.requests == []
 
 
-@pytest.mark.parametrize("voice", ["en-IN-NeerjaNeural", "en-IN-Neerja:DragonHDOmniLatestNeural"])
+@pytest.mark.parametrize(
+    "voice", ["en-IN-NeerjaNeural", "en-IN-Imaginary:DragonHDOmniLatestNeural"]
+)
 def test_omni_rejects_unverified_voice(voice):
     with pytest.raises(ValueError, match="Unsupported Omni"):
         resolve_voice("dragon_omni", voice)
@@ -203,3 +211,57 @@ def test_classic_stays_default():
     assert resolve_voice("dragon_omni", None) == OMNI_DEFAULT
     with pytest.raises(ValueError):
         resolve_voice("classic", OMNI_DEFAULT)
+
+
+@pytest.mark.parametrize("voice", OMNI_INDIAN_VOICES)
+def test_indian_catalog_voice_has_preset_only_capabilities(voice):
+    cap = capabilities(voice)
+    assert cap["locale"] == "en-IN"
+    assert cap["catalog_verified"] and not cap["natural_language_style"]
+    assert "reflective" in cap["preset_styles"]
+    assert resolve_voice("dragon_omni", voice.upper()) == voice
+
+
+@pytest.mark.parametrize(
+    "episode,voice",
+    [
+        ("gita", OMNI_INDIAN_VOICES[0]),
+        ("katha", OMNI_INDIAN_VOICES[1]),
+    ],
+)
+async def test_indian_omni_preset_path_rejects_freeform_and_repairs(episode, voice):
+    def bad(messages, tools):
+        assert "exactly one supported preset token" in messages[0]["content"]
+        assert "Give every span a concise natural-language" not in messages[0]["content"]
+        return scripted_json(_draft(messages, tools))
+
+    def good(messages, tools):
+        assert "supported preset" in messages[-1]["content"]
+        draft = _draft(messages, tools)
+        for row in draft["spans"]:
+            row["style_description"] = "reflective"
+        return scripted_json(draft)
+
+    eid, revision = _episode_and_revision(episode)
+    result = await run_audio_pipeline(
+        episode_id=eid,
+        revision=revision,
+        **_fixture(episode),
+        speech_model="dragon_omni",
+        voice=voice,
+        director_mode="llm",
+        llm=ScriptedLanguageModel([bad, good]),
+    )
+    assert result["direction"]["voice"] == voice
+    assert not result["direction"]["applied_controls"]["style_descriptions"]
+    assert result["direction"]["locale"] == "en-IN"
+    assert result["timeline"]["status"] == "ready"
+    assert len(result["direction_attempts"]) == 2
+    assert 'xml:lang="en-IN"' in result["ssml"]
+    assert 'style="reflective"' in result["ssml"]
+    assert "".join(ET.fromstring(result["ssml"]).itertext()) == result["context"]["spoken_text"]
+
+
+def test_ava_and_andrew_remain_freeform():
+    assert capabilities(OMNI_DEFAULT)["natural_language_style"]
+    assert capabilities("en-US-Andrew:DragonHDOmniLatestNeural")["natural_language_style"]

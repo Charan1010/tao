@@ -1434,7 +1434,7 @@ async def run_audio_pipeline(
             "m3_revision": storyboard_context.get("source", {}).get("m3_revision"),
         },
         voice=normalized_voice,
-        locale="en-US" if omni else DEFAULT_LOCALE,
+        locale=capabilities(normalized_voice)["locale"] if omni else DEFAULT_LOCALE,
         voice_capabilities=capabilities(normalized_voice) if omni else None,
         source_file_hashes={
             "script_json_sha256": _sha256_file(script_json_path),

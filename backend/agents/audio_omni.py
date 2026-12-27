@@ -31,7 +31,32 @@ from backend.providers.azure_llm import LanguageModel, Usage, strict_json_schema
 
 OMNI_MODEL = "dragon_omni"
 OMNI_DEFAULT = "en-us-ava:DragonHDOmniLatestNeural"
-OMNI_VOICES = (OMNI_DEFAULT, "en-US-Andrew:DragonHDOmniLatestNeural")
+OMNI_FREEFORM_VOICES = (OMNI_DEFAULT, "en-US-Andrew:DragonHDOmniLatestNeural")
+# Exact Indian female names from Microsoft's published Omni-specific JSON catalog.
+# Catalog listing is not proof of availability in the user's resource/region.
+OMNI_INDIAN_VOICES = (
+    "en-in-neerja:DragonHDOmniLatestNeural",
+    "en-in-ananya:DragonHDOmniLatestNeural",
+    "en-in-aarti:DragonHDOmniLatestNeural",
+    "en-in-aashi:DragonHDOmniLatestNeural",
+    "en-in-kavya:DragonHDOmniLatestNeural",
+)
+OMNI_VOICES = (*OMNI_FREEFORM_VOICES, *OMNI_INDIAN_VOICES)
+# Conservative narration subset of Microsoft's documented Omni English styles.
+OMNI_PRESET_STYLES = (
+    "calm",
+    "reflective",
+    "curious",
+    "serious",
+    "reassuring",
+    "encouraging",
+    "sympathetic",
+    "concerned",
+    "quiet",
+    "slow",
+    "confident",
+    "optimistic",
+)
 CLASSIC_MODEL = "classic"
 PROMPT_VERSION = "tao-m5-dragon-omni-v1"
 PROMPT_PATH = (
@@ -78,11 +103,16 @@ class OmniDraft(BaseModel):
 
 
 def capabilities(voice: str) -> dict[str, Any]:
+    voice = resolve_voice(OMNI_MODEL, voice)
+    indian = voice in OMNI_INDIAN_VOICES
     return {
-        "voice": resolve_voice(OMNI_MODEL, voice),
-        "locale": "en-US",
+        "voice": voice,
+        "locale": "en-IN" if indian else "en-US",
         "model": OMNI_MODEL,
-        "natural_language_style": True,
+        "natural_language_style": not indian,
+        "catalog_verified": True,
+        "availability": "sample_catalog_listed_preflight_required" if indian else "catalog_listed",
+        "preset_styles": list(OMNI_PRESET_STYLES) if indian else [],
         "word_boundaries": True,
         "parameters": {
             "temperature": {"min": 0.3, "max": 1.0, "default": 0.7},
@@ -110,6 +140,14 @@ def capabilities(voice: str) -> dict[str, Any]:
     }
 
 
+def validate_style(voice: str, style: str) -> None:
+    if any(char in style for char in ("<", ">", "[", "]", "\n", "\r")):
+        raise ValueError("Style must be plain performance guidance")
+    cap = capabilities(voice)
+    if not cap["natural_language_style"] and style not in cap["preset_styles"]:
+        raise ValueError(f"Indian Omni voice requires a supported preset style: {style!r}")
+
+
 def default_draft(base: AudioDirection, context: AudioContext) -> OmniDraft:
     return OmniDraft(
         shots=[
@@ -121,7 +159,11 @@ def default_draft(base: AudioDirection, context: AudioContext) -> OmniDraft:
         spans=[
             OmniSpanDraft(
                 span_id=span.span_id,
-                style_description="Warm, reflective narration with clear, natural phrasing",
+                style_description=(
+                    "Warm, reflective narration with clear, natural phrasing"
+                    if capabilities(context.voice)["natural_language_style"]
+                    else "reflective"
+                ),
                 reason="Conservative deterministic Omni audition",
             )
             for span in base.performance_spans
@@ -135,8 +177,7 @@ def apply_draft(context: AudioContext, base: AudioDirection, draft: OmniDraft) -
     if [row.span_id for row in draft.spans] != [row.span_id for row in base.performance_spans]:
         raise ValueError("Span IDs must match immutable span IDs exactly in order")
     for row in draft.spans:
-        if any(char in row.style_description for char in ("<", ">", "[", "]", "\n", "\r")):
-            raise ValueError(f"Style description must be plain performance guidance: {row.span_id}")
+        validate_style(context.voice, row.style_description)
     spans = [
         span.model_copy(
             update={
@@ -165,7 +206,7 @@ def apply_draft(context: AudioContext, base: AudioDirection, draft: OmniDraft) -
             "applied_controls": {
                 "speech_model": OMNI_MODEL,
                 "shot_parameters": [row.model_dump() for row in draft.shots],
-                "style_descriptions": True,
+                "style_descriptions": capabilities(context.voice)["natural_language_style"],
             },
             "warnings": [],
         }
@@ -176,6 +217,19 @@ async def direct_omni(
     context: AudioContext, base: AudioDirection, llm: LanguageModel
 ) -> LlmDirectionResult:
     prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
+    cap = capabilities(context.voice)
+    prompt_version = PROMPT_VERSION
+    if not cap["natural_language_style"]:
+        # Replace, rather than append a conflicting instruction.
+        prompt = prompt.replace(
+            "Give every span a concise natural-language express-as description, describing "
+            "the desired delivery rather than instructions to change the script or literal "
+            "spoken additions.",
+            "For every span set style_description to exactly one supported preset token "
+            "from voice_capabilities.preset_styles, never a natural-language description. "
+            "Use the reason field to explain the performance choice.",
+        )
+        prompt_version += "-indian-preset"
     beats, shots, segments, spans = _build_structured_payload(context, base)
     # The shared classic serializer carries old preset/contour permissions. Remove
     # those before asking the Omni director; keep immutable span IDs and context.
@@ -209,7 +263,7 @@ async def direct_omni(
     report = {
         "mode_requested": "llm",
         "mode_applied": "llm",
-        "prompt_version": PROMPT_VERSION,
+        "prompt_version": prompt_version,
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "provider": _provider_name(llm),
         "model": _model_name(llm),
@@ -255,7 +309,10 @@ async def direct_omni(
 def compile_omni_ssml(context: AudioContext, direction: AudioDirection) -> tuple[str, list[str]]:
     ET.register_namespace("", SSML_NS)
     ET.register_namespace("mstts", MSTTS_NS)
-    root = ET.Element(f"{{{SSML_NS}}}speak", {"version": "1.0", f"{{{XML_NS}}}lang": "en-US"})
+    root = ET.Element(
+        f"{{{SSML_NS}}}speak",
+        {"version": "1.0", f"{{{XML_NS}}}lang": capabilities(context.voice)["locale"]},
+    )
     params = [
         OmniShotControls.model_validate(row)
         for row in direction.applied_controls.get("shot_parameters", [])
@@ -292,9 +349,12 @@ def compile_omni_ssml(context: AudioContext, direction: AudioDirection) -> tuple
                 or span.pronunciation
             ):
                 raise AudioFailed(f"Unsupported Omni legacy controls on {span.span_id}")
-            node = ET.SubElement(
-                voice, f"{{{MSTTS_NS}}}express-as", {"style": span.style or "calm"}
-            )
+            style = span.style or "calm"
+            try:
+                validate_style(context.voice, style)
+            except ValueError as exc:
+                raise AudioFailed(str(exc)) from exc
+            node = ET.SubElement(voice, f"{{{MSTTS_NS}}}express-as", {"style": style})
             node.text = span.text
     text = ET.tostring(root, encoding="unicode")
     if "".join(ET.fromstring(text).itertext()) != context.spoken_text:
