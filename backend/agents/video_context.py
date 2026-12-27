@@ -1,0 +1,574 @@
+"""M7 deterministic compiler. No model, synthesis, or generation provider calls."""
+
+from __future__ import annotations
+
+import array
+import hashlib
+import io
+import json
+import math
+import re
+import unicodedata
+import wave
+import zipfile
+from difflib import SequenceMatcher
+from pathlib import Path, PurePosixPath
+
+from PIL import Image
+
+PINS = {
+    "m2": "51771934367",
+    "m3": "51839237702",
+    "m4": "51860709263",
+    "m5": "51999856065",
+    "m6": "52104854600",
+}
+FPS = 30
+EPISODES = {
+    "gita": "2a002002-f531-454a-9e23-5c430c187efa",
+    "katha": "32c49301-caa4-4a89-a1fb-1494fb999312",
+}
+
+
+class VideoFailed(ValueError):
+    """Unsafe or inconsistent M7 artifact input."""
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class Snapshot:
+    """Read only explicitly named files; never extract an arbitrary ZIP."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.archive = zipfile.ZipFile(path) if path.is_file() else None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        if self.archive:
+            self.archive.close()
+
+    def get(self, name: str) -> bytes:
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or "\\" in name:
+            raise VideoFailed("Unsafe artifact path")
+        if self.archive:
+            try:
+                item = self.archive.getinfo(name)
+                if item.file_size > 64 * 1024 * 1024:
+                    raise VideoFailed("Artifact item exceeds safety limit")
+                return self.archive.read(item)
+            except KeyError as exc:
+                raise VideoFailed(f"Missing artifact file: {name}") from exc
+        target = self.path / relative
+        if not target.resolve().is_relative_to(self.path.resolve()) or not target.is_file():
+            raise VideoFailed(f"Missing or unsafe artifact file: {name}")
+        if target.stat().st_size > 64 * 1024 * 1024:
+            raise VideoFailed("Artifact item exceeds safety limit")
+        return target.read_bytes()
+
+    def json(self, name: str) -> dict:
+        obj = json.loads(self.get(name))
+        if not isinstance(obj, dict):
+            raise VideoFailed("Expected JSON object")
+        return obj
+
+
+def frame_boundary(sample: int, rate: int, fps: int = FPS) -> int:
+    if sample < 0 or rate <= 0 or fps <= 0:
+        raise VideoFailed("Invalid sample clock")
+    return (sample * fps * 2 + rate) // (2 * rate)
+
+
+def end_frame(total: int, rate: int, fps: int = FPS) -> int:
+    if total <= 0 or rate <= 0 or fps <= 0:
+        raise VideoFailed("Invalid audio duration")
+    return (total * fps + rate - 1) // rate
+
+
+def _normalize(token: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKD", token.casefold()) if ch.isalnum())
+
+
+def _token_alignment(text: str, events: list[dict], aliases: dict[str, str]) -> list[dict]:
+    """Match exact display tokens to measured speech events; never invent timestamps."""
+    canonical = re.findall(r"\S+", text)
+    tokens = [_normalize(t) for t in canonical]
+    events = [
+        e
+        for e in events
+        if e.get("boundary_type", "").endswith(".Word")
+        and isinstance(e.get("start_sample"), int)
+        and isinstance(e.get("end_sample"), int)
+        and e["end_sample"] > e["start_sample"]
+    ]
+    measured = [_normalize(e["text"]) for e in events]
+    measured = [aliases.get(t, t) for t in measured]
+    result = [{"text": t, "start_sample": None, "end_sample": None} for t in canonical]
+    # SequenceMatcher preserves order and permits safe unmatched text. Do not use
+    # Azure SSML text offsets as canonical string positions.
+    matcher = SequenceMatcher(None, tokens, measured, autojunk=False)
+    for a, b, count in matcher.get_matching_blocks():
+        for offset in range(count):
+            result[a + offset].update(
+                start_sample=events[b + offset]["start_sample"],
+                end_sample=events[b + offset]["end_sample"],
+            )
+    return result
+
+
+def _caption_pages(tokens: list[dict], start: int, end: int, rate: int) -> list[dict]:
+    """Exact words, static fallback for uncertain timings; pages never invent word highlights."""
+    pages, group = [], []
+    for token in tokens:
+        if group and (len(group) >= 8 or len(" ".join(t["text"] for t in group + [token])) > 64):
+            pages.append(group)
+            group = []
+        group.append(token)
+    if group:
+        pages.append(group)
+    result = []
+    for i, group in enumerate(pages):
+        timed = [t for t in group if t["start_sample"] is not None]
+        # Untimed entire page: static fallback allocated a display interval,
+        # explicitly not a speech timestamp. Preserve original words.
+        start_sample = (
+            timed[0]["start_sample"] if timed else start + (end - start) * i // len(pages)
+        )
+        next_start = next(
+            (t["start_sample"] for g in pages[i + 1 :] for t in g if t["start_sample"] is not None),
+            end,
+        )
+        last_end = (
+            timed[-1]["end_sample"] if timed else start + (end - start) * (i + 1) // len(pages)
+        )
+        # Do not keep a page over a long silence/verse reading window.
+        display_end = min(end, max(last_end, min(next_start, last_end + rate // 3)))
+        display_start = max(start, min(start_sample, end - 1))
+        if display_end <= display_start:
+            display_end = min(end, display_start + 1)
+        result.append(
+            {
+                "text": " ".join(x["text"] for x in group),
+                "start_sample": display_start,
+                "end_sample": display_end,
+                "tokens": group,
+                "timing_kind": "measured" if len(timed) == len(group) else "partial_or_static",
+            }
+        )
+    return result
+
+
+def _wave(raw: bytes, audio: dict) -> tuple[int, int, array.array]:
+    if digest(raw) != audio["sha256"]:
+        raise VideoFailed("M5 WAV hash mismatch")
+    with wave.open(io.BytesIO(raw), "rb") as wav:
+        rate, total = wav.getframerate(), wav.getnframes()
+        if (
+            (rate, total, wav.getnchannels(), wav.getsampwidth())
+            != (
+                audio["sample_rate_hz"],
+                audio["total_samples"],
+                audio["channels"],
+                audio["sample_width_bytes"],
+            )
+            or wav.getnchannels() != 1
+            or wav.getsampwidth() != 2
+        ):
+            raise VideoFailed("Unexpected M5 PCM format")
+        pcm = array.array("h", wav.readframes(total))
+    if len(pcm) != total:
+        raise VideoFailed("Truncated M5 PCM")
+    return rate, total, pcm
+
+
+def _read_window(words: list[dict], start: int, end: int, rate: int, pcm: array.array):
+    relevant = [
+        w
+        for w in words
+        if isinstance(w.get("start_sample"), int)
+        and isinstance(w.get("end_sample"), int)
+        and start <= w["start_sample"] < end
+    ]
+    candidates = []
+    for a, b in zip(relevant, relevant[1:], strict=False):
+        x, y = a["end_sample"], b["start_sample"]
+        if y - x < 2 * rate or not start <= x < y <= end:
+            continue
+        samples = pcm[x:y]
+        rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32768
+        db = 20 * math.log10(max(rms, 1e-12))
+        if db <= -55:
+            candidates.append({"start_sample": x, "end_sample": y, "rms_dbfs": round(db, 2)})
+    return max(candidates, key=lambda v: v["end_sample"] - v["start_sample"], default=None)
+
+
+def _validate_intervals(rows: list[dict], total: int, id_key: str) -> None:
+    cursor, seen = 0, set()
+    for item in rows:
+        if (
+            item[id_key] in seen
+            or item["start_sample"] != cursor
+            or not isinstance(item["end_sample"], int)
+            or item["end_sample"] <= cursor
+        ):
+            raise VideoFailed("Duplicate or non-contiguous cue/shot intervals")
+        cursor = item["end_sample"]
+        seen.add(item[id_key])
+    if cursor != total:
+        raise VideoFailed("Timeline does not cover complete audio")
+
+
+def _camera(motion: str, geometry: dict | None) -> dict:
+    # Bad/missing geometry means very conservative centered movement. Never
+    # introduce a camera pan that can crop a known near-edge subject.
+    if motion == "static":
+        return {"kind": "static", "scale": 1.0, "x": 0, "y": 0}
+    margin = 0.018
+    if geometry and geometry.get("confidence") in {"medium", "high"}:
+        box = geometry.get("subject_rect", {})
+        if all(isinstance(box.get(k), (float, int)) for k in ("x", "y", "width", "height")):
+            margin = max(
+                0,
+                min(
+                    box["x"],
+                    box["y"],
+                    1 - box["x"] - box["width"],
+                    1 - box["y"] - box["height"],
+                    geometry.get("safe_crop_margin_pct", 0) / 100,
+                ),
+            )
+            margin = min(0.035, margin * 0.5)
+    scale = 1 + 2 * margin
+    direction = {
+        "slow_pan_left": (-1, 0),
+        "slow_pan_right": (1, 0),
+        "slow_pan_up": (0, -1),
+        "slow_pan_down": (0, 1),
+    }.get(motion, (0, 0))
+    return {
+        "kind": "push" if motion == "slow_push" else "drift",
+        "scale": round(scale, 4),
+        "x": round(direction[0] * margin * 0.5, 4),
+        "y": round(direction[1] * margin * 0.5, 4),
+    }
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def compile_episode(
+    m5: Snapshot, m6: Snapshot, name: str, out: Path, pins: dict[str, str] | None = None
+) -> dict:
+    """Materialize only selected verified bytes into a dedicated local render directory."""
+    pins = pins or PINS
+    episode = EPISODES[name]
+    base = f"artifacts/{episode}/revisions/0001/attempts/"
+    p, a = base + "visual-01/", base + "audio-01/"
+    ctx = m6.json(p + "visual_context.json")
+    source = ctx["source"]
+    if source["episode_id"] != episode or any(
+        str(source[f"{k}_run_id"]) != pins[k] for k in ("m2", "m3", "m4", "m5")
+    ):
+        raise VideoFailed("Pinned source mismatch")
+    required = {
+        "m2_evidence.json",
+        "script.json",
+        "storyboard.json",
+        "audio_direction.json",
+        "audio_timeline.json",
+    }
+    if required - set(source["sha256"]):
+        raise VideoFailed("M6 source manifest lacks required provenance")
+    for file, expected in source["sha256"].items():
+        if digest(m6.get(p + "source/" + file)) != expected:
+            raise VideoFailed(f"Source hash mismatch: {file}")
+    timeline = m5.json(a + "audio_timeline.json")
+    if m5.get(a + "audio_timeline.json") != m6.get(p + "source/audio_timeline.json"):
+        raise VideoFailed("M5/M6 timing bytes differ")
+    if timeline.get("synthetic") or timeline["status"] != "ready":
+        raise VideoFailed("M5 timeline is not accepted live audio")
+    if timeline["source"]["episode_id"] != episode:
+        raise VideoFailed("M5 episode mismatch")
+    raw_wav = m5.get(a + "narration.wav")
+    rate, total, pcm = _wave(raw_wav, timeline["audio"])
+    if total / rate > 180:
+        raise VideoFailed("Measured episode exceeds portrait profile duration")
+    report = m6.json(p + "visual_report.json")
+    manifest = m6.json(p + "asset_manifest.json")
+    shots = m6.json(p + "shot_visual_manifest.json")
+    seq = m6.json(p + "cinematic_sequence_manifest.json")
+    sb = m6.json(p + "source/storyboard.json")
+    script = m6.json(p + "source/script.json")
+    direction = m6.json(p + "source/audio_direction.json")
+    evidence = m6.json(p + "source/m2_evidence.json")["evidence"]
+    if (
+        report.get("synthetic")
+        or not report.get("technical_handoff_ready")
+        or not shots.get("technical_handoff_ready")
+    ):
+        raise VideoFailed("M6 technical handoff is not ready")
+    for value in (manifest, shots, seq):
+        if value["source"] != source or value.get("visual_style") != report["visual_style"]:
+            raise VideoFailed("M6 source or style envelopes differ")
+    if shots["visual_cues"] != seq["visual_cues"]:
+        raise VideoFailed("M6 cue manifests differ")
+    cues = shots["visual_cues"]
+    _validate_intervals(timeline["shots"], total, "shot_id")
+    _validate_intervals(cues, total, "cue_id")
+    timed = {s["shot_id"]: s for s in timeline["shots"]}
+    approved = {s["shot_id"]: s for s in sb["shots"]}
+    # Whitespace is layout only; exact approved canonical words and punctuation must match.
+    normalize_space = lambda text: " ".join(text.split())  # noqa: E731
+    if normalize_space(" ".join(s["narration_text_exact"] for s in sb["shots"])) != normalize_space(
+        script["canonical_spoken_sequence"]["spoken_text"]
+    ):
+        raise VideoFailed("M4 narration differs from canonical M3 text")
+    if list(approved) != list(timed):
+        raise VideoFailed("M4/M5 shot order differs")
+    parent_order = list(dict.fromkeys(c["parent_shot_id"] for c in cues))
+    if parent_order != list(timed):
+        raise VideoFailed("M6 shot parent order differs")
+    for sid, t in timed.items():
+        cr = [c for c in cues if c["parent_shot_id"] == sid]
+        if cr[0]["start_sample"] != t["start_sample"] or cr[-1]["end_sample"] != t["end_sample"]:
+            raise VideoFailed("M6 cue partition changes M5 shot interval")
+        if any(c["sample_rate_hz"] != rate for c in cr):
+            raise VideoFailed("M6 cue sample clock differs")
+    for word in timeline["words"]:
+        t = timed.get(word.get("shot_id"))
+        if t is None or not (
+            t["start_sample"] <= word["start_sample"] <= word["end_sample"] <= t["end_sample"]
+        ):
+            raise VideoFailed("Measured word event outside its shot interval")
+    public = out / "public" / "media"
+    public.mkdir(parents=True, exist_ok=True)
+    (public / "narration.wav").write_bytes(raw_wav)
+    asset_files = {}
+    selected_assets = list(manifest["assets"])
+    insert_ids = {c["asset_id"] for c in cues if c["asset_id"] and c["asset_id"].startswith("I")}
+    if insert_ids:
+        insert_manifest = m6.json(p + "insert_manifest.json")
+        if insert_manifest["source"] != source:
+            raise VideoFailed("M6 insert source differs")
+        selected_assets.extend(a for a in insert_manifest["inserts"] if a["asset_id"] in insert_ids)
+    for img in selected_assets:
+        if (
+            img["asset_id"] in asset_files
+            or not img.get("file")
+            or img["status"] not in {"ready_for_review", "needs_review"}
+        ):
+            raise VideoFailed("Duplicate or missing selected asset")
+        path = "artifacts/" + img["file"]
+        if not path.startswith(p + "assets/"):
+            raise VideoFailed("Selected image outside expected M6 attempt")
+        raw = m6.get(path)
+        if digest(raw) != img["sha256"]:
+            raise VideoFailed("M6 selected image hash mismatch")
+        with Image.open(io.BytesIO(raw)) as image:
+            image.verify()
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.size != (img["width"], img["height"]) or image.format not in {"PNG", "JPEG"}:
+                raise VideoFailed("M6 selected image geometry differs")
+            ext = "png" if image.format == "PNG" else "jpg"
+        filename = f"{img['asset_id']}.{ext}"
+        if not re.fullmatch(r"[AI]\d+\.(?:jpg|png)", filename):
+            raise VideoFailed("Invalid asset identifier")
+        (public / filename).write_bytes(raw)
+        asset_files[img["asset_id"]] = {
+            "path": "media/" + filename,
+            "sha256": img["sha256"],
+            "status": img["status"],
+        }
+    # No invented geometry when the actual M6 assessment is absent/invalidated.
+    geometry = {
+        g["asset_id"]: g
+        for g in (seq.get("assessment") or {}).get("geometry", [])
+        if g["asset_id"] not in seq.get("geometry_invalidated_asset_ids", [])
+    }
+    compiled = []
+    for i, cue in enumerate(cues):
+        sid = cue["parent_shot_id"]
+        asset = cue["asset_id"]
+        sh = approved[sid]
+        if asset is not None and (
+            asset not in asset_files
+            or asset_files[asset]["sha256"] != cue["asset_sha256"]
+            or asset_files[asset]["status"] != cue.get("asset_status")
+        ):
+            raise VideoFailed("M6 cue references wrong selected image")
+        if asset is None and not cue.get("verse_overlay"):
+            raise VideoFailed("Null picture without approved programmatic card")
+        if cue.get("verse_overlay") != sh.get("verse_overlay"):
+            raise VideoFailed("M6 verse overlay differs from M4")
+        x, y = frame_boundary(cue["start_sample"], rate), frame_boundary(cue["end_sample"], rate)
+        if i == len(cues) - 1:
+            y = end_frame(total, rate)
+        if y <= x:
+            raise VideoFailed("Cue quantized to zero frames")
+        transition = "dissolve" if cue["transition"] == "dissolve" and asset else "cut"
+        compiled.append(
+            {
+                "cue_id": cue["cue_id"],
+                "parent_shot_id": sid,
+                "asset_id": asset,
+                "media": asset_files[asset]["path"] if asset else None,
+                "asset_sha256": asset_files[asset]["sha256"] if asset else None,
+                "asset_status": asset_files[asset]["status"] if asset else "programmatic_card",
+                "start_frame": x,
+                "end_frame": y,
+                "start_sample": cue["start_sample"],
+                "end_sample": cue["end_sample"],
+                "camera": _camera(cue["motion"], geometry.get(asset)),
+                "transition": transition,
+                "verse_group": None,
+            }
+        )
+    # Group consecutive source-identical verse cards. Verify complete exact verse.
+    groups = []
+    for cue, cc in zip(cues, compiled, strict=True):
+        overlay = cue.get("verse_overlay")
+        if not overlay:
+            continue
+        s = overlay["source"]
+        matches = [
+            e
+            for e in evidence
+            if e["locus"] == s["locus"] and e["verification_status"] == "verified_quote"
+        ]
+        if not matches or not any(
+            e["original_text"] == s["original_text"]
+            and e["english_translation"] == s["english_translation"]
+            for e in matches
+        ):
+            raise VideoFailed("Verse text is not exact verified M2 evidence")
+        if (
+            groups
+            and groups[-1]["locus"] == s["locus"]
+            and groups[-1]["end_sample"] == cue["start_sample"]
+        ):
+            group = groups[-1]
+            group["end_sample"] = cue["end_sample"]
+        else:
+            group = {
+                "id": len(groups),
+                "locus": s["locus"],
+                "work": s["work"],
+                "sanskrit": s["original_text"],
+                "english": s["english_translation"],
+                "translator": s["translator"],
+                "translation_license": s["translation_license"],
+                "source_url": s["source_url"],
+                "start_sample": cue["start_sample"],
+                "end_sample": cue["end_sample"],
+            }
+            groups.append(group)
+        cc["verse_group"] = group["id"]
+    for group in groups:
+        group["read_window"] = _read_window(
+            timeline["words"], group["start_sample"], group["end_sample"], rate, pcm
+        )
+    aliases = {}
+    for span in direction["performance_spans"]:
+        for pronunciation in span.get("pronunciation", []):
+            if pronunciation.get("alias"):
+                aliases[_normalize(pronunciation["alias"])] = _normalize(pronunciation["term"])
+    captions = []
+    unmatched = 0
+    for sid, sh in approved.items():
+        t = timed[sid]
+        events = [w for w in timeline["words"] if w.get("shot_id") == sid]
+        tokens = _token_alignment(sh["narration_text_exact"], events, aliases)
+        unmatched += sum(w["start_sample"] is None for w in tokens)
+        captions.extend(_caption_pages(tokens, t["start_sample"], t["end_sample"], rate))
+    warnings = list(report.get("quality_warnings", []))
+    if not seq.get("assessment"):
+        warnings.append({"reason": "missing_M6_sequence_assessment_conservative_camera"})
+    if unmatched:
+        warnings.append({"reason": "caption_unmatched_tokens_static_fallback", "count": unmatched})
+    for x, y in zip(captions, captions[1:], strict=False):
+        if x["end_sample"] > y["start_sample"]:
+            x["end_sample"] = y["start_sample"]
+            if x["end_sample"] <= x["start_sample"]:
+                raise VideoFailed("Caption display intervals conflict; review alignment")
+    plan = {
+        "schema_version": "m7-render-v1",
+        "episode": name,
+        "episode_id": episode,
+        "revision": source["revision"],
+        "pinned_runs": pins,
+        "source_sha256": source["sha256"],
+        "fps": FPS,
+        "width": 1080,
+        "height": 1920,
+        "sample_rate_hz": rate,
+        "total_samples": total,
+        "duration_frames": end_frame(total, rate),
+        "audio": {"path": "media/narration.wav", "sha256": digest(raw_wav)},
+        "visual_style": report["visual_style"],
+        "cues": compiled,
+        "verse_groups": groups,
+        "captions": captions,
+        "technical_handoff_ready": True,
+        "publication_blocked": bool(
+            report.get("publication_blocked")
+            or shots.get("publication_blocked")
+            or any(a["status"] != "ready_for_review" for a in asset_files.values())
+        ),
+        "quality_warnings": warnings,
+        "audio_warnings": timeline["warnings"],
+        "editor": "deterministic",
+        "motion_mode": "template",
+    }
+    _write_json(out / "render_plan.json", plan)
+    _write_json(
+        out / "motion_plan.json",
+        {
+            "schema_version": "m7-motion-v1",
+            "editor": "deterministic",
+            "motion_mode": "template",
+            "cues": [
+                {
+                    k: c[k]
+                    for k in ("cue_id", "parent_shot_id", "camera", "transition", "verse_group")
+                }
+                for c in compiled
+            ],
+        },
+    )
+
+    def timecode(sample):
+        millis = sample * 1000 // rate
+        return (
+            f"{millis // 3600000:02d}:{millis // 60000 % 60:02d}:"
+            f"{millis // 1000 % 60:02d}.{millis % 1000:03d}"
+        )
+
+    # Optional player captions retain original typography; burn-in uses exact same pages.
+    vtt = (
+        "WEBVTT\n\n"
+        + "\n\n".join(
+            f"{timecode(c['start_sample'])} --> {timecode(c['end_sample'])}\n{c['text']}"
+            for c in captions
+        )
+        + "\n"
+    )
+    (out / "captions.vtt").write_text(vtt, encoding="utf-8")
+    _write_json(
+        out / "credits.json",
+        {
+            "verses": [
+                {
+                    k: g[k]
+                    for k in ("work", "locus", "translator", "translation_license", "source_url")
+                }
+                for g in groups
+            ]
+        },
+    )
+    return plan
