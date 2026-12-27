@@ -433,9 +433,11 @@ async def assess_sequence(
     messages = review_messages(compact=False, json_mode=False)
     active_schema = schema
     fallback_used = False
+    validation_corrected = False
+    correction_messages: list[Message] = []
     attempts = []
     usage = Usage()
-    for _idx in range(2):
+    for _idx in range(3):
         try:
             resp = await llm.complete(
                 messages,
@@ -461,7 +463,8 @@ async def assess_sequence(
                 }
             )
             break_retry = not (
-                _idx == 0
+                not fallback_used
+                and _idx < 2
                 and isinstance(exc, LlmError)
                 and exc.status_code == 400
                 and exc.category
@@ -477,7 +480,7 @@ async def assess_sequence(
             fallback_used = True
             json_mode = exc.category in {"schema_rejection", "invalid_request_rejection"}
             active_schema = JSON_OBJECT_RESPONSE if json_mode else schema
-            messages = review_messages(compact=True, json_mode=json_mode)
+            messages = review_messages(compact=True, json_mode=json_mode) + correction_messages
             continue
         usage.add(resp.usage)
         raw = resp.content or ""
@@ -498,13 +501,17 @@ async def assess_sequence(
         except ValidationError as exc:
             errors = [str(e["loc"]) + ": " + e["msg"] for e in exc.errors(include_input=False)]
         attempts.append({"response": raw, "errors": errors})
-        messages += [
+        if validation_corrected:
+            break
+        validation_corrected = True
+        correction_messages = [
             {"role": "assistant", "content": raw},
             {
                 "role": "user",
                 "content": "Correct the same sequence assessment, not images. " + "; ".join(errors),
             },
         ]
+        messages += correction_messages
     return AssessmentResult(None, attempts, usage)
 
 

@@ -631,7 +631,7 @@ async def test_known_style_label_reconciles_but_not_factual_identity():
 
 @pytest.mark.asyncio
 async def test_sequence_schema_400_fallback_keeps_actual_images_and_validates_locally():
-    from backend.providers.azure_llm import JSON_OBJECT_RESPONSE, LlmError
+    from backend.providers.azure_llm import JSON_OBJECT_RESPONSE, LlmError, LlmResponse
 
     c = measured_fixture()
     p = baseline_direction(c)
@@ -665,7 +665,14 @@ async def test_sequence_schema_400_fallback_keeps_actual_images_and_validates_lo
         ScriptedLanguageModel([reject, scripted_json(bad)]),
         final=False,
     )
-    assert r.assessment is None and len(r.attempts) == 2
+    assert r.assessment is None and len(r.attempts) == 3
+    llm = ScriptedLanguageModel(
+        [reject, LlmResponse(content="{malformed"), scripted_json(response_for(cues, ids))]
+    )
+    r = await assess_sequence(c, p, cues, {i: bitmap() for i in ids}, llm, final=False)
+    assert r.assessment is not None and len(r.attempts) == 3
+    assert llm.requests[1]["messages"][1] == llm.requests[2]["messages"][1]
+    assert llm.requests[2]["response_schema"] == JSON_OBJECT_RESPONSE
 
 
 @pytest.mark.asyncio
@@ -697,3 +704,25 @@ def test_reference_conditioning_long_metadata_keeps_full_creative_prompt():
     assert len(compiled) <= 3000
     assert "Reference image 1 is for identity" in compiled
     assert "Reference image 2 is for location" in compiled
+
+
+def test_seven_distinct_actual_tiles_preserve_sheet_order_and_resolution():
+    import base64
+    import io
+
+    from PIL import Image
+
+    from backend.agents.visual_cinematic import sequence_contact_parts
+
+    ids = [f"A{i:03d}" for i in range(1, 8)]
+    parts = sequence_contact_parts(ids, {i: bitmap() for i in ids})
+    assert len(parts) == 4
+    assert parts[0]["text"].endswith(", ".join(ids[:6]))
+    assert parts[2]["text"].endswith(ids[6])
+    assert all(p["image_url"]["detail"] == "high" for p in parts[1::2])
+    sizes = []
+    for p in parts[1::2]:
+        raw = base64.b64decode(p["image_url"]["url"].split(",", 1)[1])
+        with Image.open(io.BytesIO(raw)) as im:
+            sizes.append(im.size)
+    assert sizes == [(1536, 1892), (512, 946)]

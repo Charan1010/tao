@@ -67,4 +67,4 @@ not hidden detail. Geometry is advisory and all IDs/cues still undergo local val
 Only an explicitly classified non-safety HTTP 400 permits a single alternate review transport
 (smaller sheets, JSON-object mode for schema rejection with identical local schema checks).
 Uncertain transport, unknown rejection, content filtering and safety errors are never retried.
-No unresolved sequence repairs or missing assessment are reported as complete.
+One transport fallback and one output validation correction are independent, with at most three calls per sequence stage. The same images and canonical facts remain present on the correction. No unresolved sequence repairs or missing assessment are reported as complete.
