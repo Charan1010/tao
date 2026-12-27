@@ -63,6 +63,46 @@ jobs:
           command -v ffprobe || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
           uv run python scripts/demo_video.py --m5-artifact runs/m7-fixture/m5 --m6-artifact runs/m7-fixture/m6 --episode-selection gita --out-dir runs/m7-smoke --scale 0.25
 
+      - name: Scripted template and creative Remotion smoke with exact clock
+        run: |
+          PYTHONPATH=tests:. uv run python - <<'PYTH'
+          import json
+          from pathlib import Path
+          from test_cinematic_context import editor_fixture
+          from test_cinematic_editor import payload, row
+          editor_fixture(Path('runs/m7-editor-fixture'))
+          for mode in ('template', 'creative'):
+              folder = Path('runs/m7-editor-directions') / mode
+              folder.mkdir(parents=True, exist_ok=True)
+              r = row('S001', creative=mode == 'creative')
+              if mode == 'creative':
+                  r['atmosphere'].append({
+                      'kind': 'dust', 'color': 'warm', 'x': .5, 'y': .3,
+                      'size': .5, 'opacity': .1, 'from': 0, 'to': 1,
+                  })
+              (folder / 'gita.json').write_text(json.dumps(payload([
+                  r, row('S002', verse=True),
+              ])))
+          PYTH
+          export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
+          for mode in template creative; do
+            uv run python scripts/demo_video.py --m5-artifact runs/m7-editor-fixture/m5 \
+              --m6-artifact runs/m7-editor-fixture/m6 --episode-selection gita --scale 0.25 \
+              --editor-mode "$mode" --editor-fixture-dir "runs/m7-editor-directions/$mode" \
+              --out-dir "runs/m7-editor-$mode"
+            DIR="runs/m7-editor-$mode/gita" uv run python - <<'PYTH'
+          import json, os
+          from pathlib import Path
+          folder = Path(os.environ['DIR'])
+          plan = json.loads((folder / 'render_plan.json').read_text())
+          report = json.loads((folder / 'editor_report.json').read_text())
+          assert plan['editor'] == 'scripted'
+          assert len(report['attempts']) == 1 and not report['fallback_cues']
+          assert plan['duration_frames'] == 60 and plan['publication_blocked']
+          assert all('cinematic' in cue for cue in plan['cues'])
+          PYTH
+          done
+
   mcp-smoke:
     # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.
     # Informational only: a third-party outage must not block merges.

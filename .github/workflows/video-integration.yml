@@ -1,4 +1,4 @@
-name: M7 Remotion video review (manual, no paid calls)
+name: M7 Remotion video review (manual)
 
 on:
   workflow_dispatch:
@@ -28,6 +28,15 @@ on:
         type: choice
         options: [both, gita, katha]
         default: both
+      editor_mode:
+        description: "Deterministic baseline or LLM cinematic direction"
+        type: choice
+        options: [deterministic, template, creative]
+        default: deterministic
+      authorize_paid_calls:
+        description: "Type YES only to authorize billed Azure LLM direction"
+        default: ""
+        required: false
       scale:
         description: "Preview 0.5 (540x960) or final-size review 1 (1080x1920)"
         type: choice
@@ -39,7 +48,7 @@ permissions:
   actions: read
 
 jobs:
-  deterministic-review:
+  video-review:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -50,6 +59,8 @@ jobs:
       M6: ${{ inputs.m6_run_id }}
       EPISODES: ${{ inputs.episode_selection }}
       SCALE: ${{ inputs.scale }}
+      EDITOR_MODE: ${{ inputs.editor_mode }}
+      PAID: ${{ inputs.authorize_paid_calls }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -71,6 +82,14 @@ jobs:
           for id in "$M2" "$M3" "$M4" "$M5" "$M6"; do
             [[ "$id" =~ ^[0-9]+$ ]] || { echo "Invalid run ID"; exit 1; }
           done
+      - name: Verify explicit paid authorization
+        run: |
+          if [[ "$EDITOR_MODE" != deterministic && "$PAID" != YES ]]; then
+            echo "LLM directions require explicit YES."; exit 1
+          fi
+          if [[ "$EDITOR_MODE" == deterministic && -n "$PAID" ]]; then
+            echo "Deterministic mode does not use paid calls."; exit 1
+          fi
       - name: Download exact accepted M5 artifact
         uses: actions/download-artifact@v5
         with:
@@ -85,13 +104,20 @@ jobs:
           run-id: ${{ inputs.m6_run_id }}
           github-token: ${{ github.token }}
           path: m6-input
-      - name: Compile and render without paid providers
+      - name: Compile and render video
+        env:
+          AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+          AZURE_OPENAI_DEPLOYMENT: ${{ vars.AZURE_OPENAI_DEPLOYMENT || 'gpt-4.1-mini' }}
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
         run: |
           export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
           command -v ffprobe || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          extra=()
+          [[ "$EDITOR_MODE" == deterministic ]] || extra+=(--authorize-paid-calls)
           uv run python scripts/demo_video.py --m5-artifact m5-input --m6-artifact m6-input \
             --m2-run-id "$M2" --m3-run-id "$M3" --m4-run-id "$M4" --m5-run-id "$M5" \
-            --m6-run-id "$M6" --episode-selection "$EPISODES" --scale "$SCALE" --out-dir runs/video
+            --m6-run-id "$M6" --episode-selection "$EPISODES" --scale "$SCALE" --out-dir runs/video \
+            --editor-mode "$EDITOR_MODE" "${extra[@]}"
       - name: Upload private review artifacts and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -101,6 +127,8 @@ jobs:
             runs/video/**/review.mp4
             runs/video/**/render_plan.json
             runs/video/**/motion_plan.json
+            runs/video/**/editor_report.json
+            runs/video/**/editor_context.json
             runs/video/**/captions.vtt
             runs/video/**/render_report.json
             runs/video/**/credits.json
