@@ -515,3 +515,88 @@ async def test_post_batch_anchor_repair_does_not_invalidate_selected_descendants
     assert not result.report["cinematic_sequence_review_ready"]
     selected = result.manifest["assets"]
     assert selected[1]["reference_hashes"][0]["sha256"] == selected[0]["sha256"]
+
+
+@pytest.mark.asyncio
+async def test_live_scene_overlong_bridge_and_existing_reference_is_idempotent():
+    c = measured_fixture()
+    p = anchor_plan(c)
+    aid = p["asset_directions"][1]["asset_id"]
+    prior = p["asset_directions"][0]["asset_id"]
+    response = scene_response(
+        aid, {"asset_id": prior, "role": "identity", "preserve": "face", "change": "gesture"}
+    )
+    response["bridge_reason"] = "x" * 700
+    llm = ScriptedLanguageModel([scripted_json(response)])
+    result, attempts, _ = await refine_scene_before_generation(c, p, aid, {prior: bitmap()}, llm)
+    assert result is not None and len(attempts) == 1
+    assert result["asset_directions"][1]["references"] == p["asset_directions"][1]["references"]
+
+
+@pytest.mark.asyncio
+async def test_direction_conflict_retries_only_invalid_manuscript():
+    from backend.agents.visual_director import direct_visuals
+
+    c = measured_fixture("katha")
+    p = baseline_direction(c)
+    bad = copy.deepcopy(p)
+    aid = bad["asset_directions"][1]["asset_id"]
+    bad["asset_directions"][1]["image_prompt"] = "Manuscript displaying Sanskrit Devanagari script"
+    llm = ScriptedLanguageModel(
+        [scripted_json(bad), scripted_json({"asset_directions": [p["asset_directions"][1]]})]
+    )
+    result = await direct_visuals(c, llm, mode="llm")
+    assert result.plan == p
+    assert llm.requests[1]["response_schema"][0] == "visual_patch"
+    assert aid in llm.requests[1]["messages"][-1]["content"]
+    assert "unmarked aged pages" in llm.requests[1]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_failed_zero_image_episode_can_restart_while_sibling_reuses(tmp_path):
+    c = measured_fixture()
+    store = LocalArtifactStore(tmp_path)
+    await run_visual_pipeline(
+        c,
+        store,
+        director=ScriptedLanguageModel([]),
+        provider=CountingFixture(),
+        limits=VisualLimits(max_images=6),
+    )
+    assert await prepare_resume(c, store, CountingFixture(), run_id="42", mode="llm") is None
+
+
+@pytest.mark.asyncio
+async def test_safe_transport_diagnostics_and_preserved_resume(tmp_path):
+    from backend.providers.azure_llm import LlmError
+
+    c = measured_fixture()
+    provider = CountingFixture()
+    original = LocalArtifactStore(tmp_path / "original")
+    await run_visual_pipeline(
+        c,
+        original,
+        director=ScriptedLanguageModel([scripted_json(baseline_direction(c))]),
+        provider=provider,
+        limits=VisualLimits(max_images=6),
+    )
+    resume = await prepare_resume(c, original, provider, run_id="42", mode="llm")
+
+    def fail(*args):
+        raise LlmError("secret-url", category="http_status", status_code=400)
+
+    provider.calls.clear()
+    result = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path / "new"),
+        director=ScriptedLanguageModel([]),
+        provider=provider,
+        review_model=ScriptedLanguageModel([fail]),
+        resume=resume,
+        cinematic_refine=True,
+        limits=VisualLimits(max_images=6),
+    )
+    assert result.report["status"] == "partial"
+    assert result.report["cache_hits"] == len(c.assets)
+    assert not provider.calls
+    assert len(result.manifest["assets"]) == len(c.assets)

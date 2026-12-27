@@ -10,9 +10,9 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, canonical_bytes, sha256
-from backend.providers.azure_llm import LanguageModel, Message, Usage
+from backend.providers.azure_llm import LanguageModel, Message, Usage, safe_llm_diagnostic
 
-PROMPT_VERSION = "tao-m6-visual-director-v2"
+PROMPT_VERSION = "tao-m6-visual-director-v3"
 SCHEMA = json.loads((DOCS / "visual_direction.schema.json").read_text(encoding="utf-8"))
 PROMPT = (DOCS / "03_VISUAL_DIRECTOR_PROMPT.md").read_text(encoding="utf-8")
 STYLE = (DOCS / "M4_Director_Style_Guide.md").read_text(encoding="utf-8")
@@ -340,7 +340,24 @@ async def direct_visuals(
             if not errors and not missing:
                 return DirectionResult(plan, attempts, usage, mode)
             if idx == 0:
-                previous = plan if not errors and missing else None
+                # A valid global plan with local row errors can be corrected without
+                # disturbing successful rows. Global errors still need full correction.
+                invalid = {e.split(":", 1)[0] for e in errors}
+                asset_ids = {a["asset_id"] for a in context.assets}
+                if errors and invalid <= asset_ids:
+                    missing = [
+                        a["asset_id"]
+                        for a in context.assets
+                        if a["asset_id"] in invalid or a["asset_id"] in missing
+                    ]
+                    previous = {
+                        **plan,
+                        "asset_directions": [
+                            r for r in plan["asset_directions"] if r["asset_id"] not in missing
+                        ],
+                    }
+                else:
+                    previous = plan if not errors and missing else None
                 messages += [
                     {"role": "assistant", "content": response.content or ""},
                     {
@@ -348,7 +365,11 @@ async def direct_visuals(
                         "content": (
                             "Only return asset_directions for these missing IDs: "
                             + ", ".join(missing)
-                            + ". Keep all prior global/asset decisions unchanged; "
+                            + ". Correct these specific errors: "
+                            + "; ".join(errors)
+                            + ". If manuscript lettering is requested, use unmarked aged pages, "
+                            "no glyphs or suggested script. "
+                            "Keep prior global/asset decisions unchanged; "
                             "the full episode context remains available."
                             if previous is not None
                             else "Return the complete corrected JSON. Errors: " + "; ".join(errors)
@@ -370,7 +391,11 @@ async def direct_visuals(
         except Exception as exc:  # noqa: BLE001
             # Transport outcome can be billed. Do not retry an uncertain call.
             attempts.append(
-                {"attempt": idx + 1, "errors": [f"LLM call failed: {type(exc).__name__}"]}
+                {
+                    "attempt": idx + 1,
+                    "errors": [f"LLM call failed: {type(exc).__name__}"],
+                    **safe_llm_diagnostic(exc, llm),
+                }
             )
             break
     return DirectionResult(None, attempts, usage, mode)

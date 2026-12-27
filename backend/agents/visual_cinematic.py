@@ -13,7 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, canonical_bytes
 from backend.agents.visual_director import requests_generated_text, validate_direction
 from backend.agents.visual_review import image_part
-from backend.providers.azure_llm import LanguageModel, Message, Usage, strict_json_schema
+from backend.providers.azure_llm import (
+    LanguageModel,
+    Message,
+    Usage,
+    safe_llm_diagnostic,
+    strict_json_schema,
+)
 
 SEQUENCE_PROMPT = (DOCS / "08_CINEMATIC_SEQUENCE_PROMPT.md").read_text(encoding="utf-8")
 SCENE_PROMPT = (DOCS / "10_FIRST_PASS_CONTINUITY_PROMPT.md").read_text(encoding="utf-8")
@@ -341,7 +347,17 @@ async def assess_sequence(
                 max_output_tokens=8000,
             )
         except Exception as exc:  # noqa: BLE001
-            attempts.append({"transport_error": type(exc).__name__})
+            attempts.append(
+                {
+                    **safe_llm_diagnostic(exc, llm),
+                    "stage": payload.get("stage", "scene_continuity"),
+                    "text_bytes": len(canonical_bytes(payload)),
+                    "image_count": sum(p["type"] == "image_url" for p in content),
+                    "image_encoded_bytes": sum(
+                        len(p["image_url"]["url"]) for p in content if p["type"] == "image_url"
+                    ),
+                }
+            )
             break
         usage.add(resp.usage)
         raw = resp.content or ""
@@ -402,7 +418,6 @@ def scene_context(
         )
         if before in images and before != aid and before not in predecessors:
             predecessors.append(before)
-    row = next(r for r in plan["asset_directions"] if r["asset_id"] == aid)
     relevant = {aid}
     for window in neighbors:
         relevant.update(s["asset_id"] for s in window.values() if s and s["asset_id"])
@@ -418,10 +433,11 @@ def scene_context(
         "episode_look": plan["episode_look"],
         "sequence_plan": plan["asset_directions"],
         "ordered_shots": shots,
-        "current_asset": row,
-        "adjacent_shots": neighbors,
+        "current_asset_id": aid,
+        "adjacent_shots": [
+            {k: v["shot_id"] if v else None for k, v in n.items()} for n in neighbors
+        ],
         "actual_previous_image_ids": predecessors,
-        "existing_references": row["references"],
         "audio": context.payload["optional_audio"],
         "treatment": context.payload["treatment"],
         "beats": context.payload["beats"],
@@ -445,7 +461,7 @@ async def refine_scene_before_generation(
 ) -> tuple[dict | None, list[dict], Usage]:
     """One bounded scene adaptation with actual previous-image vision before FLUX."""
     payload, predecessors = scene_context(context, plan, aid, images)
-    row = payload["current_asset"]
+    row = next(r for r in plan["asset_directions"] if r["asset_id"] == aid)
     supplied = list(dict.fromkeys(predecessors + [r["asset_id"] for r in row["references"]]))
     content = [{"type": "text", "text": canonical_bytes(payload).decode()}]
     for previous_id in supplied:
@@ -470,12 +486,25 @@ async def refine_scene_before_generation(
                 max_output_tokens=2000,
             )
         except Exception as exc:  # noqa: BLE001
-            attempts.append({"transport_error": type(exc).__name__})
+            attempts.append(
+                {
+                    **safe_llm_diagnostic(exc, llm),
+                    "stage": payload.get("stage", "scene_continuity"),
+                    "text_bytes": len(canonical_bytes(payload)),
+                    "image_count": sum(p["type"] == "image_url" for p in content),
+                    "image_encoded_bytes": sum(
+                        len(p["image_url"]["url"]) for p in content if p["type"] == "image_url"
+                    ),
+                }
+            )
             break
         usage.add(response.usage)
         raw = response.content or ""
         try:
-            direction = SceneDirection.model_validate_json(raw)
+            decoded = json.loads(raw)
+            if isinstance(decoded, dict) and isinstance(decoded.get("bridge_reason"), str):
+                decoded["bridge_reason"] = decoded["bridge_reason"][:500]
+            direction = SceneDirection.model_validate(decoded)
             errors = []
             if direction.asset_id != aid:
                 errors.append("Wrong current asset ID")
@@ -483,7 +512,12 @@ async def refine_scene_before_generation(
             revised = next(r for r in changed["asset_directions"] if r["asset_id"] == aid)
             ref = direction.previous_reference
             if ref is not None:
-                if (
+                if any(
+                    r["asset_id"] == ref.asset_id and r["role"] == ref.role
+                    for r in revised["references"]
+                ):
+                    pass  # Existing canonical reference is already attached, keep it unchanged.
+                elif (
                     ref.asset_id not in predecessors
                     or ref.asset_id in {r["asset_id"] for r in revised["references"]}
                     or len(revised["references"]) >= 2
@@ -516,6 +550,8 @@ async def refine_scene_before_generation(
                 return changed, attempts, usage
         except ValidationError as exc:
             errors = [str(e["loc"]) + ": " + e["msg"] for e in exc.errors(include_input=False)]
+        except (ValueError, TypeError):
+            errors = ["Invalid scene JSON"]
         attempts.append(
             {"response": raw, "errors": errors, "actual_previous_image_ids": predecessors}
         )
