@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import xml.etree.ElementTree as ET
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,7 @@ from backend.agents.audio_director import (
     _provider_name,
     _research_payload,
 )
-from backend.providers.azure_llm import LanguageModel, Usage, strict_json_schema
+from backend.providers.azure_llm import LanguageModel, LlmError, Usage, strict_json_schema
 
 OMNI_MODEL = "dragon_omni"
 OMNI_DEFAULT = "en-us-ava:DragonHDOmniLatestNeural"
@@ -42,21 +43,25 @@ OMNI_INDIAN_VOICES = (
     "en-in-kavya:DragonHDOmniLatestNeural",
 )
 OMNI_VOICES = (*OMNI_FREEFORM_VOICES, *OMNI_INDIAN_VOICES)
-# Conservative narration subset of Microsoft's documented Omni English styles.
-OMNI_PRESET_STYLES = (
-    "calm",
-    "reflective",
-    "curious",
-    "serious",
-    "reassuring",
-    "encouraging",
-    "sympathetic",
-    "concerned",
-    "quiet",
-    "slow",
-    "confident",
-    "optimistic",
-)
+
+
+# One source of truth: provider JSON enum, local validation and capability registry.
+class IndianOmniStyle(StrEnum):
+    CALM = "calm"
+    REFLECTIVE = "reflective"
+    CURIOUS = "curious"
+    SERIOUS = "serious"
+    REASSURING = "reassuring"
+    ENCOURAGING = "encouraging"
+    SYMPATHETIC = "sympathetic"
+    CONCERNED = "concerned"
+    QUIET = "quiet"
+    SLOW = "slow"
+    CONFIDENT = "confident"
+    OPTIMISTIC = "optimistic"
+
+
+OMNI_PRESET_STYLES = tuple(style.value for style in IndianOmniStyle)
 CLASSIC_MODEL = "classic"
 PROMPT_VERSION = "tao-m5-dragon-omni-v1"
 PROMPT_PATH = (
@@ -100,6 +105,19 @@ class OmniDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shots: list[OmniShotControls]
     spans: list[OmniSpanDraft]
+
+
+class IndianOmniSpanDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    span_id: str
+    style: IndianOmniStyle
+    reason: str = Field(min_length=8, max_length=500)
+
+
+class IndianOmniDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shots: list[OmniShotControls]
+    spans: list[IndianOmniSpanDraft]
 
 
 def capabilities(voice: str) -> dict[str, Any]:
@@ -148,22 +166,29 @@ def validate_style(voice: str, style: str) -> None:
         raise ValueError(f"Indian Omni voice requires a supported preset style: {style!r}")
 
 
-def default_draft(base: AudioDirection, context: AudioContext) -> OmniDraft:
+def default_draft(base: AudioDirection, context: AudioContext) -> OmniDraft | IndianOmniDraft:
+    shots = [
+        OmniShotControls(shot_id=shot.shot_id, temperature=0.7, top_p=0.7, top_k=22, cfg_scale=1.4)
+        for shot in context.shots
+    ]
+    if not capabilities(context.voice)["natural_language_style"]:
+        return IndianOmniDraft(
+            shots=shots,
+            spans=[
+                IndianOmniSpanDraft(
+                    span_id=span.span_id,
+                    style=IndianOmniStyle.REFLECTIVE,
+                    reason="Conservative deterministic Omni audition",
+                )
+                for span in base.performance_spans
+            ],
+        )
     return OmniDraft(
-        shots=[
-            OmniShotControls(
-                shot_id=shot.shot_id, temperature=0.7, top_p=0.7, top_k=22, cfg_scale=1.4
-            )
-            for shot in context.shots
-        ],
+        shots=shots,
         spans=[
             OmniSpanDraft(
                 span_id=span.span_id,
-                style_description=(
-                    "Warm, reflective narration with clear, natural phrasing"
-                    if capabilities(context.voice)["natural_language_style"]
-                    else "reflective"
-                ),
+                style_description="Warm, reflective narration with clear, natural phrasing",
                 reason="Conservative deterministic Omni audition",
             )
             for span in base.performance_spans
@@ -171,18 +196,26 @@ def default_draft(base: AudioDirection, context: AudioContext) -> OmniDraft:
     )
 
 
-def apply_draft(context: AudioContext, base: AudioDirection, draft: OmniDraft) -> AudioDirection:
+def _span_style(row: OmniSpanDraft | IndianOmniSpanDraft) -> str:
+    return row.style.value if isinstance(row, IndianOmniSpanDraft) else row.style_description
+
+
+def apply_draft(
+    context: AudioContext, base: AudioDirection, draft: OmniDraft | IndianOmniDraft
+) -> AudioDirection:
+    if capabilities(context.voice)["natural_language_style"] != isinstance(draft, OmniDraft):
+        raise ValueError("Omni director must use the voice-specific response contract")
     if [row.shot_id for row in draft.shots] != [row.shot_id for row in context.shots]:
         raise ValueError("Shot IDs must match immutable shot IDs exactly in order")
     if [row.span_id for row in draft.spans] != [row.span_id for row in base.performance_spans]:
         raise ValueError("Span IDs must match immutable span IDs exactly in order")
     for row in draft.spans:
-        validate_style(context.voice, row.style_description)
+        validate_style(context.voice, _span_style(row))
     spans = [
         span.model_copy(
             update={
-                "style": row.style_description,
-                "intent": row.style_description,
+                "style": _span_style(row),
+                "intent": _span_style(row),
                 "reason": row.reason,
                 "styledegree": None,
                 "effective_rate_pct": 0,
@@ -219,17 +252,20 @@ async def direct_omni(
     prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
     cap = capabilities(context.voice)
     prompt_version = PROMPT_VERSION
+    draft_model = OmniDraft if cap["natural_language_style"] else IndianOmniDraft
+    schema_name = "m5_omni_direction" if cap["natural_language_style"] else "m5_indian_omni_enum"
     if not cap["natural_language_style"]:
         # Replace, rather than append a conflicting instruction.
         prompt = prompt.replace(
             "Give every span a concise natural-language express-as description, describing "
             "the desired delivery rather than instructions to change the script or literal "
             "spoken additions.",
-            "For every span set style_description to exactly one supported preset token "
-            "from voice_capabilities.preset_styles, never a natural-language description. "
+            "For every span select the style enum value from the response schema. "
+            "Choose exactly one supported preset token from voice_capabilities.preset_styles. "
+            "Do not use synonyms, descriptive text or a style_description field. "
             "Use the reason field to explain the performance choice.",
         )
-        prompt_version += "-indian-preset"
+        prompt_version += "-indian-enum-v2"
     beats, shots, segments, spans = _build_structured_payload(context, base)
     # The shared classic serializer carries old preset/contour permissions. Remove
     # those before asking the Omni director; keep immutable span IDs and context.
@@ -274,16 +310,20 @@ async def direct_omni(
         try:
             response = await llm.complete(
                 messages,
-                response_schema=("m5_omni_direction", strict_json_schema(OmniDraft)),
+                response_schema=(schema_name, strict_json_schema(draft_model)),
                 max_output_tokens=min(6500, max(4500, len(spans) * 140)),
             )
             raw = response.content or ""
             usage.add(response.usage)
-            draft = OmniDraft.model_validate_json(raw)
+            draft = draft_model.model_validate_json(raw)
             direction = apply_draft(context, base, draft).model_copy(update={"mode": "llm"})
         except Exception as exc:
             error = str(exc)
             attempts.append({"attempt": attempt, "raw_output": raw, "validation_errors": [error]})
+            # A provider rejection of the JSON schema cannot be corrected by
+            # generating another response under the same schema.
+            if isinstance(exc, LlmError) and exc.category == "schema_rejection":
+                break
             messages.extend(
                 [
                     {"role": "assistant", "content": raw or "{}"},

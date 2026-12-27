@@ -2,23 +2,35 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import wave
 import xml.etree.ElementTree as ET
 
 import pytest
+from jsonschema import ValidationError as JsonSchemaError
+from jsonschema import validate as validate_json_schema
 from pydantic import ValidationError
 
 from backend.agents.audio import AudioFailed, run_audio_pipeline
 from backend.agents.audio_omni import (
     OMNI_DEFAULT,
     OMNI_INDIAN_VOICES,
+    OMNI_PRESET_STYLES,
+    IndianOmniDraft,
+    OmniDraft,
     OmniShotControls,
     capabilities,
     resolve_voice,
 )
-from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
+from backend.providers.azure_llm import (
+    LlmError,
+    LlmResponse,
+    ScriptedLanguageModel,
+    scripted_json,
+    strict_json_schema,
+)
 from backend.providers.azure_speech import (
     SpeechEvent,
     SpeechSynthesisOutput,
@@ -236,10 +248,11 @@ async def test_indian_omni_preset_path_rejects_freeform_and_repairs(episode, voi
         return scripted_json(_draft(messages, tools))
 
     def good(messages, tools):
-        assert "supported preset" in messages[-1]["content"]
+        assert "style" in messages[-1]["content"]
         draft = _draft(messages, tools)
         for row in draft["spans"]:
-            row["style_description"] = "reflective"
+            row.pop("style_description")
+            row["style"] = "reflective"
         return scripted_json(draft)
 
     eid, revision = _episode_and_revision(episode)
@@ -265,3 +278,141 @@ async def test_indian_omni_preset_path_rejects_freeform_and_repairs(episode, voi
 def test_ava_and_andrew_remain_freeform():
     assert capabilities(OMNI_DEFAULT)["natural_language_style"]
     assert capabilities("en-US-Andrew:DragonHDOmniLatestNeural")["natural_language_style"]
+
+
+def test_indian_style_wire_schema_is_strict_enum_and_ava_remains_string():
+    schema = strict_json_schema(IndianOmniDraft)
+    props = schema["properties"]["spans"]["items"]["properties"]
+    assert set(props) == {"span_id", "style", "reason"}
+    assert props["style"]["enum"] == list(OMNI_PRESET_STYLES)
+    assert props["style"]["type"] == "string"
+    assert schema["properties"]["spans"]["items"]["additionalProperties"] is False
+    freeform = strict_json_schema(OmniDraft)["properties"]["spans"]["items"]["properties"]
+    assert freeform["style_description"]["type"] == "string"
+    assert "enum" not in freeform["style_description"]
+
+
+def _real_failed_responses(episode):
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures/m5_ananya_omni_failed_run.json"
+    rows = json.loads(fixture.read_text(encoding="utf-8"))["episodes"][episode]
+    assert all(
+        hashlib.sha256(row["raw_output"].encode()).hexdigest() == row["raw_sha256"] for row in rows
+    )
+    return rows
+
+
+@pytest.mark.parametrize("episode", ["gita", "katha"])
+async def test_exact_live_failed_ananya_responses_rejected_then_schema_constrained_output_succeeds(
+    episode,
+):
+    rows = _real_failed_responses(episode)
+    schema = strict_json_schema(IndianOmniDraft)
+    for row in rows:
+        # The stored exact historic output uses the old string field.
+        with pytest.raises(ValidationError):
+            IndianOmniDraft.model_validate_json(row["raw_output"])
+        old = json.loads(row["raw_output"])
+        for span in old["spans"]:
+            span["style"] = span.pop("style_description")
+        # Even changing only the field name cannot allow historical bad values.
+        with pytest.raises(ValidationError):
+            IndianOmniDraft.model_validate(old)
+        with pytest.raises(JsonSchemaError):
+            validate_json_schema(instance=old, schema=schema)
+
+    # Simulate a provider constrained by the new wire schema. Preserve all exact
+    # historic shot knobs and span IDs/reasons; select a valid enum in place of
+    # invalid historical values. This mapping is TEST DATA, not runtime fallback.
+    fixed = json.loads(rows[-1]["raw_output"])
+    choices = {"thoughtful": "reflective", "steady": "calm", "gentle": "reassuring"}
+    for span in fixed["spans"]:
+        historic = span.pop("style_description")
+        span["style"] = choices.get(historic, historic)
+    validate_json_schema(instance=fixed, schema=schema)
+    eid, revision = _episode_and_revision(episode)
+    for old_attempt in rows:
+        # Exact historic output appears first; one valid enum correction recovers.
+        llm = ScriptedLanguageModel(
+            [
+                LlmResponse(content=old_attempt["raw_output"]),
+                scripted_json(fixed),
+            ]
+        )
+        result = await run_audio_pipeline(
+            episode_id=eid,
+            revision=revision,
+            **_fixture(episode),
+            speech_model="dragon_omni",
+            voice=OMNI_INDIAN_VOICES[1],
+            director_mode="llm",
+            llm=llm,
+        )
+        assert len(llm.requests) == 2
+        assert llm.requests[0]["response_schema"][1] == schema
+        assert result["timeline"]["status"] == "ready"
+        assert result["direction_attempts"][0]["raw_output"] == old_attempt["raw_output"]
+        assert result["direction_attempts"][0]["validation_errors"]
+        assert not result["direction_attempts"][1]["validation_errors"]
+        assert "".join(ET.fromstring(result["ssml"]).itertext()) == result["context"]["spoken_text"]
+        assert all(
+            s["style"] in OMNI_PRESET_STYLES for s in result["direction"]["performance_spans"]
+        )
+        assert result["direction"]["applied_controls"]["shot_parameters"] == fixed["shots"]
+
+    llm = ScriptedLanguageModel([scripted_json(fixed)])
+    one_call = await run_audio_pipeline(
+        episode_id=eid,
+        revision=revision,
+        **_fixture(episode),
+        speech_model="dragon_omni",
+        voice=OMNI_INDIAN_VOICES[1],
+        director_mode="llm",
+        llm=llm,
+    )
+    assert len(one_call["direction_attempts"]) == 1
+    assert one_call["timeline"]["status"] == "ready"
+
+
+async def test_indian_enum_provider_schema_rejection_not_retried():
+    def rejected(messages, tools):
+        raise LlmError("provider schema rejected", category="schema_rejection")
+
+    llm = ScriptedLanguageModel([rejected])
+    eid, revision = _episode_and_revision("gita")
+    mock = MeasuredMock()
+    with pytest.raises(AudioFailed, match="before synthesis"):
+        await run_audio_pipeline(
+            episode_id=eid,
+            revision=revision,
+            **_fixture("gita"),
+            speech_model="dragon_omni",
+            voice=OMNI_INDIAN_VOICES[1],
+            director_mode="llm",
+            llm=llm,
+            synthesizer=mock,
+        )
+    assert len(llm.requests) == 1
+    assert not mock.requests
+
+
+async def test_indian_enum_present_in_real_azure_transport_request():
+    import httpx2
+
+    from tests.test_llm import completion, make_llm
+
+    llm, seen, _ = make_llm(
+        lambda r, n: httpx2.Response(200, json=completion({"role": "assistant", "content": "{}"}))
+    )
+    schema = strict_json_schema(IndianOmniDraft)
+    await llm.complete(
+        [{"role": "user", "content": "direction"}],
+        response_schema=("m5_indian_omni_enum", schema),
+    )
+    wire = json.loads(seen[0].content)["response_format"]
+    assert wire["type"] == "json_schema"
+    assert wire["json_schema"]["strict"] is True
+    assert wire["json_schema"]["schema"]["properties"]["spans"]["items"]["properties"]["style"][
+        "enum"
+    ] == list(OMNI_PRESET_STYLES)
