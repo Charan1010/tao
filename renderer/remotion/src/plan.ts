@@ -43,10 +43,10 @@ function assertCinematic(c: Cinematic, frames: number, mode: string) {
     !c.transition || !['cut','dissolve','dip','wipe'].includes(c.transition.kind) ||
     !Number.isInteger(c.transition.frames) ||
     !within(c.transition.frames,0,Math.min(30,Math.floor(frames/3))) ||
-    (c.transition.kind==='cut' ? c.transition.frames!==0 : c.transition.frames===0) ||
+    (c.transition.kind==='cut' ? c.transition.frames!==0 : c.transition.frames<2) ||
     !['classic','minimal','cinematic'].includes(c.caption) ||
     !['classic','parchment','midnight'].includes(c.verse) ||
-    typeof c.intention!=='string')
+    (typeof c.intention!=='string' || c.intention.length<1 || c.intention.length>400))
     throw Error('Invalid cinematic controls');
   const keys=c.camera.keyframes;
   if(keys.length<2 || keys.length>(mode==='creative'?5:2) ||
@@ -56,12 +56,13 @@ function assertCinematic(c: Cinematic, frames: number, mode: string) {
   let previous=-1;
   for(const k of keys) {
     if(!k || !within(k.at,0,1) || k.at<=previous ||
-      !within(k.scale,1,1.3) || !within(k.x,-(k.scale-1)/2,(k.scale-1)/2) ||
-      !within(k.y,-(k.scale-1)/2,(k.scale-1)/2) ||
+      !within(k.scale,1,1.3) || !within(k.x,-(k.scale-1)/2-1e-8,(k.scale-1)/2+1e-8) ||
+      !within(k.y,-(k.scale-1)/2-1e-8,(k.scale-1)/2+1e-8) ||
       !['linear','smooth','in','out'].includes(k.ease))
       throw Error('Unsafe cinematic camera');
     previous=k.at;
   }
+  if(c.atmosphere.reduce((total,a)=>total+a.opacity,0)>.4) throw Error('Combined atmosphere intensity exceeds safe limit');
   for(const a of c.atmosphere) {
     if(!a || !['vignette','haze','light','grain','glow','dust','gradient'].includes(a.kind) ||
       !['warm','cool','neutral'].includes(a.color) ||

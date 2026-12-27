@@ -190,3 +190,25 @@ async def test_safety_rejection_no_retry(monkeypatch, tmp_path):
     assert result["editor"] == "scripted_partial_fallback" and len(llm.requests) == 1
     assert all("cinematic" not in cue for cue in result["cues"])
     assert "not saved" not in (tmp_path / "editor_report.json").read_text()
+
+
+@pytest.mark.asyncio
+async def test_classified_schema_rejection_json_fallback(monkeypatch, tmp_path):
+    mock_context(monkeypatch)
+
+    def reject(*_):
+        raise LlmError("provider details not saved", category="schema_rejection", status_code=400)
+
+    llm = ScriptedLanguageModel(
+        [
+            reject,
+            scripted_json(
+                payload([row("C0"), row("C1"), row("C2", verse=True), row("C3", verse=True)])
+            ),
+        ]
+    )
+    result = await direct_episode(llm, None, plan(), tmp_path, "template")
+    assert result["editor"] == "scripted"
+    assert len(llm.requests) == 2
+    assert llm.requests[1]["response_schema"] == ("__json_object__", {})
+    assert "provider details not saved" not in (tmp_path / "editor_report.json").read_text()

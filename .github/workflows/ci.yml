@@ -102,6 +102,10 @@ jobs:
           assert all('cinematic' in cue for cue in plan['cues'])
           PYTH
           done
+          # The two plans must actually affect the rendered image, not only metadata.
+          if cmp -s runs/m7-editor-template/gita/frames/frame-00015.png runs/m7-editor-creative/gita/frames/frame-00015.png; then
+            echo "Creative and template smoke frame are unexpectedly identical"; exit 1
+          fi
 
   mcp-smoke:
     # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.
