@@ -14,7 +14,7 @@ from backend.agents.visual_cinematic import (
     refine_scene_before_generation,
 )
 from backend.agents.visual_context import VisualContext, VisualFailed
-from backend.agents.visual_director import baseline_direction
+from backend.agents.visual_director import baseline_direction, cinematic_wire_plan
 from backend.agents.visual_pipeline import VisualLimits, prepare_resume, run_visual_pipeline
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json
 from backend.storage.local import LocalArtifactStore
@@ -238,8 +238,8 @@ async def test_cinematic_refinement_reuses_unchanged_and_creates_timed_insert(tm
         cinematic_refine=True,
     )
     assert r.report["status"] == "ready_for_review" and r.report["insert_count"] == 1
-    assert r.report["new_images"] == 2  # changed canonical ref + one insert
-    assert r.report["cache_hits"] == 5
+    assert r.report["new_images"] == 1  # existing complete cache + one measured insert
+    assert r.report["cache_hits"] == 6
     assert len(r.shot_manifest["shots"]) == len(c.shots)
     actual = r.shot_manifest["visual_cues"]
     assert len(actual) == len(c.shots) + 1
@@ -248,7 +248,7 @@ async def test_cinematic_refinement_reuses_unchanged_and_creates_timed_insert(tm
     assert all(
         a["end_sample"] == b["start_sample"] for a, b in zip(actual, actual[1:], strict=False)
     )
-    assert len(reviewer.requests) == 2
+    assert len(reviewer.requests) == 1
     assert provider.calls[0].references[0].asset_id == plan["asset_directions"][0]["asset_id"]
 
 
@@ -335,11 +335,7 @@ async def test_fresh_single_workflow_no_prior_with_sequence_repair_and_cap(tmp_p
     plan = anchor_plan(c)
     ids = [a["asset_id"] for a in c.assets]
     provider = CountingFixture()
-    responses = [scene_response(a) for a in ids]
-    responses[2] = scene_response(
-        ids[2], {"asset_id": ids[1], "role": "palette", "preserve": "colors", "change": "action"}
-    )
-    director = ScriptedLanguageModel([scripted_json(plan), *[scripted_json(r) for r in responses]])
+    director = ScriptedLanguageModel([scripted_json(cinematic_wire_plan(plan))])
     cues = base_cues(c)
     first = response_for(
         cues,
@@ -370,9 +366,11 @@ async def test_fresh_single_workflow_no_prior_with_sequence_repair_and_cap(tmp_p
     assert [r.asset_id for r in provider.calls] == [*ids, ids[-1]]
     assert result.report["new_images"] == len(ids) + 1
     assert result.report["sequence_repairs"] == [{"asset_id": ids[-1], "status": "replaced"}]
-    assert f"scene {ids[2]}" in provider.calls[2].prompt
-    assert [r.asset_id for r in provider.calls[2].references] == [ids[0], ids[1]]
-    assert any(p["type"] == "image_url" for p in director.requests[3]["messages"][1]["content"])
+    assert plan["asset_directions"][2]["image_prompt"] in provider.calls[2].prompt
+    assert [r.asset_id for r in provider.calls[2].references] == [ids[0]]
+    assert len(director.requests) == 1
+    assert len(reviewer.requests) == 1
+    assert result.report["scene_rewrite_calls"] == 0
     assert (
         sum(x["type"] == "image_url" for x in reviewer.requests[0]["messages"][1]["content"])
         == (len(ids) + 5) // 6
@@ -393,9 +391,7 @@ async def test_fresh_base_budget_is_not_spent_on_optional_sequence_repairs(tmp_p
     plan = baseline_direction(c)
     ids = [a["asset_id"] for a in c.assets]
     provider = CountingFixture()
-    director = ScriptedLanguageModel(
-        [scripted_json(plan), *[scripted_json(scene_response(a)) for a in ids]]
-    )
+    director = ScriptedLanguageModel([scripted_json(cinematic_wire_plan(plan))])
     cues = base_cues(c)
     assessment = response_for(
         cues,
@@ -443,19 +439,11 @@ def test_major_visible_defects_fail_even_with_excellent_aesthetics(code):
 
 
 @pytest.mark.asyncio
-async def test_scene_adaptation_failure_keeps_validated_global_plan(tmp_path):
+async def test_scene_rewrite_is_not_required_for_validated_global_plan(tmp_path):
     c = measured_fixture()
     p = baseline_direction(c)
     ids = [a["asset_id"] for a in c.assets]
-    invalid = scene_response("A999")
-    director = ScriptedLanguageModel(
-        [
-            scripted_json(p),
-            scripted_json(invalid),
-            scripted_json(invalid),
-            *[scripted_json(scene_response(a)) for a in ids[1:]],
-        ]
-    )
+    director = ScriptedLanguageModel([scripted_json(cinematic_wire_plan(p))])
     cues = base_cues(c)
     assessment = response_for(cues, ids)
     reviewer = ScriptedLanguageModel([scripted_json(assessment), scripted_json(assessment)])
@@ -469,7 +457,8 @@ async def test_scene_adaptation_failure_keeps_validated_global_plan(tmp_path):
         limits=VisualLimits(max_images=len(ids)),
         cinematic_refine=True,
     )
-    assert result.report["scene_continuity_fallbacks"] == [ids[0]]
+    assert result.report["scene_continuity_fallbacks"] == []
+    assert result.report["scene_rewrite_calls"] == 0 and len(director.requests) == 1
     assert [r.asset_id for r in provider.calls] == ids
     assert result.report["status"] == "ready_for_review"
     assert provider.calls[0].prompt.startswith(p["asset_directions"][0]["image_prompt"])
@@ -482,8 +471,7 @@ async def test_post_batch_anchor_repair_does_not_invalidate_selected_descendants
     ids = [a["asset_id"] for a in c.assets]
     director = ScriptedLanguageModel(
         [
-            scripted_json(p),
-            *[scripted_json(scene_response(a)) for a in ids],
+            scripted_json(cinematic_wire_plan(p)),
         ]
     )
     cues = base_cues(c)
@@ -513,7 +501,8 @@ async def test_post_batch_anchor_repair_does_not_invalidate_selected_descendants
     assert [r.asset_id for r in provider.calls] == ids
     deferred = result.report["sequence_repairs"][0]
     assert deferred["status"] == "deferred_dependency" and ids[1] in deferred["dependent_asset_ids"]
-    assert result.report["status"] == "partial"
+    assert result.report["status"] == "ready_with_warnings"
+    assert result.report["technical_handoff_ready"] and result.report["publication_blocked"]
     assert not result.report["cinematic_sequence_review_ready"]
     selected = result.manifest["assets"]
     assert selected[1]["reference_hashes"][0]["sha256"] == selected[0]["sha256"]
@@ -598,7 +587,8 @@ async def test_safe_transport_diagnostics_and_preserved_resume(tmp_path):
         cinematic_refine=True,
         limits=VisualLimits(max_images=6),
     )
-    assert result.report["status"] == "partial"
+    assert result.report["status"] == "ready_with_warnings"
+    assert result.report["technical_handoff_ready"] and result.report["publication_blocked"]
     assert result.report["cache_hits"] == len(c.assets)
     assert not provider.calls
     assert len(result.manifest["assets"]) == len(c.assets)
@@ -842,3 +832,184 @@ async def test_model_cannot_hide_creative_text_behind_reserved_compiler_header()
     assert result.plan == p
     assert llm.requests[1]["response_schema"][0] == "visual_patch"
     assert "reserved compiler header" in llm.requests[1]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_canonical_director_has_one_writable_registry_and_validates_wrong_ids():
+    from backend.agents.visual_director import direct_visuals
+
+    c = measured_fixture()
+    p = anchor_plan(c)
+    wire = cinematic_wire_plan(p)
+    invalid = copy.deepcopy(wire)
+    invalid["episode_look"]["continuity_anchors"][0]["applies_to_asset_ids"].append("A999")
+    llm = ScriptedLanguageModel([scripted_json(invalid), scripted_json(wire)])
+    result = await direct_visuals(c, llm, mode="llm", canonical_anchors=True)
+    assert result.plan is not None and len(llm.requests) == 2
+    props = llm.requests[0]["response_schema"][1]["properties"]["asset_directions"]["items"]
+    assert "references" not in props["properties"] and "continuity_ids" not in props["properties"]
+    assert (
+        result.plan["asset_directions"][2]["references"][0]["asset_id"] == c.assets[0]["asset_id"]
+    )
+    # Model cannot invent a row-level membership separate from the registry.
+    assert result.plan["asset_directions"][-1]["continuity_ids"] == []
+
+
+class ActualReviewFixture(CountingFixture):
+    provider = "mock-real-v3"
+    model = "mock-real-v3"
+
+    async def generate(self, request):
+        from backend.providers.azure_image import FixtureImageProvider, ImageResult
+
+        self.calls.append(request)
+        synthetic = await FixtureImageProvider().generate(request)
+        return ImageResult(synthetic.data, self.provider, self.model, "mock", 0, "mock")
+
+
+def defect_review(prompt=None):
+    review = good_review()
+    review["issues"] = [
+        {
+            "code": "anatomy",
+            "severity": "major",
+            "observation": "Extra fingers",
+            "suggested_change": "Natural hands",
+        }
+    ]
+    review["revised_image_prompt"] = prompt
+    return review
+
+
+@pytest.mark.asyncio
+async def test_v3_same_reviewer_repairs_once_and_no_second_sequence_repair(tmp_path):
+    c = measured_fixture()
+    p = anchor_plan(c)
+    ids = [a["asset_id"] for a in c.assets]
+    target = ids[-1]
+    director = ScriptedLanguageModel([scripted_json(cinematic_wire_plan(p))])
+    good = good_review()
+    improved = {**good, "comparison_verdict": "improved"}
+    sequence = response_for(
+        base_cues(c),
+        ids,
+        repairs=[
+            {
+                "asset_id": target,
+                "reason": "Another concern",
+                "revised_image_prompt": "Natural closeup.",
+            }
+        ],
+    )
+    review = ScriptedLanguageModel(
+        [
+            *[scripted_json(good) for _ in ids[:-1]],
+            scripted_json(
+                defect_review("Natural hands, calm warm light and restrained composition.")
+            ),
+            scripted_json(improved),
+            scripted_json(sequence),
+        ]
+    )
+    provider = ActualReviewFixture()
+    result = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path),
+        director=director,
+        provider=provider,
+        review_model=review,
+        cinematic_refine=True,
+        limits=VisualLimits(max_images=len(ids) + 2, max_repairs=2),
+    )
+    assert len(director.requests) == 1
+    assert [r.asset_id for r in provider.calls] == [*ids, target]
+    assert result.report["replacement_attempted_asset_ids"] == [target]
+    assert result.report["status"] == "ready_with_warnings"
+    assert result.report["technical_handoff_ready"] and result.report["publication_blocked"]
+    assert result.report["sequence_repairs"][0]["status"] == "deferred_budget_or_mode"
+    assert sum(r["response_schema"][0] == "cinematic_sequence" for r in review.requests) == 1
+    assert "Original candidate" in json.dumps(review.requests[-2]["messages"][1]["content"])
+
+
+@pytest.mark.asyncio
+async def test_v3_worse_replacement_preserves_original_and_continues(tmp_path):
+    c = measured_fixture()
+    p = anchor_plan(c)
+    ids = [a["asset_id"] for a in c.assets]
+    target = ids[0]
+    director = ScriptedLanguageModel([scripted_json(cinematic_wire_plan(p))])
+    bad = defect_review("Natural single subject with realistic hands in soft light.")
+    worse = {**defect_review(), "comparison_verdict": "worse"}
+    sequence = response_for(base_cues(c), ids)
+    review = ScriptedLanguageModel(
+        [
+            scripted_json(bad),
+            scripted_json(worse),
+            *[scripted_json(good_review()) for _ in ids[1:]],
+            scripted_json(sequence),
+        ]
+    )
+    provider = ActualReviewFixture()
+    store = LocalArtifactStore(tmp_path)
+    result = await run_visual_pipeline(
+        c,
+        store,
+        director=director,
+        provider=provider,
+        review_model=review,
+        cinematic_refine=True,
+        limits=VisualLimits(max_images=len(ids) + 1, max_repairs=1),
+    )
+    assert [r.asset_id for r in provider.calls] == [target, *ids]
+    selected = result.manifest["assets"][0]
+    assert "/attempt-01/" in selected["file"]
+    assert selected["status"] == "needs_review"
+    assert result.report["status"] == "ready_with_warnings"
+    assert result.report["technically_usable_count"] == len(ids)
+    assert all(s["asset_file"] for s in result.shot_manifest["shots"] if s["asset_id"])
+    # The selected original request/hash still verifies after attempted replacement.
+    resume = await prepare_resume(c, store, provider, run_id="123", mode="llm")
+    assert resume and len(resume.records) == len(ids)
+
+
+@pytest.mark.asyncio
+async def test_v3_sequence_repair_uses_actual_neighbours_without_new_director(tmp_path):
+    c = measured_fixture()
+    p = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+    aid = ids[2]
+    director = ScriptedLanguageModel([scripted_json(cinematic_wire_plan(p))])
+    sequence = response_for(
+        base_cues(c),
+        ids,
+        repairs=[
+            {
+                "asset_id": aid,
+                "reason": "Bridge visual contrast with prior and next",
+                "revised_image_prompt": "A coherent contemplative scene with quiet natural light.",
+            }
+        ],
+    )
+    review = ScriptedLanguageModel(
+        [
+            *[scripted_json(good_review()) for _ in ids],
+            scripted_json(sequence),
+            scripted_json({**good_review(), "comparison_verdict": "improved"}),
+        ]
+    )
+    provider = ActualReviewFixture()
+    result = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path),
+        director=director,
+        provider=provider,
+        review_model=review,
+        cinematic_refine=True,
+        limits=VisualLimits(max_images=len(ids) + 1, max_repairs=1),
+    )
+    assert [r.asset_id for r in provider.calls] == [*ids, aid]
+    assert len(director.requests) == 1 and len(review.requests) == len(ids) + 2
+    assert result.report["status"] == "ready_for_review"
+    content = review.requests[-1]["messages"][1]["content"]
+    assert "Original candidate" in json.dumps(content)
+    assert sum(x["type"] == "image_url" for x in content) >= 3
