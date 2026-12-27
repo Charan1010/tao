@@ -21,7 +21,9 @@ from backend.agents.audio_omni import (
     IndianOmniDraft,
     OmniDraft,
     OmniShotControls,
+    _decode_fixed_draft,
     capabilities,
+    fixed_omni_schema,
     resolve_voice,
 )
 from backend.providers.azure_llm import (
@@ -133,25 +135,24 @@ def _draft(messages, tools):
     assert payload["research"]["evidence_candidates"]
     assert all("additional_pause_allowed" not in row for row in payload["ordered_spans"])
     return {
-        "shots": [
-            dict(shot_id=row["shot_id"], temperature=0.7, top_p=0.7, top_k=22, cfg_scale=1.4)
+        "shots": {
+            row["shot_id"]: dict(temperature=0.7, top_p=0.7, top_k=22, cfg_scale=1.4)
             for row in payload["shot_contexts"]
-        ],
-        "spans": [
-            dict(
-                span_id=row["span_id"],
+        },
+        "spans": {
+            row["span_id"]: dict(
                 style_description="Warm thoughtful curiosity",
                 reason="Preserve the arc of the story",
             )
             for row in payload["ordered_spans"]
-        ],
+        },
     }
 
 
 async def test_omni_invalid_control_repaired_before_synthesis():
     def bad(messages, tools):
         draft = _draft(messages, tools)
-        draft["spans"][0]["pitch_st"] = 2
+        draft["spans"]["V001"]["pitch_st"] = 2
         return scripted_json(draft)
 
     def good(messages, tools):
@@ -176,7 +177,7 @@ async def test_omni_invalid_control_repaired_before_synthesis():
 async def test_omni_invalid_direction_never_synthesizes():
     def bad(messages, tools):
         draft = _draft(messages, tools)
-        draft["shots"][0]["temperature"] = 1.5
+        draft["shots"]["S001"]["temperature"] = 1.5
         return scripted_json(draft)
 
     mock = MeasuredMock()
@@ -250,7 +251,7 @@ async def test_indian_omni_preset_path_rejects_freeform_and_repairs(episode, voi
     def good(messages, tools):
         assert "style" in messages[-1]["content"]
         draft = _draft(messages, tools)
-        for row in draft["spans"]:
+        for row in draft["spans"].values():
             row.pop("style_description")
             row["style"] = "reflective"
         return scripted_json(draft)
@@ -331,13 +332,16 @@ async def test_exact_live_failed_ananya_responses_rejected_then_schema_constrain
         historic = span.pop("style_description")
         span["style"] = choices.get(historic, historic)
     validate_json_schema(instance=fixed, schema=schema)
+    wire = _keyed(fixed)
+    schema = fixed_omni_schema(list(wire["shots"]), list(wire["spans"]), freeform=False)
+    validate_json_schema(instance=wire, schema=schema)
     eid, revision = _episode_and_revision(episode)
     for old_attempt in rows:
         # Exact historic output appears first; one valid enum correction recovers.
         llm = ScriptedLanguageModel(
             [
                 LlmResponse(content=old_attempt["raw_output"]),
-                scripted_json(fixed),
+                scripted_json(wire),
             ]
         )
         result = await run_audio_pipeline(
@@ -361,7 +365,7 @@ async def test_exact_live_failed_ananya_responses_rejected_then_schema_constrain
         )
         assert result["direction"]["applied_controls"]["shot_parameters"] == fixed["shots"]
 
-    llm = ScriptedLanguageModel([scripted_json(fixed)])
+    llm = ScriptedLanguageModel([scripted_json(wire)])
     one_call = await run_audio_pipeline(
         episode_id=eid,
         revision=revision,
@@ -405,7 +409,7 @@ async def test_indian_enum_present_in_real_azure_transport_request():
     llm, seen, _ = make_llm(
         lambda r, n: httpx2.Response(200, json=completion({"role": "assistant", "content": "{}"}))
     )
-    schema = strict_json_schema(IndianOmniDraft)
+    schema = fixed_omni_schema(["S001"], ["V001", "V002"], freeform=False)
     await llm.complete(
         [{"role": "user", "content": "direction"}],
         response_schema=("m5_indian_omni_enum", schema),
@@ -413,6 +417,139 @@ async def test_indian_enum_present_in_real_azure_transport_request():
     wire = json.loads(seen[0].content)["response_format"]
     assert wire["type"] == "json_schema"
     assert wire["json_schema"]["strict"] is True
-    assert wire["json_schema"]["schema"]["properties"]["spans"]["items"]["properties"]["style"][
-        "enum"
-    ] == list(OMNI_PRESET_STYLES)
+    assert wire["json_schema"]["schema"]["$defs"]["span"]["properties"]["style"]["enum"] == list(
+        OMNI_PRESET_STYLES
+    )
+
+
+def _keyed(old):
+    return {
+        name: {row[id_field]: {k: v for k, v in row.items() if k != id_field} for row in old[name]}
+        for name, id_field in (("shots", "shot_id"), ("spans", "span_id"))
+    }
+
+
+def _neerja_live():
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures/m5_neerja_coverage_live_run.json"
+    data = json.loads(fixture.read_text(encoding="utf-8"))
+    for rows in data["episodes"].values():
+        for row in rows:
+            assert hashlib.sha256(row["raw_output"].encode()).hexdigest() == row["raw_sha256"]
+    return data["episodes"]
+
+
+@pytest.mark.parametrize("voice", [OMNI_INDIAN_VOICES[0], OMNI_DEFAULT])
+def test_fixed_wire_keys_require_every_shot_and_span_and_reject_extra(voice):
+    from copy import deepcopy
+
+    shots = [f"S{i:03d}" for i in range(1, 12)]
+    spans = [f"V{i:03d}" for i in range(1, 21)]
+    wire = _keyed(json.loads(_neerja_live()["ananya_katha"][0]["raw_output"]))
+    freeform = voice == OMNI_DEFAULT
+    if freeform:
+        for row in wire["spans"].values():
+            row["style_description"] = row.pop("style")
+    schema = fixed_omni_schema(shots, spans, freeform=freeform)
+    assert schema["properties"]["shots"]["required"] == shots
+    assert schema["properties"]["spans"]["required"] == spans
+    assert schema["properties"]["spans"]["additionalProperties"] is False
+    validate_json_schema(instance=wire, schema=schema)
+    for name, key in (("shots", "S011"), ("spans", "V019")):
+        broken = deepcopy(wire)
+        broken[name].pop(key)
+        with pytest.raises(JsonSchemaError):
+            validate_json_schema(instance=broken, schema=schema)
+        with pytest.raises(ValueError, match=key):
+            _decode_fixed_draft(json.dumps(broken), shots, spans, freeform=freeform)
+    broken = deepcopy(wire)
+    broken["spans"]["V999"] = broken["spans"]["V001"]
+    with pytest.raises(JsonSchemaError):
+        validate_json_schema(instance=broken, schema=schema)
+    with pytest.raises(ValueError, match="V999"):
+        _decode_fixed_draft(json.dumps(broken), shots, spans, freeform=freeform)
+    # JSON order can differ, but Python binds to exact trusted ID, never position.
+    wire["spans"] = dict(reversed(list(wire["spans"].items())))
+    direction = _decode_fixed_draft(json.dumps(wire), shots, spans, freeform=freeform)
+    assert [r.span_id for r in direction.spans] == spans
+    for row in direction.spans:
+        assert row.reason == wire["spans"][row.span_id]["reason"]
+    with pytest.raises(ValueError, match="Duplicate JSON key: V001"):
+        _decode_fixed_draft(
+            json.dumps(wire).replace('"V002":', '"V001":', 1),
+            shots,
+            spans,
+            freeform=freeform,
+        )
+
+
+async def test_exact_neerja_incomplete_attempts_fail_closed_and_feedback_names_missing_ids():
+    data = _neerja_live()
+    historic = data["katha"]
+    wire = _keyed(json.loads(data["ananya_katha"][0]["raw_output"]))
+    eid, revision = _episode_and_revision("katha")
+    args = dict(
+        episode_id=eid,
+        revision=revision,
+        **_fixture("katha"),
+        speech_model="dragon_omni",
+        voice=OMNI_INDIAN_VOICES[0],
+        director_mode="llm",
+    )
+    for row in historic:
+        # Old exact list and equivalent partial key map are independently rejected.
+        partial = _keyed(json.loads(row["raw_output"]))
+        schema = fixed_omni_schema(list(wire["shots"]), list(wire["spans"]), freeform=False)
+        with pytest.raises(JsonSchemaError):
+            validate_json_schema(instance=partial, schema=schema)
+
+        def good(messages, tools):
+            feedback = messages[-1]["content"]
+            assert "expected 20, received 10" in feedback
+            assert "V011" in feedback and "V019" in feedback
+            assert "Required spans (20)" in feedback
+            return scripted_json(wire)
+
+        llm = ScriptedLanguageModel([LlmResponse(content=row["raw_output"]), good])
+        result = await run_audio_pipeline(**args, llm=llm)
+        assert result["timeline"]["status"] == "ready"
+        assert len(result["direction_attempts"]) == 2
+        assert result["direction_attempts"][0]["raw_output"] == row["raw_output"]
+        assert len(result["direction"]["performance_spans"]) == 20
+        assert "".join(ET.fromstring(result["ssml"]).itertext()) == result["context"]["spoken_text"]
+    mock = MeasuredMock()
+    llm = ScriptedLanguageModel([LlmResponse(content=r["raw_output"]) for r in historic])
+    with pytest.raises(AudioFailed, match="before synthesis"):
+        await run_audio_pipeline(**args, llm=llm, synthesizer=mock)
+    assert not mock.requests
+
+
+@pytest.mark.parametrize(
+    "episode,source,voice",
+    [
+        ("gita", "gita", OMNI_INDIAN_VOICES[0]),
+        ("gita", "ananya_gita", OMNI_INDIAN_VOICES[1]),
+        ("katha", "ananya_katha", OMNI_INDIAN_VOICES[1]),
+    ],
+)
+async def test_exact_successful_live_directions_preserved_in_keyed_contract(episode, source, voice):
+    old = json.loads(_neerja_live()[source][0]["raw_output"])
+    wire = _keyed(old)
+    eid, revision = _episode_and_revision(episode)
+    llm = ScriptedLanguageModel([scripted_json(wire)])
+    result = await run_audio_pipeline(
+        episode_id=eid,
+        revision=revision,
+        **_fixture(episode),
+        speech_model="dragon_omni",
+        voice=voice,
+        director_mode="llm",
+        llm=llm,
+    )
+    assert result["timeline"]["status"] == "ready"
+    assert result["direction"]["applied_controls"]["shot_parameters"] == old["shots"]
+    assert [
+        (x["span_id"], x["style"], x["reason"]) for x in result["direction"]["performance_spans"]
+    ] == [(x["span_id"], x["style"], x["reason"]) for x in old["spans"]]
+    assert len(llm.requests) == 1

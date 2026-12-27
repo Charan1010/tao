@@ -219,19 +219,17 @@ def _scripted_voice_direction_model(speech_model: str = "classic") -> ScriptedLa
         if speech_model == "dragon_omni":
             return scripted_json(
                 {
-                    "shots": [
-                        {
-                            "shot_id": row["shot_id"],
+                    "shots": {
+                        row["shot_id"]: {
                             "temperature": 0.7,
                             "top_p": 0.7,
                             "top_k": 22,
                             "cfg_scale": 1.4,
                         }
                         for row in payload["shot_contexts"]
-                    ],
-                    "spans": [
-                        {
-                            "span_id": row["span_id"],
+                    },
+                    "spans": {
+                        row["span_id"]: {
                             **(
                                 {"style_description": "Warm thoughtful narration, gently curious"}
                                 if payload["voice_capabilities"]["natural_language_style"]
@@ -240,7 +238,7 @@ def _scripted_voice_direction_model(speech_model: str = "classic") -> ScriptedLa
                             "reason": "Scripted offline Omni audition",
                         }
                         for row in spans
-                    ],
+                    },
                 }
             )
         rows = []

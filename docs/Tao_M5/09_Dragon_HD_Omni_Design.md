@@ -57,3 +57,37 @@ The live Speech preflight succeeded, but both episodes failed before narration s
 Indian Omni now has its own strict response schema: each span returns immutable `span_id`, `style` as a JSON enum containing exactly the 12 registered preset values, and a brief `reason` for audit only. The Azure OpenAI Chat Completions adapter sends `response_format.type=json_schema`, `strict=true`, and that enum. The same enum drives Python validation, capability advertisement, and SSML compilation. Ava/Andrew retain their natural-language `style_description`. There is no arbitrary descriptive style field in the Indian model's response, no synonym coercion at runtime, and no voice fallback. If a provider nevertheless returns invalid structured data, one correction using the same strict enum is allowed; if the provider rejects the schema itself, do not repeat an unchanged API call. No synthesis is attempted for an invalid plan.
 
 Regression fixture `tests/fixtures/m5_ananya_omni_failed_run.json` contains the four exact raw failed responses from artifact 17992673486 and their SHA-256 values. Tests reject these historic responses and reject their same invalid style values even if only the key is changed. A simulated schema-constrained response using allowed enum values and original knobs/IDs succeeds for both pinned episodes, including one corrective attempt replay and a first-pass valid response. No paid calls are used for these tests.
+
+### Fixed-key direction coverage after live Neerja audition
+
+The live Neerja Katha run 52156364845 retained all 11 shot-control rows, but its
+first GPT response returned only V001–V010 (10 of 20 sentence spans). The old
+generic order error prompted a second response with V001–V009 and V020, still
+only 10 rows. No Katha synthesis was attempted. This is a coverage contract
+defect, not a style enumeration or speech-provider failure.
+
+Both Indian preset and Ava/Andrew freeform Omni directions now use strict
+JSON-schema objects keyed by the actual immutable IDs. Python constructs
+required keys from validated context and uses shared definitions for the
+control objects. All keys must be present and no extra keys are allowed.
+Ava/Andrew retain free-text descriptions; Indian style remains an enum.
+The decoder rejects duplicate JSON keys, missing/extra keys and shadow ID
+fields, binds by the named source and emits the existing downstream list
+contract in canonical order. It does not fill missing creative decisions or
+assign compacted beat-level directions to sentence IDs. The bounded repair
+provides missing/extra IDs and counts explicitly alongside full prior context.
+Local Pydantic range and style validations remain unchanged.
+
+Azure documents strict schemas with required properties, additionalProperties
+false, shared definitions, at most 100 object properties and five nesting
+levels ([Microsoft Learn](https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/structured-outputs)).
+Shared definitions avoid duplicating shot/span controls. Oversize direction
+schemas fail before any request and ask to reduce span detail; no silent
+fallback. Gita (8 shots, 16 spans) and Katha (11 shots, 20 spans) are below
+the limit. Classic Neural is unchanged.
+
+Recorded regressions in tests/fixtures/m5_neerja_coverage_live_run.json contain
+the exact failed outputs and successful Neerja Gita and Ananya Gita/Katha
+outputs, with SHA256 for each raw response. The successful values survive
+conversion to fixed keyed format unchanged. Offline replay does not establish
+new live voice quality or incur synthesis charges.
