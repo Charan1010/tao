@@ -211,11 +211,34 @@ def _verify_manifest_hashes(row: dict[str, Any]) -> None:
             raise SystemExit(f"Fixture hash mismatch for {base_dir / name}")
 
 
-def _scripted_voice_direction_model() -> ScriptedLanguageModel:
+def _scripted_voice_direction_model(speech_model: str = "classic") -> ScriptedLanguageModel:
     def _respond(messages, tools):  # type: ignore[no-untyped-def]
         del tools
         payload = json.loads(messages[-1]["content"])
         spans = payload.get("ordered_spans") or []
+        if speech_model == "dragon_omni":
+            return scripted_json(
+                {
+                    "shots": [
+                        {
+                            "shot_id": row["shot_id"],
+                            "temperature": 0.7,
+                            "top_p": 0.7,
+                            "top_k": 22,
+                            "cfg_scale": 1.4,
+                        }
+                        for row in payload["shot_contexts"]
+                    ],
+                    "spans": [
+                        {
+                            "span_id": row["span_id"],
+                            "style_description": "Warm thoughtful narration, gently curious",
+                            "reason": "Scripted offline Omni audition",
+                        }
+                        for row in spans
+                    ],
+                }
+            )
         rows = []
         for idx, span in enumerate(spans):
             is_first = idx == 0
@@ -253,6 +276,7 @@ async def _run_single(
     llm: LanguageModel | None,
     llm_kind: str,
     performance_detail: Literal["sentence", "phrase"] = "sentence",
+    speech_model: str = "classic",
 ) -> dict[str, Any]:
     voice = _normalize_voice(voice)
     base = Path(row["base_dir"])
@@ -283,7 +307,7 @@ async def _run_single(
     }
     llm_for_episode = llm
     if director_mode == "llm" and llm_kind == "scripted":
-        llm_for_episode = _scripted_voice_direction_model()
+        llm_for_episode = _scripted_voice_direction_model(speech_model)
     try:
         result = await run_audio_pipeline(
             episode_id=str(row["episode_id"]),
@@ -299,6 +323,7 @@ async def _run_single(
             director_mode=director_mode,
             llm=llm_for_episode,
             performance_detail=performance_detail,
+            speech_model=speech_model,
         )
     except AudioFailed as exc:
         failure_keys = await persist_audio_failure(
@@ -368,7 +393,16 @@ async def main_async(args: argparse.Namespace) -> int:
         except LlmNotConfigured as exc:
             raise SystemExit(str(exc)) from exc
 
-    normalized_voice = _normalize_voice(args.voice)
+    from backend.agents.audio_omni import resolve_voice
+
+    speech_model = getattr(args, "speech_model", "classic")
+    voice_override = args.voice or (
+        os.environ.get("AZURE_SPEECH_VOICE") if speech_model == "classic" else None
+    )
+    try:
+        normalized_voice = resolve_voice(speech_model, voice_override)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     performance_detail = getattr(args, "performance_detail", "sentence")
     out_root = _resolve_path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -396,11 +430,13 @@ async def main_async(args: argparse.Namespace) -> int:
                 llm=llm,
                 llm_kind=args.llm,
                 performance_detail=performance_detail,
+                speech_model=speech_model,
             )
         )
     run_doc = {
         "run_id": f"m5-{int(time.time())}",
         "input_mode": args.input_mode,
+        "speech_model": speech_model,
         "performance_detail": performance_detail,
         "voice": normalized_voice,
         "live": bool(args.live),
@@ -469,8 +505,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--voice",
-        default=_normalize_voice(os.environ.get("AZURE_SPEECH_VOICE")),
+        default="",
     )
+    parser.add_argument("--speech-model", choices=["classic", "dragon_omni"], default="classic")
     parser.add_argument("--live", action="store_true", help="Use Azure Speech instead of fake.")
     parser.add_argument("--authorize-paid-calls", action="store_true")
     return parser

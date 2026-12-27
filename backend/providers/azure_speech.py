@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 import wave
@@ -351,3 +352,137 @@ def _safe_int(value: Any) -> int | None:
         return int(value)
     except Exception:  # noqa: BLE001
         return None
+
+
+class OmniShotSynthesizer:
+    """Render each shot once; assemble measured PCM and explicit reading holds.
+
+    Never ask Omni for unsupported bookmarks/breaks. Internal boundary records
+    are computed from the assembled sample offsets, not provider callbacks.
+    """
+
+    def __init__(self, delegate: SpeechSynthesizer) -> None:
+        self._delegate = delegate
+
+    async def synthesize(
+        self,
+        *,
+        ssml: str,
+        shot_plans: list[ShotSynthesisPlan],
+        output_wav_path: Path | None = None,
+    ) -> SpeechSynthesisOutput:
+        from dataclasses import replace
+        from xml.etree import ElementTree as ET
+
+        ns = "http://www.w3.org/2001/10/synthesis"
+        root = ET.fromstring(ssml)
+        voices = list(root)
+        if len(voices) != len(shot_plans):
+            raise SpeechSynthesisError("Omni request count must equal ordered shot count")
+        allowed = {f"{{{ns}}}voice", "{https://www.w3.org/2001/mstts}express-as"}
+        requests: list[tuple[ShotSynthesisPlan, str]] = []
+        for voice, plan in zip(voices, shot_plans, strict=True):
+            if voice.tag != f"{{{ns}}}voice" or any(n.tag not in allowed for n in voice.iter()):
+                raise SpeechSynthesisError("Unsupported element in final Omni SSML")
+            if "".join(voice.itertext()).strip() != plan.speech_text.strip():
+                raise SpeechSynthesisError(f"Omni SSML shot text mismatch: {plan.shot_id}")
+            single = ET.Element(root.tag, root.attrib)
+            single.append(voice)
+            request = ET.tostring(single, encoding="unicode")
+            if len(request.encode("utf-8")) > 64 * 1024:
+                raise SpeechSynthesisError(f"Omni SSML exceeds 64 KiB: {plan.shot_id}")
+            requests.append((plan, request))
+        pcm = bytearray()
+        events: list[SpeechEvent] = []
+        total_samples = 0
+        total_chars = 0
+        provider: str | None = None
+        selected_voice: str | None = None
+        for plan, request in requests:
+            # Do not let even the offline delegate add holds. Timing is owned here.
+            output = await self._delegate.synthesize(
+                ssml=request,
+                shot_plans=[
+                    replace(
+                        plan,
+                        pause_seconds=0,
+                        quote_hold_seconds=0,
+                        extra_hold_seconds=0,
+                    )
+                ],
+            )
+            with wave.open(io.BytesIO(output.wav_bytes), "rb") as wav:
+                if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (24000, 1, 2):
+                    raise SpeechSynthesisError(f"Unexpected Omni WAV format: {plan.shot_id}")
+                count = wav.getnframes()
+                frames = wav.readframes(count)
+                if count <= 0 or len(frames) != 2 * count:
+                    raise SpeechSynthesisError(f"Empty or truncated Omni WAV: {plan.shot_id}")
+            if provider is not None and (
+                output.provider != provider or output.voice != selected_voice
+            ):
+                raise SpeechSynthesisError("Omni provider or voice changed during synthesis")
+            provider, selected_voice = output.provider, output.voice
+
+            def marker(label: str, sample: int, shot_id: str = plan.shot_id) -> SpeechEvent:
+                return SpeechEvent(
+                    event_type="assembly_boundary",
+                    marker_id=f"shot:{shot_id}:{label}",
+                    offset_ticks=_ticks_from_seconds(sample / 24000),
+                    duration_ticks=None,
+                )
+
+            events.append(marker("start", total_samples))
+            offset_ticks = _ticks_from_seconds(total_samples / 24000)
+            duration_ticks = _ticks_from_seconds(count / 24000)
+            for event in output.events:
+                if event.event_type != "word_boundary":
+                    continue
+                if not 0 <= event.offset_ticks <= duration_ticks:
+                    raise SpeechSynthesisError(f"Omni word event outside PCM: {plan.shot_id}")
+                if event.duration_ticks is not None and (
+                    event.duration_ticks < 0
+                    or event.offset_ticks + event.duration_ticks > duration_ticks + 500
+                ):
+                    raise SpeechSynthesisError(f"Omni word duration outside PCM: {plan.shot_id}")
+                events.append(
+                    replace(
+                        event,
+                        offset_ticks=event.offset_ticks + offset_ticks,
+                        # Provider text offset refers to one request's XML, not an
+                        # aggregate document; never invent a global character offset.
+                        text_offset=None,
+                    )
+                )
+            pcm.extend(frames)
+            total_samples += count
+            events.append(marker("speech_end", total_samples))
+            hold_samples = sum(
+                _samples_from_seconds(s, 24000)
+                for s in (plan.pause_seconds, plan.quote_hold_seconds, plan.extra_hold_seconds)
+            )
+            pcm.extend(b"\0\0" * hold_samples)
+            total_samples += hold_samples
+            events.append(marker("end", total_samples))
+            total_chars += len(plan.speech_text)
+        if provider is None or selected_voice is None:
+            raise SpeechSynthesisError("No Omni shots synthesized")
+        with io.BytesIO() as buffer:
+            with wave.open(buffer, "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(24000)
+                wav.writeframes(pcm)
+            wav_bytes = buffer.getvalue()
+        if output_wav_path:
+            await asyncio.to_thread(output_wav_path.write_bytes, wav_bytes)
+        return SpeechSynthesisOutput(
+            wav_bytes=wav_bytes,
+            sample_rate_hz=24000,
+            channels=1,
+            sample_width_bytes=2,
+            events=events,
+            provider=provider,
+            voice=selected_voice,
+            character_count=total_chars,
+        )
