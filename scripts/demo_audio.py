@@ -232,7 +232,11 @@ def _scripted_voice_direction_model(speech_model: str = "classic") -> ScriptedLa
                     "spans": [
                         {
                             "span_id": row["span_id"],
-                            "style_description": "Warm thoughtful narration, gently curious",
+                            "style_description": (
+                                "Warm thoughtful narration, gently curious"
+                                if payload["voice_capabilities"]["natural_language_style"]
+                                else "reflective"
+                            ),
                             "reason": "Scripted offline Omni audition",
                         }
                         for row in spans

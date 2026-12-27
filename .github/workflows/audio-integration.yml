@@ -28,7 +28,7 @@ on:
           - classic
           - dragon_omni
       voice:
-        description: "Azure Speech voice name (optional override)"
+        description: "Optional exact voice; Indian Omni example: en-in-neerja:DragonHDOmniLatestNeural"
         required: false
         default: ""
       director_mode:
@@ -181,7 +181,7 @@ jobs:
 
           import azure.cognitiveservices.speech as speechsdk
 
-          from backend.agents.audio_omni import resolve_voice
+          from backend.agents.audio_omni import capabilities, resolve_voice
 
           model = os.environ["TAO_SPEECH_MODEL"]
           override = os.environ.get("AZURE_SPEECH_VOICE") or (
@@ -221,18 +221,26 @@ jobs:
           if model == "dragon_omni":
               word_events = []
               synthesizer.synthesis_word_boundary.connect(lambda evt: word_events.append(evt))
-              # Verify the actual Omni voice, free-form delivery and word event path.
+              # Verify requested voice and style mode with SDK word events, never fall back.
+              caps = capabilities(voice)
+              if not caps["natural_language_style"]:
+                  print(f"Indian Omni catalog voice {voice}; verifying availability and preset style")
+              style = (
+                  "Warm, curious, thoughtful narration"
+                  if caps["natural_language_style"] else "reflective"
+              )
+              locale = caps["locale"]
               ssml = (
                   "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
-                  "xmlns:mstts='https://www.w3.org/2001/mstts' xml:lang='en-US'>"
+                  f"xmlns:mstts='https://www.w3.org/2001/mstts' xml:lang='{locale}'>"
                   f"<voice name='{voice}' parameters='temperature=0.7;top_p=0.7;top_k=22;cfg_scale=1.4'>"
-                  "<mstts:express-as style='Warm, curious, thoughtful narration'>"
+                  f"<mstts:express-as style='{style}'>"
                   "Imagine a moment of peaceful reflection."
                   "</mstts:express-as></voice></speak>"
               )
               result = synthesizer.speak_ssml_async(ssml).get()
               if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
-                  raise SystemExit("Omni smoke failed: " + json.dumps(cancellation_payload(result)))
+                  raise SystemExit(f"Omni smoke failed for requested voice {voice}: " + json.dumps(cancellation_payload(result)))
               if not word_events:
                   raise SystemExit("Omni smoke produced no measured word events")
               print("Dragon HD Omni style and word-boundary smoke passed")
