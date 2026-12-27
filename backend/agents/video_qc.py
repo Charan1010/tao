@@ -136,7 +136,8 @@ def verify_video(out: Path, plan: dict, scale: float) -> dict:
         "audio_sync": sync,
         "sha256": digest(media.read_bytes()),
         "scale": scale,
-        "editor": "deterministic",
+        "editor": plan["editor"],
+        "motion_mode": plan["motion_mode"],
         "pinned_runs": plan["pinned_runs"],
         "source_audio_sha256": plan["audio"]["sha256"],
         "selected_asset_sha256": {
