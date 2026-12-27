@@ -361,6 +361,17 @@ async def direct_visuals(
                 plan = raw
             plan, style_corrections = reconcile_style_labels(plan, context)
             errors, missing = validate_direction(plan, context, allow_missing=idx == 0)
+            # Reserved compiler header is not creative model output; never strip
+            # model-originated wording by mistaking it for an existing machine suffix.
+            if isinstance(raw, dict):
+                for row in raw.get("asset_directions", []):
+                    if (
+                        isinstance(row, dict)
+                        and "reference conditioning:" in str(row.get("image_prompt", "")).lower()
+                    ):
+                        errors.append(
+                            f"{row.get('asset_id')}: creative prompt uses reserved compiler header"
+                        )
             attempts.append(
                 {
                     "attempt": idx + 1,
@@ -467,6 +478,11 @@ async def repair_visual_asset(
         errors = _shape_errors(PATCH_VALIDATOR, raw)
         if not errors and [r["asset_id"] for r in raw["asset_directions"]] != [asset_id]:
             errors.append("Repair targeted wrong asset")
+        if (
+            not errors
+            and "reference conditioning:" in raw["asset_directions"][0]["image_prompt"].lower()
+        ):
+            errors.append("Creative prompt uses reserved compiler header")
         if not errors:
             merged = {
                 **plan,

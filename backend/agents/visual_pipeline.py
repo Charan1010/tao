@@ -12,10 +12,14 @@ from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
 from backend.agents.visual_cinematic import (
+    FINAL_IMAGE_GUARD,
     assess_sequence,
     base_cues,
+    correct_compiled_prompt,
     cut_candidates,
     enforce_anchors,
+    final_image_prompt,
+    final_prompt_errors,
     reference_prompt,
     refine_scene_before_generation,
 )
@@ -450,20 +454,62 @@ async def run_visual_pipeline(
             current_refs = [
                 {"asset_id": r.asset_id, "role": r.role, "sha256": r.sha256} for r in ref_bytes
             ]
-            if (
-                cinematic_refine
-                and row["references"]
-                and (
-                    prior is None
-                    or trial > 0
-                    or prior["reference_hashes"] != current_refs
-                    or prior["direction_sha256"] != sha256(canonical_bytes(row))
-                )
-            ):
+            exact_prior = (
+                trial == 0
+                and prior is not None
+                and prior["reference_hashes"] == current_refs
+                and prior["direction_sha256"] == sha256(canonical_bytes(row))
+            )
+            # Keep exact previously accepted provider requests cacheable. Fresh or
+            # changed rows only receive deterministic fixed-role instructions.
+            if exact_prior:
+                prompt = row["image_prompt"]
+                if not prompt.lower().endswith(FINAL_IMAGE_GUARD.lower()):
+                    prompt += " " + FINAL_IMAGE_GUARD
+            else:
+                prompt = final_image_prompt(row["image_prompt"], row["references"])
+            errors = final_prompt_errors(row["image_prompt"]) + final_prompt_errors(prompt)
+            if errors:
+                corrected = None
+                if director is not None and mode == "llm":
+                    corrected, details, correction_usage = await correct_compiled_prompt(
+                        context,
+                        aid,
+                        row["image_prompt"],
+                        row["references"],
+                        director,
+                        compiled=prompt,
+                        errors=errors,
+                    )
+                    usage.add(correction_usage)
+                    await _save_json(store, ap + "/compiled_prompt_correction.json", details)
+                if corrected is None:
+                    failure = {
+                        "asset_id": aid,
+                        "status": "failed",
+                        "error": "compiled_prompt_validation",
+                        "errors": errors,
+                        "submission_attempted": False,
+                    }
+                    await _save_json(store, ap + "/result.json", failure)
+                    assets[aid] = failure
+                    break
+                row["image_prompt"] = reference_prompt(corrected, row["references"])
+                prompt = final_image_prompt(row["image_prompt"], row["references"])
+            # The creative prompt itself is never shortened by Python.
+            if not exact_prior and row["references"]:
                 row["image_prompt"] = reference_prompt(row["image_prompt"], row["references"])
-            prompt = row["image_prompt"]
-            if not prompt.lower().endswith("no readable writing, text, logos or watermarks."):
-                prompt += " No readable writing, text, logos or watermarks."
+            if final_prompt_errors(prompt):
+                failure = {
+                    "asset_id": aid,
+                    "status": "failed",
+                    "error": "compiled_prompt_validation",
+                    "errors": final_prompt_errors(prompt),
+                    "submission_attempted": False,
+                }
+                await _save_json(store, ap + "/result.json", failure)
+                assets[aid] = failure
+                break
             seed_parts = [source_key, aid, trial]
             if resume and trial > 0:
                 seed_parts.append(resume.run_id)
@@ -734,8 +780,48 @@ async def run_visual_pipeline(
                     "change": "A distinct closer angle and the selected narration's visual action",
                 }
             ]
-            prompt = reference_prompt(proposal.image_prompt, references)
-            prompt += " No readable writing, text, logos or watermarks."
+            prompt = final_image_prompt(proposal.image_prompt, references)
+            errors = final_prompt_errors(proposal.image_prompt) + final_prompt_errors(prompt)
+            if errors:
+                corrected = None
+                if director is not None and mode == "llm":
+                    corrected, details, correction_usage = await correct_compiled_prompt(
+                        context,
+                        iid,
+                        proposal.image_prompt,
+                        references,
+                        director,
+                        compiled=prompt,
+                        errors=errors,
+                    )
+                    usage.add(correction_usage)
+                    await _save_json(store, ip + "/compiled_prompt_correction.json", details)
+                if corrected is None:
+                    entry.update(
+                        {
+                            "status": "failed",
+                            "error": "compiled_prompt_validation",
+                            "errors": errors,
+                            "submission_attempted": False,
+                        }
+                    )
+                    insert_rows.append(entry)
+                    await _save_json(store, ip + "/result.json", entry)
+                    continue
+                proposal = proposal.model_copy(update={"image_prompt": corrected})
+                prompt = final_image_prompt(proposal.image_prompt, references)
+            if final_prompt_errors(prompt):
+                entry.update(
+                    {
+                        "status": "failed",
+                        "error": "compiled_prompt_validation",
+                        "errors": final_prompt_errors(prompt),
+                        "submission_attempted": False,
+                    }
+                )
+                insert_rows.append(entry)
+                await _save_json(store, ip + "/result.json", entry)
+                continue
             ref_bytes = (ReferenceImage(parent_id, "identity", image_data[parent_id]),)
             request = ImageRequest(
                 iid,

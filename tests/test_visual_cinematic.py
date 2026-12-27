@@ -726,3 +726,119 @@ def test_seven_distinct_actual_tiles_preserve_sheet_order_and_resolution():
         with Image.open(io.BytesIO(raw)) as im:
             sizes.append(im.size)
     assert sizes == [(1536, 1892), (512, 946)]
+
+
+def test_anchor_untrusted_creative_metadata_does_not_enter_final_prompt():
+    from backend.agents.visual_cinematic import final_image_prompt, final_prompt_errors
+
+    c = measured_fixture("katha")
+    p = baseline_direction(c)
+    p["episode_look"]["continuity_anchors"] = [
+        {
+            "continuity_id": "scripture_manuscript",
+            "kind": "object",
+            "stable_traits": "ancient manuscript with Sanskrit Devanagari script, no visible text",
+            "anchor_asset_id": "A002",
+            "applies_to_asset_ids": ["A002", "A007"],
+        }
+    ]
+    for row in p["asset_directions"]:
+        if row["asset_id"] in {"A002", "A007"}:
+            row["continuity_ids"] = ["scripture_manuscript"]
+    revised, _ = enforce_anchors(c, p, [])
+    row = next(r for r in revised["asset_directions"] if r["asset_id"] == "A007")
+    assert row["references"][0]["asset_id"] == "A002"
+    assert "Sanskrit Devanagari script" in row["references"][0]["preserve"]
+    assert "Sanskrit Devanagari script" not in row["image_prompt"]
+    compiled = final_image_prompt(row["image_prompt"], row["references"])
+    assert not final_prompt_errors(compiled)
+    assert "Reference image 1 is for object" in compiled
+
+
+@pytest.mark.asyncio
+async def test_final_prompt_overflow_gets_one_targeted_correction_before_provider(tmp_path):
+    from backend.agents.visual_cinematic import final_prompt_errors
+
+    c = measured_fixture()
+    p = anchor_plan(c)
+    aid = p["asset_directions"][-1]["asset_id"]
+    row = p["asset_directions"][-1]
+    row["image_prompt"] = "quiet scenery " + "x" * 2940
+    row["references"] = [
+        {
+            "asset_id": p["asset_directions"][0]["asset_id"],
+            "role": "palette",
+            "preserve": "warm palette",
+            "change": "different composition",
+        }
+    ]
+    director = ScriptedLanguageModel(
+        [
+            scripted_json(p),
+            scripted_json(
+                {
+                    "asset_id": aid,
+                    "image_prompt": "Quiet original scenery with restrained natural light.",
+                }
+            ),
+        ]
+    )
+    provider = CountingFixture()
+    r = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path),
+        director=director,
+        provider=provider,
+        limits=VisualLimits(max_images=len(c.assets)),
+    )
+    assert r.report["status"] == "ready_for_review"
+    assert len(provider.calls) == len(c.assets)
+    assert not final_prompt_errors(provider.calls[-1].prompt)
+    assert "Quiet original scenery" in provider.calls[-1].prompt
+    request = director.requests[1]["messages"][-1]["content"]
+    assert "rejected_compiled_prompt" in request and "selected_references" in request
+
+
+@pytest.mark.asyncio
+async def test_final_prompt_invalid_correction_never_submits_asset(tmp_path):
+    c = measured_fixture()
+    p = baseline_direction(c)
+    row = p["asset_directions"][-1]
+    aid = row["asset_id"]
+    row["image_prompt"] = "quiet scenery " + "x" * 2980
+    director = ScriptedLanguageModel(
+        [
+            scripted_json(p),
+            scripted_json(
+                {"asset_id": aid, "image_prompt": "Manuscript showing Sanskrit Devanagari script."}
+            ),
+        ]
+    )
+    provider = CountingFixture()
+    result = await run_visual_pipeline(
+        c,
+        LocalArtifactStore(tmp_path),
+        director=director,
+        provider=provider,
+        limits=VisualLimits(max_images=len(c.assets)),
+    )
+    assert result.report["status"] == "partial"
+    assert len(provider.calls) == len(c.assets) - 1
+    assert all(call.asset_id != aid for call in provider.calls)
+    assert len(director.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_model_cannot_hide_creative_text_behind_reserved_compiler_header():
+    from backend.agents.visual_director import direct_visuals
+
+    c = measured_fixture()
+    p = baseline_direction(c)
+    row = copy.deepcopy(p["asset_directions"][0])
+    bad = copy.deepcopy(p)
+    bad["asset_directions"][0]["image_prompt"] += "\nReference conditioning: new creative content"
+    llm = ScriptedLanguageModel([scripted_json(bad), scripted_json({"asset_directions": [row]})])
+    result = await direct_visuals(c, llm, mode="llm")
+    assert result.plan == p
+    assert llm.requests[1]["response_schema"][0] == "visual_patch"
+    assert "reserved compiler header" in llm.requests[1]["messages"][-1]["content"]
