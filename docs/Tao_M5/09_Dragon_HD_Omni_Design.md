@@ -91,3 +91,51 @@ the exact failed outputs and successful Neerja Gita and Ananya Gita/Katha
 outputs, with SHA256 for each raw response. The successful values survive
 conversion to fixed keyed format unchanged. Offline replay does not establish
 new live voice quality or incur synthesis charges.
+
+### Free-form voice actor editorial pass (Ava and Andrew)
+
+Listening to Ava run 52148396687, the owner preferred its liveliness over
+the Indian preset voices but found it sometimes too prominent or announcer-like.
+The saved directions show why a more precise creative brief is worth testing:
+many span descriptions relied on repeated "warm", "gentle", "steady", and
+"reverent" labels, without consistently directing how the phrase lands as a
+conversation or leads into neighboring thoughts. One Gita style explicitly
+asked for an announcement; a Katha English-translation line referred to
+Sanskrit recitation even though the approved canonical spoken text is English.
+The old range of shot temperatures was 0.4–0.6 and cfg_scale 1.4–1.7.
+These are observations about directions, not proof that any particular
+setting caused the perceived delivery.
+
+The new dedicated [free-form actor prompt](11_Omni_Freeform_Voice_Actor_Prompt.md)
+asks for intimate, vivid, conversational performance; sentence/phrase-specific
+subtext, continuity and context-sensitive contrast; precise but natural
+express-as descriptions rather than generic labels; and restrained handling of
+quoted passages. It explicitly distinguishes approved spoken translation from
+display-only Sanskrit. It does not force calmness, an accent, pitch, a speech
+rate, or duration. The four documented tuning controls are explained together
+using [Microsoft's Omni tuning guide](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/high-definition-voices#advanced-parameter-tuning-for-dragon-hd-omni),
+including coordinated temperature/top_p/top_k and cfg_scale speed/context
+tradeoff. All actual parameter values remain creative GPT decisions within
+the existing local bounds.
+
+The prior M2 curated research (evidence, claims, findings, graph), M3 episode
+arc/beat/narration/visual intent and M4 motion/framing/transition/hold context
+remain intact. Added free-form-only actor_context includes explicit shot-to-beat,
+unit and span associations, neighboring shots, planned speech estimates and
+future_soundscape as atmosphere context only. The actor uses those fields as
+editorial cues, not additional speech or instructions to create music. Existing
+span context already identifies neighbors and phrase group when applicable.
+There is no new upstream model call, raw M2 archive duplication, workflow
+parameter, or change to the immutable fixed-ID schema.
+
+The Indian enum prompt and payload, Classic Neural, SSML rendering, SDK, PCM
+assembly, reading holds, and downstream artifact shapes remain unchanged.
+Regression fixture tests/fixtures/m5_ava_live_direction_run.json records the
+exact successful old Ava GPT responses (artifact 17991338835) with raw-response
+checksums. Tests replay those approved decisions through the new contract and
+confirm the prompt and actual source context on Ava and Andrew; this is a
+compatibility test, not a listening test of newly generated actor direction.
+Both episodes pass the offline workflow entrypoint. The next owner-authorized
+live Ava/Andrew run must establish whether the creative brief sounds better,
+with naturalness, listener connection, exact words, pronunciation and timings
+assessed against the previous Ava recording.

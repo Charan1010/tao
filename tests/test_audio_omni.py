@@ -553,3 +553,116 @@ async def test_exact_successful_live_directions_preserved_in_keyed_contract(epis
         (x["span_id"], x["style"], x["reason"]) for x in result["direction"]["performance_spans"]
     ] == [(x["span_id"], x["style"], x["reason"]) for x in old["spans"]]
     assert len(llm.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "episode,voice", [("gita", OMNI_DEFAULT), ("katha", "en-US-Andrew:DragonHDOmniLatestNeural")]
+)
+async def test_freeform_actor_prompt_uses_real_upstream_and_retains_live_ava_controls(
+    episode, voice
+):
+    from pathlib import Path
+
+    file = Path(__file__).parent / "fixtures/m5_ava_live_direction_run.json"
+    captured = json.loads(file.read_text(encoding="utf-8"))["episodes"][episode][0]
+    assert hashlib.sha256(captured["raw_output"].encode()).hexdigest() == captured["raw_sha256"]
+    old = json.loads(captured["raw_output"])
+    wire = _keyed(old)
+
+    def choose(messages, tools):
+        prompt = messages[0]["content"]
+        payload = json.loads(messages[1]["content"])
+        assert "broadcast announcer" in prompt
+        assert "Prefer keeping it aligned with temperature" in prompt
+        assert "1.8–2.0" in prompt and "1.0–1.2" in prompt
+        assert "display-only" in prompt and "verified English translations" in prompt
+        assert "reason will not be sent" in prompt
+        assert "never" in prompt.lower() and "raw SSML" in prompt
+        assert payload["episode"]["central_question"]
+        assert payload["episode"]["through_line"]
+        assert payload["research"]["evidence_candidates"]
+        assert payload["research"]["research_findings"]
+        assert payload["research"]["claim_mappings"]
+        assert payload["beat_contexts"][0]["beat"]["purpose"]
+        assert payload["shot_contexts"][0]["shot"]["framing"]
+        assert payload["shot_contexts"][0]["shot"]["motion"]
+        assert payload["treatment"]["mood"]
+        actor = payload["actor_context"]
+        assert actor["voice_locale"] == "en-US"
+        assert actor["performance_detail"] == "sentence"
+        assert actor["planned_atmosphere_context_only"]["global"]["treatment_soundscape"]
+        assert [s["shot_id"] for s in actor["shot_sequence"]] == payload["required_shot_ids"]
+        assert [span for s in actor["shot_sequence"] for span in s["span_ids"]] == payload[
+            "required_span_ids"
+        ]
+        assert actor["shot_sequence"][0]["previous_shot_id"] is None
+        assert actor["shot_sequence"][-1]["next_shot_id"] is None
+        assert all(s["speech_seconds_estimate"] > 0 for s in actor["shot_sequence"])
+        assert all(s["beat_id"] and s["unit_ids"] for s in actor["shot_sequence"])
+        assert payload["ordered_spans"][0]["next_span_id"] == payload["ordered_spans"][1]["span_id"]
+        return scripted_json(wire)
+
+    eid, revision = _episode_and_revision(episode)
+    llm = ScriptedLanguageModel([choose])
+    result = await run_audio_pipeline(
+        episode_id=eid,
+        revision=revision,
+        **_fixture(episode),
+        speech_model="dragon_omni",
+        voice=voice,
+        director_mode="llm",
+        llm=llm,
+    )
+    assert result["direction_report"]["prompt_version"].endswith("freeform-actor-v1-fixed-ids-v3")
+    assert result["timeline"]["status"] == "ready"
+    assert result["direction"]["voice"] == voice
+    assert result["direction"]["applied_controls"]["shot_parameters"] == old["shots"]
+    assert [
+        (x["span_id"], x["style"], x["reason"]) for x in result["direction"]["performance_spans"]
+    ] == [(x["span_id"], x["style_description"], x["reason"]) for x in old["spans"]]
+    assert "".join(ET.fromstring(result["ssml"]).itertext()) == result["context"]["spoken_text"]
+
+
+async def test_indian_prompt_and_payload_unchanged_by_freeform_actor():
+    from pathlib import Path
+
+    voice = OMNI_INDIAN_VOICES[1]
+    # Reconstruct the existing Indian prompt exactly, including enum replacement.
+    prompt = (
+        (Path(__file__).parents[1] / "docs/Tao_M5/10_Dragon_Omni_Voice_Director_Prompt.md")
+        .read_text()
+        .strip()
+    )
+    prompt = prompt.replace(
+        "Give every span a concise natural-language express-as description, describing "
+        "the desired delivery rather than instructions to change the script or literal "
+        "spoken additions.",
+        "For every span select the style enum value from the response schema. "
+        "Choose exactly one supported preset token from voice_capabilities.preset_styles. "
+        "Do not use synonyms, descriptive text or a style_description field. "
+        "Use the reason field to explain the performance choice.",
+    )
+
+    def choose(messages, tools):
+        assert messages[0]["content"] == prompt
+        assert "actor_context" not in json.loads(messages[1]["content"])
+        draft = _draft(messages, tools)
+        for row in draft["spans"].values():
+            row.pop("style_description")
+            row["style"] = "reflective"
+        return scripted_json(draft)
+
+    eid, revision = _episode_and_revision("gita")
+    result = await run_audio_pipeline(
+        episode_id=eid,
+        revision=revision,
+        **_fixture("gita"),
+        speech_model="dragon_omni",
+        voice=voice,
+        director_mode="llm",
+        llm=ScriptedLanguageModel([choose]),
+    )
+    assert (
+        result["direction_report"]["prompt_version"]
+        == "tao-m5-dragon-omni-v1-indian-enum-v2-fixed-ids-v3"
+    )
