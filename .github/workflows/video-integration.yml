@@ -1,0 +1,109 @@
+name: M7 Remotion video review (manual, no paid calls)
+
+on:
+  workflow_dispatch:
+    inputs:
+      m2_run_id:
+        description: "Pinned M2 research run"
+        default: "51771934367"
+        required: true
+      m3_run_id:
+        description: "Pinned M3 script run"
+        default: "51839237702"
+        required: true
+      m4_run_id:
+        description: "Pinned M4 storyboard run"
+        default: "51860709263"
+        required: true
+      m5_run_id:
+        description: "Pinned accepted M5 narration run"
+        default: "51999856065"
+        required: true
+      m6_run_id:
+        description: "Pinned M6 selected image run"
+        default: "52104854600"
+        required: true
+      episode_selection:
+        description: "Episode(s)"
+        type: choice
+        options: [both, gita, katha]
+        default: both
+      scale:
+        description: "Preview 0.5 (540x960) or final-size review 1 (1080x1920)"
+        type: choice
+        options: ["0.5", "1"]
+        default: "0.5"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  deterministic-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      M2: ${{ inputs.m2_run_id }}
+      M3: ${{ inputs.m3_run_id }}
+      M4: ${{ inputs.m4_run_id }}
+      M5: ${{ inputs.m5_run_id }}
+      M6: ${{ inputs.m6_run_id }}
+      EPISODES: ${{ inputs.episode_selection }}
+      SCALE: ${{ inputs.scale }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: renderer/remotion/package-lock.json
+      - run: uv sync --locked
+      - run: npm ci --no-audit --no-fund
+        working-directory: renderer/remotion
+      - run: npm run typecheck
+        working-directory: renderer/remotion
+      - name: Validate run IDs
+        run: |
+          for id in "$M2" "$M3" "$M4" "$M5" "$M6"; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "Invalid run ID"; exit 1; }
+          done
+      - name: Download exact accepted M5 artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: azure-m5-audio-runs-${{ inputs.m5_run_id }}
+          run-id: ${{ inputs.m5_run_id }}
+          github-token: ${{ github.token }}
+          path: m5-input
+      - name: Download exact M6 artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: m6-artifact-visual-runs-${{ inputs.m6_run_id }}
+          run-id: ${{ inputs.m6_run_id }}
+          github-token: ${{ github.token }}
+          path: m6-input
+      - name: Compile and render without paid providers
+        run: |
+          export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
+          command -v ffprobe || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          uv run python scripts/demo_video.py --m5-artifact m5-input --m6-artifact m6-input \
+            --m2-run-id "$M2" --m3-run-id "$M3" --m4-run-id "$M4" --m5-run-id "$M5" \
+            --m6-run-id "$M6" --episode-selection "$EPISODES" --scale "$SCALE" --out-dir runs/video
+      - name: Upload private review artifacts and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m7-remotion-review-${{ github.run_id }}
+          path: |
+            runs/video/**/review.mp4
+            runs/video/**/render_plan.json
+            runs/video/**/motion_plan.json
+            runs/video/**/captions.vtt
+            runs/video/**/render_report.json
+            runs/video/**/credits.json
+            runs/video/**/frames/*.png
+          if-no-files-found: warn
+          retention-days: 14

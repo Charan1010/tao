@@ -38,6 +38,31 @@ jobs:
       - name: Run offline tests (no network, no keys)
         run: uv run pytest -v --tb=short
 
+  remotion-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: renderer/remotion/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: renderer/remotion
+      - run: npm run typecheck
+        working-directory: renderer/remotion
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Deterministic synthetic two-second video smoke
+        run: |
+          uv run python -c "from pathlib import Path; from tests.test_video_context import _fixture; _fixture(Path('runs/m7-fixture'))"
+          export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
+          command -v ffprobe || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          uv run python scripts/demo_video.py --m5-artifact runs/m7-fixture/m5 --m6-artifact runs/m7-fixture/m6 --episode-selection gita --out-dir runs/m7-smoke --scale 0.25
+
   mcp-smoke:
     # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.
     # Informational only: a third-party outage must not block merges.
