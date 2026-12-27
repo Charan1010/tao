@@ -34,3 +34,5 @@ One object, not repeated per asset:
 - assets in original order; derived consuming shot/beat references and preceding/following shot IDs
 - optional actual M5 shot-duration/affect summaries, marked measured; otherwise M4 estimates
 - style guide, provider-compatible controls and strict JSON schema
+
+Hard guard: no writing or visible glyphs at all on manuscripts, even blurred, illegible, decorative, or described as unreadable. A manuscript must have entirely unmarked aged pages; programmatic overlays supply any verse later.

@@ -11,7 +11,13 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.agents.visual_context import VisualContext
-from backend.providers.azure_llm import LanguageModel, Message, Usage, strict_json_schema
+from backend.providers.azure_llm import (
+    LanguageModel,
+    Message,
+    Usage,
+    safe_llm_diagnostic,
+    strict_json_schema,
+)
 
 
 class _Strict(BaseModel):
@@ -155,7 +161,7 @@ async def review_image(
             )
         except Exception as exc:  # noqa: BLE001
             # Do not retry an uncertain billed request or disclose transport details.
-            attempts.append({"attempt": i + 1, "transport_error": type(exc).__name__})
+            attempts.append({"attempt": i + 1, **safe_llm_diagnostic(exc, llm)})
             break
         usage.add(response.usage)
         raw = response.content or ""

@@ -31,7 +31,14 @@ MAX_RETRY_AFTER_SECONDS = 30.0
 
 
 class LlmError(Exception):
-    """The model call failed or returned something unusable."""
+    """Model failure with optional explicitly safe diagnostic fields."""
+
+    def __init__(
+        self, message: str, *, category: str = "model_error", status_code: int | None = None
+    ):
+        super().__init__(message)
+        self.category = category
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -196,16 +203,27 @@ class OpenAICompatibleChat:
                 break
             except openai.RateLimitError as exc:
                 if attempt >= MAX_RATE_LIMIT_RETRIES:
-                    raise LlmError("Model rate limit persisted after retries") from exc
+                    raise LlmError(
+                        "Model rate limit persisted after retries",
+                        category="rate_limit",
+                        status_code=429,
+                    ) from exc
                 delay = _retry_after(exc.response.headers.get("retry-after")) or 2.0 * 2**attempt
                 attempt += 1
                 log.warning("LLM rate limited; retry %d in %.1fs", attempt, delay)
                 await self._sleep(delay)
             except openai.APIStatusError as exc:
-                raise LlmError(f"Model request failed with HTTP {exc.status_code}") from exc
+                raise LlmError(
+                    f"Model request failed with HTTP {exc.status_code}",
+                    category="http_status",
+                    status_code=exc.status_code,
+                ) from exc
             except (openai.APITimeoutError, openai.APIConnectionError) as exc:
                 # Not retried: the request may have been processed and billed.
-                raise LlmError(f"Model request outcome unknown: {type(exc).__name__}") from exc
+                raise LlmError(
+                    f"Model request outcome unknown: {type(exc).__name__}",
+                    category=type(exc).__name__,
+                ) from exc
 
         if not completion.choices:
             raise LlmError("Model returned no choices")
@@ -326,10 +344,14 @@ class BudgetedLanguageModel:
         max_output_tokens: int | None = None,
     ) -> LlmResponse:
         if self.usage.calls >= self._max_calls:
-            raise LlmBudgetExceeded(f"LLM request budget of {self._max_calls} calls reached")
+            raise LlmBudgetExceeded(
+                f"LLM request budget of {self._max_calls} calls reached", category="call_budget"
+            )
         used = self.usage.input_tokens + self.usage.output_tokens
         if used >= self._max_tokens:
-            raise LlmBudgetExceeded(f"LLM token budget of {self._max_tokens} reached")
+            raise LlmBudgetExceeded(
+                f"LLM token budget of {self._max_tokens} reached", category="token_budget"
+            )
         response = await self._inner.complete(
             messages,
             tools=tools,
@@ -338,6 +360,22 @@ class BudgetedLanguageModel:
         )
         self.usage.add(response.usage)
         return response
+
+
+def safe_llm_diagnostic(exc: Exception, llm: LanguageModel) -> dict:
+    """Never record exception messages, provider bodies, URLs or credentials."""
+    result = {"transport_error": type(exc).__name__}
+    if isinstance(exc, LlmError):
+        result["category"] = exc.category
+        if exc.status_code is not None:
+            result["http_status"] = exc.status_code
+    if isinstance(llm, BudgetedLanguageModel):
+        result["budget"] = {
+            "max_calls": llm._max_calls,
+            "max_total_tokens": llm._max_tokens,
+            "usage": vars(llm.usage).copy(),
+        }
+    return result
 
 
 def _retry_after(value: str | None) -> float | None:

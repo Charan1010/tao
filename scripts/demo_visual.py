@@ -219,9 +219,11 @@ async def run(args: argparse.Namespace) -> int:
         if args.resume_snapshot_root:
             previous = LocalArtifactStore(args.resume_snapshot_root)
             for context in contexts:
-                resumes[context.episode_id] = await prepare_resume(
+                existing = await prepare_resume(
                     context, previous, provider, run_id=args.resume_run_id, mode=args.director_mode
                 )
+                if existing is not None:
+                    resumes[context.episode_id] = existing
         mandatory_changes = {}
         if args.cinematic_refine:
             if args.director_mode != "llm" or args.review_mode == "human":
@@ -237,7 +239,16 @@ async def run(args: argparse.Namespace) -> int:
                 raise VisualFailed("Image budget below mandatory continuity repairs")
 
         # Existing cached candidates do not consume a new image submission.
-        if not resumes and sum(len(c.assets) for c in contexts) > args.max_images:
+        if (
+            sum(
+                len(c.assets) - len(resumes[c.episode_id].records)
+                if c.episode_id in resumes
+                else len(c.assets)
+                for c in contexts
+            )
+            + sum(mandatory_changes.values())
+            > args.max_images
+        ):
             raise VisualFailed("Image budget below the number of selected unique assets")
         store = LocalArtifactStore(args.out_dir)
         remaining = args.max_images
@@ -249,6 +260,17 @@ async def run(args: argparse.Namespace) -> int:
                 settings = get_settings()
                 if args.model:
                     settings = settings.model_copy(update={"azure_openai_deployment": args.model})
+                # Separate per-episode M6 budgets: full plan, two bounded scene attempts
+                # per asset, per-image review and two whole-sequence checks.
+                n = len(context.assets)
+                settings = settings.model_copy(
+                    update={
+                        "llm_max_calls": max(settings.llm_max_calls, 2 * n + 12),
+                        "llm_max_total_tokens": max(
+                            settings.llm_max_total_tokens, 80_000 + 55_000 * n
+                        ),
+                    }
+                )
                 llm = (
                     build_language_model(settings, provider=LlmProvider.AZURE, authorize_paid=True)
                     if args.director_mode == "llm"

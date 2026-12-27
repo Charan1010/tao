@@ -77,7 +77,7 @@ async def prepare_resume(
     run_id: str,
     mode: str,
     prior_attempt: int = 1,
-) -> ResumeVisual:
+) -> ResumeVisual | None:
     """Reuse prior immutable plan and cache only with the exact pinned input identity."""
     if not run_id.isdigit():
         raise VisualFailed("Resume requires a numeric prior M6 run ID")
@@ -87,6 +87,16 @@ async def prepare_resume(
     try:
         prior_context = json.loads(await previous.get_bytes(prefix + "/visual_context.json"))
         report = json.loads(await previous.get_bytes(prefix + "/visual_report.json"))
+        # A verified prior direction failure generated no plan or images; only
+        # this episode starts fresh while successful siblings remain reusable.
+        if (
+            prior_context["source"] == context.payload["source"]
+            and report.get("status") == "failed"
+            and report.get("reason") == "direction_validation"
+            and report.get("new_images") == 0
+            and report.get("director", {}).get("mode") == mode
+        ):
+            return None
         plan = json.loads(await previous.get_bytes(prefix + "/visual_direction_applied.json"))
         manifest = json.loads(await previous.get_bytes(prefix + "/asset_manifest.json"))
     except (ArtifactNotFound, FileNotFoundError, KeyError) as exc:
@@ -372,28 +382,23 @@ async def run_visual_pipeline(
         await _save_json(
             store, prefix + "/cinematic_planning_attempts.json", {"attempts": assessed.attempts}
         )
-        if assessed.assessment is None:
-            report = {
-                "status": "failed",
-                "reason": "cinematic_sequence_plan_validation",
-                "director": outcome.report,
-                "new_images": 0,
-                "episode_id": context.episode_id,
-            }
-            await _save_json(store, prefix + "/visual_report.json", report)
-            return VisualResult(report, {}, {})
         cinematic_plan = assessed.assessment
-        plan, cinematic_changes = enforce_anchors(context, plan, cinematic_plan.material_repairs)
-        await _save_json(
-            store,
-            prefix + "/cinematic_plan.json",
-            {
-                "sequence_assessment": cinematic_plan.model_dump(),
-                "changes": cinematic_changes,
-                "measured_cut_candidates": candidates,
-                "source": context.payload["source"],
-            },
-        )
+        if cinematic_plan is not None:
+            plan, cinematic_changes = enforce_anchors(
+                context, plan, cinematic_plan.material_repairs
+            )
+            await _save_json(
+                store,
+                prefix + "/cinematic_plan.json",
+                {
+                    "sequence_assessment": cinematic_plan.model_dump(),
+                    "changes": cinematic_changes,
+                    "measured_cut_candidates": candidates,
+                    "source": context.payload["source"],
+                },
+            )
+        # A failed critic must not discard the validated prior selected stills.
+        # Restore unchanged request-cache bytes and publish partial diagnostics.
     await _save_json(store, prefix + "/visual_direction.json", plan)
     assets: dict[str, dict] = {}
     image_data: dict[str, bytes] = {}
