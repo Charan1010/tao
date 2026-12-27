@@ -186,8 +186,9 @@ async def test_sequence_actual_images_and_invalid_cut_retry():
     r = await assess_sequence(c, p, cues, {i: bitmap() for i in ids}, llm, final=False)
     assert r.assessment and len(r.attempts) == 2
     assert r.attempts[0]["errors"]
-    assert sum(x["type"] == "image_url" for x in llm.requests[0]["messages"][1]["content"]) == len(
-        ids
+    assert (
+        sum(x["type"] == "image_url" for x in llm.requests[0]["messages"][1]["content"])
+        == (len(ids) + 5) // 6
     )
 
 
@@ -372,9 +373,10 @@ async def test_fresh_single_workflow_no_prior_with_sequence_repair_and_cap(tmp_p
     assert f"scene {ids[2]}" in provider.calls[2].prompt
     assert [r.asset_id for r in provider.calls[2].references] == [ids[0], ids[1]]
     assert any(p["type"] == "image_url" for p in director.requests[3]["messages"][1]["content"])
-    assert sum(
-        x["type"] == "image_url" for x in reviewer.requests[0]["messages"][1]["content"]
-    ) == len(ids)
+    assert (
+        sum(x["type"] == "image_url" for x in reviewer.requests[0]["messages"][1]["content"])
+        == (len(ids) + 5) // 6
+    )
     assert len(result.shot_manifest["shots"]) == len(c.shots)
     visual = result.shot_manifest["visual_cues"]
     assert all(
@@ -600,3 +602,127 @@ async def test_safe_transport_diagnostics_and_preserved_resume(tmp_path):
     assert result.report["cache_hits"] == len(c.assets)
     assert not provider.calls
     assert len(result.manifest["assets"]) == len(c.assets)
+
+
+@pytest.mark.asyncio
+async def test_known_style_label_reconciles_but_not_factual_identity():
+    from backend.agents.visual_director import direct_visuals, validate_direction
+
+    c = measured_fixture("katha")
+    p = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+    p["episode_look"]["continuity_anchors"] = [
+        {
+            "continuity_id": "palette",
+            "kind": "palette",
+            "stable_traits": "restrained warm light",
+            "anchor_asset_id": ids[0],
+            "applies_to_asset_ids": [ids[0]],
+        }
+    ]
+    p["asset_directions"][1]["continuity_ids"] = ["palette"]
+    result = await direct_visuals(c, ScriptedLanguageModel([scripted_json(p)]), mode="llm")
+    assert result.plan is not None and len(result.attempts) == 1
+    assert result.plan["episode_look"]["continuity_anchors"][0]["applies_to_asset_ids"] == ids[:2]
+    assert result.attempts[0]["style_label_reconciliations"][0]["asset_id"] == ids[1]
+    p["episode_look"]["continuity_anchors"][0]["kind"] = "person"
+    assert validate_direction(p, c)[0]
+
+
+@pytest.mark.asyncio
+async def test_sequence_schema_400_fallback_keeps_actual_images_and_validates_locally():
+    from backend.providers.azure_llm import JSON_OBJECT_RESPONSE, LlmError, LlmResponse
+
+    c = measured_fixture()
+    p = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+    cues = base_cues(c)
+
+    def reject(*args):
+        raise LlmError(
+            "provider detail",
+            category="schema_rejection",
+            status_code=400,
+            provider_code="invalid_json_schema",
+            provider_param="response_format",
+        )
+
+    llm = ScriptedLanguageModel([reject, scripted_json(response_for(cues, ids))])
+    r = await assess_sequence(c, p, cues, {i: bitmap() for i in ids}, llm, final=False)
+    assert r.assessment and len(r.attempts) == 2
+    assert r.attempts[0]["provider_code"] == "invalid_json_schema"
+    assert r.attempts[1]["actual_image_ids"] == ids and r.attempts[1]["fallback_used"]
+    assert llm.requests[1]["response_schema"] == JSON_OBJECT_RESPONSE
+    for aid in ids:
+        assert aid in " ".join(x.get("text", "") for x in llm.requests[1]["messages"][1]["content"])
+    bad = response_for(cues, ids)
+    bad["geometry"].pop()
+    r = await assess_sequence(
+        c,
+        p,
+        cues,
+        {i: bitmap() for i in ids},
+        ScriptedLanguageModel([reject, scripted_json(bad)]),
+        final=False,
+    )
+    assert r.assessment is None and len(r.attempts) == 3
+    llm = ScriptedLanguageModel(
+        [reject, LlmResponse(content="{malformed"), scripted_json(response_for(cues, ids))]
+    )
+    r = await assess_sequence(c, p, cues, {i: bitmap() for i in ids}, llm, final=False)
+    assert r.assessment is not None and len(r.attempts) == 3
+    assert llm.requests[1]["messages"][1] == llm.requests[2]["messages"][1]
+    assert llm.requests[2]["response_schema"] == JSON_OBJECT_RESPONSE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["safety_rejection", "http_status", "APITimeoutError"])
+async def test_sequence_never_fallback_for_safety_unknown_or_uncertain(category):
+    from backend.providers.azure_llm import LlmError
+
+    c = measured_fixture()
+    p = baseline_direction(c)
+    ids = [a["asset_id"] for a in c.assets]
+
+    def reject(*args):
+        raise LlmError("private provider text", category=category, status_code=400)
+
+    llm = ScriptedLanguageModel([reject])
+    r = await assess_sequence(c, p, base_cues(c), {i: bitmap() for i in ids}, llm, final=False)
+    assert r.assessment is None and len(llm.requests) == 1
+    assert "private provider text" not in json.dumps(r.attempts)
+
+
+def test_reference_conditioning_long_metadata_keeps_full_creative_prompt():
+    prompt = "a" * 1600
+    refs = [
+        {"asset_id": "A001", "role": "identity", "preserve": "x" * 300, "change": "y" * 300},
+        {"asset_id": "A002", "role": "location", "preserve": "b" * 300, "change": "c" * 300},
+    ]
+    compiled = reference_prompt(prompt, refs)
+    assert compiled.startswith(prompt)
+    assert len(compiled) <= 3000
+    assert "Reference image 1 is for identity" in compiled
+    assert "Reference image 2 is for location" in compiled
+
+
+def test_seven_distinct_actual_tiles_preserve_sheet_order_and_resolution():
+    import base64
+    import io
+
+    from PIL import Image
+
+    from backend.agents.visual_cinematic import sequence_contact_parts
+
+    ids = [f"A{i:03d}" for i in range(1, 8)]
+    parts = sequence_contact_parts(ids, {i: bitmap() for i in ids})
+    assert len(parts) == 4
+    assert parts[0]["text"].endswith(", ".join(ids[:6]))
+    assert parts[2]["text"].endswith(ids[6])
+    assert all(p["image_url"]["detail"] == "high" for p in parts[1::2])
+    sizes = []
+    for p in parts[1::2]:
+        raw = base64.b64decode(p["image_url"]["url"].split(",", 1)[1])
+        with Image.open(io.BytesIO(raw)) as im:
+            sizes.append(im.size)
+    assert sizes == [(1536, 1892), (512, 946)]

@@ -28,17 +28,112 @@ log = logging.getLogger(__name__)
 Message = dict[str, Any]
 MAX_RATE_LIMIT_RETRIES = 3
 MAX_RETRY_AFTER_SECONDS = 30.0
+JSON_OBJECT_RESPONSE = ("__json_object__", {})
 
 
 class LlmError(Exception):
     """Model failure with optional explicitly safe diagnostic fields."""
 
     def __init__(
-        self, message: str, *, category: str = "model_error", status_code: int | None = None
+        self,
+        message: str,
+        *,
+        category: str = "model_error",
+        status_code: int | None = None,
+        provider_code: str | None = None,
+        provider_param: str | None = None,
     ):
         super().__init__(message)
         self.category = category
         self.status_code = status_code
+        self.provider_code = provider_code
+        self.provider_param = provider_param
+
+
+def classify_http_error(exc: openai.APIStatusError) -> tuple[str, str | None, str | None]:
+    """Classify, never persist provider text; only allowlisted code and parameter values."""
+    payload = exc.body if isinstance(exc.body, dict) else {}
+    error = payload.get("error", payload)
+    if not isinstance(error, dict):
+        error = {}
+    code = str(error.get("code") or getattr(exc, "code", "") or "").lower()
+    param = str(error.get("param") or getattr(exc, "param", "") or "").lower()
+    reason = str(error.get("message") or "").lower()
+    combined = " ".join(
+        [
+            code,
+            reason,
+            str(error.get("type", "")),
+            str(error.get("innererror", "")),
+            str(error.get("inner_error", "")),
+        ]
+    ).lower()
+    allowed_codes = {
+        "invalid_request_error",
+        "invalid_request",
+        "badrequest",
+        "bad_request",
+        "invalid_json_schema",
+        "context_length_exceeded",
+        "invalid_image",
+        "image_too_large",
+        "content_filter",
+        "responsibleaipolicyviolation",
+        "content_policy_violation",
+        "unsupported_value",
+        "invalid_value",
+    }
+    allowed_params = {
+        "response_format",
+        "response_format.json_schema",
+        "messages",
+        "max_completion_tokens",
+    }
+    safe_code = code if code in allowed_codes else None
+    safe_param = param if param in allowed_params else None
+    if any(
+        term in combined
+        for term in (
+            "content_filter",
+            "content filter",
+            "content policy",
+            "responsibleai",
+            "safety",
+            "moderation",
+            "policy violation",
+            "jailbreak",
+        )
+    ):
+        return "safety_rejection", safe_code, safe_param
+    if exc.status_code == 400:
+        if (
+            code == "invalid_json_schema"
+            or "schema" in reason
+            or param.startswith("response_format")
+        ):
+            return "schema_rejection", safe_code, safe_param
+        if code == "context_length_exceeded" or any(
+            term in reason
+            for term in (
+                "context length",
+                "too many tokens",
+                "request too large",
+                "maximum context",
+            )
+        ):
+            return "request_size_rejection", safe_code, safe_param
+        if code in {"invalid_image", "image_too_large"} or "image" in reason:
+            return "image_request_rejection", safe_code, safe_param
+        if code in {
+            "invalid_request_error",
+            "invalid_request",
+            "badrequest",
+            "bad_request",
+            "unsupported_value",
+            "invalid_value",
+        }:
+            return "invalid_request_rejection", safe_code, safe_param
+    return "http_status", safe_code, safe_param
 
 
 @dataclass(frozen=True)
@@ -184,7 +279,9 @@ class OpenAICompatibleChat:
         kwargs: dict[str, Any] = {"model": self.model, "messages": list(messages)}
         if tools:
             kwargs["tools"] = list(tools)
-        if response_schema:
+        if response_schema == JSON_OBJECT_RESPONSE:
+            kwargs["response_format"] = {"type": "json_object"}
+        elif response_schema:
             name, schema = response_schema
             kwargs["response_format"] = {
                 "type": "json_schema",
@@ -213,10 +310,13 @@ class OpenAICompatibleChat:
                 log.warning("LLM rate limited; retry %d in %.1fs", attempt, delay)
                 await self._sleep(delay)
             except openai.APIStatusError as exc:
+                category, code, param = classify_http_error(exc)
                 raise LlmError(
                     f"Model request failed with HTTP {exc.status_code}",
-                    category="http_status",
+                    category=category,
                     status_code=exc.status_code,
+                    provider_code=code,
+                    provider_param=param,
                 ) from exc
             except (openai.APITimeoutError, openai.APIConnectionError) as exc:
                 # Not retried: the request may have been processed and billed.
@@ -369,6 +469,10 @@ def safe_llm_diagnostic(exc: Exception, llm: LanguageModel) -> dict:
         result["category"] = exc.category
         if exc.status_code is not None:
             result["http_status"] = exc.status_code
+        if exc.provider_code is not None:
+            result["provider_code"] = exc.provider_code
+        if exc.provider_param is not None:
+            result["provider_param"] = exc.provider_param
     if isinstance(llm, BudgetedLanguageModel):
         result["budget"] = {
             "max_calls": llm._max_calls,

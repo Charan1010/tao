@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import io
 import json
 import re
 from dataclasses import dataclass
 from typing import Literal
 
+from PIL import Image, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, canonical_bytes
 from backend.agents.visual_director import requests_generated_text, validate_direction
 from backend.agents.visual_review import image_part
 from backend.providers.azure_llm import (
+    JSON_OBJECT_RESPONSE,
     LanguageModel,
+    LlmError,
     Message,
     Usage,
     safe_llm_diagnostic,
@@ -158,14 +163,22 @@ def reference_prompt(prompt: str, refs: list[dict]) -> str:
     prompt = prompt.split("\nReference conditioning:", 1)[0].strip()
     if not refs:
         return prompt
-    directives = []
-    for i, ref in enumerate(refs, 1):
-        directives.append(
-            f"Reference image {i} is for {ref['role']}. Preserve: {ref['preserve']}. "
-            f"Change: {ref['change']}. Follow the newly described scene; do not copy "
-            "unrequested pose, framing, background, lighting or props."
-        )
-    return prompt + "\nReference conditioning: " + " ".join(directives)
+
+    def compile_refs(max_metadata: int) -> str:
+        directives = []
+        for i, ref in enumerate(refs, 1):
+            directives.append(
+                f"Reference image {i} is for {ref['role']}. Preserve: "
+                f"{ref['preserve'][:max_metadata]}. Change: {ref['change'][:max_metadata]}. "
+                "Follow the newly described scene; do not copy "
+                "unrequested pose, framing, background, lighting or props."
+            )
+        return prompt + "\nReference conditioning: " + " ".join(directives)
+
+    compiled = compile_refs(300)
+    # Preserve all metadata if it fits. If not, bound only reference annotations;
+    # the creative image prompt is never clipped and full annotations stay in the plan.
+    return compiled if len(compiled) <= 3000 else compile_refs(160)
 
 
 def enforce_anchors(
@@ -300,6 +313,93 @@ def _issues(
     return errors
 
 
+def sequence_contact_parts(
+    image_ids: list[str], images: dict[str, bytes], *, compact: bool = False
+) -> list[dict]:
+    """Ordered actual stills, labeled in separate margins, never cropped or synthesized.
+
+    At most six stills per sheet; 512px portrait tiles for normal review.
+    Individual-image review has already inspected full detail earlier.
+    """
+    tile_w, tile_h = (384, 680) if compact else (512, 910)
+    label_h = 36
+    parts = []
+    for start in range(0, len(image_ids), 6):
+        ids = image_ids[start : start + 6]
+        cols = min(3, len(ids))
+        rows = (len(ids) + cols - 1) // cols
+        sheet = Image.new("RGB", (tile_w * cols, (tile_h + label_h) * rows), "#202124")
+        draw = ImageDraw.Draw(sheet)
+        for i, aid in enumerate(ids):
+            x, y = (i % cols) * tile_w, (i // cols) * (tile_h + label_h)
+            with Image.open(io.BytesIO(images[aid])) as im:
+                im = im.convert("RGB")
+                im.thumbnail((tile_w, tile_h), Image.Resampling.LANCZOS)
+                sheet.paste(im, (x + (tile_w - im.width) // 2, y + (tile_h - im.height) // 2))
+            draw.text(
+                (x + 12, y + tile_h + 8), f"{start + i + 1:02d}  {aid}", fill="white", font_size=20
+            )
+        buf = io.BytesIO()
+        sheet.save(buf, "JPEG", quality=88)
+        parts.extend(
+            [
+                {
+                    "type": "text",
+                    "text": "Actual selected images in row-major order: " + ", ".join(ids),
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": "data:image/jpeg;base64,"
+                        + base64.b64encode(buf.getvalue()).decode(),
+                        "detail": "high",
+                    },
+                },
+            ]
+        )
+    return parts
+
+
+def sequence_payload(
+    context: VisualContext,
+    plan: dict,
+    cues: list[dict],
+    image_ids: list[str],
+    candidates: list[dict],
+    *,
+    final: bool,
+) -> dict:
+    """Compact ID-linked whole-film facts; do not duplicate raw receipts or overlay text."""
+    research = context.payload["research"]
+    return {
+        "episode": context.payload["episode"],
+        "research": {
+            key: research[key]
+            for key in (
+                "coverage",
+                "evidence_registry",
+                "claim_mappings",
+                "evidence_aliases",
+                "research_findings",
+            )
+            if key in research
+        },
+        "beats": context.payload["beats"],
+        "units": context.payload["units"],
+        "approved_shots": context.shots,
+        "treatment": context.payload["treatment"],
+        "direction": plan,
+        "ordered_cues": [
+            {k: v for k, v in c.items() if k not in {"verse_overlay", "asset_file", "asset_sha256"}}
+            for c in cues
+        ],
+        "image_ids_in_order": image_ids,
+        "measured_cut_candidates": candidates,
+        "audio": context.payload["optional_audio"],
+        "stage": "final_review" if final else "refinement_plan",
+    }
+
+
 async def assess_sequence(
     context: VisualContext,
     plan: dict,
@@ -311,39 +411,37 @@ async def assess_sequence(
 ) -> AssessmentResult:
     candidates = [] if final else cut_candidates(context)
     image_ids = list(dict.fromkeys(c["asset_id"] for c in cues if c["asset_id"] in images))
-    payload = {
-        "episode": context.payload["episode"],
-        "research": context.payload["research"],
-        "beats": context.payload["beats"],
-        "units": context.payload["units"],
-        "approved_shots": context.shots,
-        "treatment": context.payload["treatment"],
-        "direction": plan,
-        "ordered_cues": cues,
-        "image_ids_in_order": image_ids,
-        "measured_cut_candidates": candidates,
-        "audio": context.payload["optional_audio"],
-        "stage": "final_review" if final else "refinement_plan",
-    }
-    content = [{"type": "text", "text": canonical_bytes(payload).decode()}]
-    for aid in image_ids:
-        content.extend(
-            [{"type": "text", "text": "Actual selected image " + aid}, image_part(images[aid])]
+    payload = sequence_payload(context, plan, cues, image_ids, candidates, final=final)
+    schema = ("cinematic_sequence", strict_json_schema(SequenceAssessment))
+
+    def review_messages(*, compact: bool, json_mode: bool) -> list[Message]:
+        content = [{"type": "text", "text": canonical_bytes(payload).decode()}]
+        content.extend(sequence_contact_parts(image_ids, images, compact=compact))
+        instructions = (
+            SEQUENCE_PROMPT + "\nInspect labeled actual images in row-major order across sheets. "
+            "Geometry coordinates are normalized within each original image, not the sheet. "
+            "Use conservative confidence where composition cannot be estimated; "
+            "never infer hidden details."
         )
-    messages: list[Message] = [
-        {
-            "role": "system",
-            "content": (SEQUENCE_PROMPT,),
-        },
-        {"role": "user", "content": content},
-    ]
+        if json_mode:
+            instructions += (
+                "\nReturn only one JSON object matching exactly this schema: "
+                + json.dumps(schema[1])
+            )
+        return [{"role": "system", "content": instructions}, {"role": "user", "content": content}]
+
+    messages = review_messages(compact=False, json_mode=False)
+    active_schema = schema
+    fallback_used = False
+    validation_corrected = False
+    correction_messages: list[Message] = []
     attempts = []
     usage = Usage()
-    for _idx in range(2):
+    for _idx in range(3):
         try:
             resp = await llm.complete(
                 messages,
-                response_schema=("cinematic_sequence", strict_json_schema(SequenceAssessment)),
+                response_schema=active_schema,
                 max_output_tokens=8000,
             )
         except Exception as exc:  # noqa: BLE001
@@ -352,31 +450,68 @@ async def assess_sequence(
                     **safe_llm_diagnostic(exc, llm),
                     "stage": payload.get("stage", "scene_continuity"),
                     "text_bytes": len(canonical_bytes(payload)),
-                    "image_count": sum(p["type"] == "image_url" for p in content),
+                    "image_count": sum(p["type"] == "image_url" for p in messages[1]["content"]),
                     "image_encoded_bytes": sum(
-                        len(p["image_url"]["url"]) for p in content if p["type"] == "image_url"
+                        len(p["image_url"]["url"])
+                        for p in messages[1]["content"]
+                        if p["type"] == "image_url"
                     ),
+                    "actual_image_ids": image_ids,
+                    "review_transport": "json_object"
+                    if active_schema == JSON_OBJECT_RESPONSE
+                    else "strict",
                 }
             )
-            break
+            break_retry = not (
+                not fallback_used
+                and _idx < 2
+                and isinstance(exc, LlmError)
+                and exc.status_code == 400
+                and exc.category
+                in {
+                    "schema_rejection",
+                    "request_size_rejection",
+                    "image_request_rejection",
+                    "invalid_request_rejection",
+                }
+            )
+            if break_retry:
+                break
+            fallback_used = True
+            json_mode = exc.category in {"schema_rejection", "invalid_request_rejection"}
+            active_schema = JSON_OBJECT_RESPONSE if json_mode else schema
+            messages = review_messages(compact=True, json_mode=json_mode) + correction_messages
+            continue
         usage.add(resp.usage)
         raw = resp.content or ""
         try:
             assessment = SequenceAssessment.model_validate_json(raw)
             errors = _issues(assessment, cues, image_ids, candidates, final=final)
             if not errors:
-                attempts.append({"response": raw, "errors": []})
+                attempts.append(
+                    {
+                        "response": raw,
+                        "errors": [],
+                        "actual_image_ids": image_ids,
+                        "contact_sheet": True,
+                        "fallback_used": fallback_used,
+                    }
+                )
                 return AssessmentResult(assessment, attempts, usage)
         except ValidationError as exc:
             errors = [str(e["loc"]) + ": " + e["msg"] for e in exc.errors(include_input=False)]
         attempts.append({"response": raw, "errors": errors})
-        messages += [
+        if validation_corrected:
+            break
+        validation_corrected = True
+        correction_messages = [
             {"role": "assistant", "content": raw},
             {
                 "role": "user",
                 "content": "Correct the same sequence assessment, not images. " + "; ".join(errors),
             },
         ]
+        messages += correction_messages
     return AssessmentResult(None, attempts, usage)
 
 

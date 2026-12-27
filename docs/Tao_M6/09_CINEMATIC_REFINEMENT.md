@@ -58,3 +58,13 @@ No M2–M5 edits, no new approved M4 shot IDs or rewriting the audio.
 The owner selects cinematic mode with prior M6 blank for a fresh production-like run.
 A complete prior artifact can still be reused for targeted refinement; partial prior artifacts
 can resume missing images. No separate workflow is required.
+
+## Sequence-review reliability
+Whole-film review receives compact ID-linked approved facts and ordered contact sheets of actual
+selected stills (at most six high-detail labeled tiles per sheet). Individual-image review still
+inspects each candidate and reference at higher resolution; the sequence view evaluates bridges,
+not hidden detail. Geometry is advisory and all IDs/cues still undergo local validation.
+Only an explicitly classified non-safety HTTP 400 permits a single alternate review transport
+(smaller sheets, JSON-object mode for schema rejection with identical local schema checks).
+Uncertain transport, unknown rejection, content filtering and safety errors are never retried.
+One transport fallback and one output validation correction are independent, with at most three calls per sequence stage. The same images and canonical facts remain present on the correction. No unresolved sequence repairs or missing assessment are reported as complete.

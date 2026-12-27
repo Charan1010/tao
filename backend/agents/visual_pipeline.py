@@ -997,6 +997,15 @@ async def run_visual_pipeline(
         "sequence_repairs": sequence_repair_results,
         "insert_count": len([r for r in insert_rows if r["status"] == "ready_for_review"]),
         "cinematic_sequence_review_ready": final_sequence_ok if cinematic_refine else None,
+        "cinematic_sequence_review_status": (
+            "not_requested"
+            if not cinematic_refine
+            else "ready_for_human_review"
+            if final_sequence_ok
+            else "unresolved_material_repairs"
+            if any(x["status"] != "replaced" for x in sequence_repair_results)
+            else "assessment_unavailable_or_incomplete"
+        ),
         "resumed_from_run_id": resume.run_id if resume else None,
         "review_and_repair_usage": vars(usage),
         "synthetic": provider.provider == "fixture",

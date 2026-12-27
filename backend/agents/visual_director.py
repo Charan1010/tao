@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from jsonschema import Draft202012Validator
 from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, canonical_bytes, sha256
 from backend.providers.azure_llm import LanguageModel, Message, Usage, safe_llm_diagnostic
 
-PROMPT_VERSION = "tao-m6-visual-director-v3"
+PROMPT_VERSION = "tao-m6-visual-director-v4"
 SCHEMA = json.loads((DOCS / "visual_direction.schema.json").read_text(encoding="utf-8"))
 PROMPT = (DOCS / "03_VISUAL_DIRECTOR_PROMPT.md").read_text(encoding="utf-8")
 STYLE = (DOCS / "M4_Director_Style_Guide.md").read_text(encoding="utf-8")
@@ -92,6 +93,37 @@ def requests_generated_text(prompt: str) -> bool:
         if not re.search(r"\b(no|without|avoid|unmarked|blank)\b", match.group(), re.I):
             return True
     return False
+
+
+def reconcile_style_labels(plan: dict, context: VisualContext) -> tuple[dict, list[dict]]:
+    """Known palette/composition labels express appearance, not factual associations."""
+    if _shape_errors(SCHEMA_VALIDATOR, plan):
+        return plan, []
+    changed = copy.deepcopy(plan)
+    anchors = changed["episode_look"]["continuity_anchors"]
+    if len({a["continuity_id"] for a in anchors}) != len(anchors):
+        return plan, []
+    by_id = {a["continuity_id"]: a for a in anchors}
+    order = [a["asset_id"] for a in context.assets]
+    corrections = []
+    for row in changed["asset_directions"]:
+        aid = row["asset_id"]
+        if aid not in order:
+            continue
+        for label in row["continuity_ids"]:
+            anchor = by_id.get(label)
+            if (
+                anchor is None
+                or anchor["kind"] not in {"palette", "composition"}
+                or aid in anchor["applies_to_asset_ids"]
+                or set(anchor["applies_to_asset_ids"]) - set(order)
+                or anchor["anchor_asset_id"] not in anchor["applies_to_asset_ids"]
+            ):
+                continue
+            anchor["applies_to_asset_ids"].append(aid)
+            anchor["applies_to_asset_ids"].sort(key=order.index)
+            corrections.append({"asset_id": aid, "continuity_id": label, "kind": anchor["kind"]})
+    return changed, corrections
 
 
 def validate_direction(
@@ -327,6 +359,7 @@ async def direct_visuals(
                 }
             else:
                 plan = raw
+            plan, style_corrections = reconcile_style_labels(plan, context)
             errors, missing = validate_direction(plan, context, allow_missing=idx == 0)
             attempts.append(
                 {
@@ -335,6 +368,7 @@ async def direct_visuals(
                     "response": raw,
                     "errors": errors,
                     "missing_ids": missing,
+                    "style_label_reconciliations": style_corrections,
                 }
             )
             if not errors and not missing:
