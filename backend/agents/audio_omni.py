@@ -120,6 +120,110 @@ class IndianOmniDraft(BaseModel):
     spans: list[IndianOmniSpanDraft]
 
 
+def _fixed_object(properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def fixed_omni_schema(
+    shot_ids: list[str],
+    span_ids: list[str],
+    *,
+    freeform: bool,
+) -> dict[str, Any]:
+    """Require every Python-owned ID at decoding time, without repeating shared fields.
+
+    Azure strict structured outputs allow up to 100 object properties and $defs.
+    Do not expand repeated property schemas or use unsupported array length constraints.
+    """
+    if len(set(shot_ids)) != len(shot_ids) or len(set(span_ids)) != len(span_ids):
+        raise ValueError("Duplicate immutable source IDs")
+    shot = strict_json_schema(OmniShotControls)["properties"]
+    shot.pop("shot_id")
+    span = strict_json_schema(OmniSpanDraft if freeform else IndianOmniSpanDraft)["properties"]
+    span.pop("span_id")
+    if 2 + len(shot_ids) + len(span_ids) + len(shot) + len(span) > 100:
+        raise ValueError(
+            "Omni direction exceeds Azure strict schema property limit; reduce span detail"
+        )
+    schema = _fixed_object(
+        {
+            "shots": _fixed_object({key: {"$ref": "#/$defs/shot"} for key in shot_ids}),
+            "spans": _fixed_object({key: {"$ref": "#/$defs/span"} for key in span_ids}),
+        }
+    )
+    schema["$defs"] = {"shot": _fixed_object(shot), "span": _fixed_object(span)}
+    return schema
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _decode_fixed_draft(
+    raw: str,
+    shot_ids: list[str],
+    span_ids: list[str],
+    *,
+    freeform: bool,
+) -> OmniDraft | IndianOmniDraft:
+    payload = json.loads(raw, object_pairs_hook=_unique_json_object)
+    if not isinstance(payload, dict) or set(payload) != {"shots", "spans"}:
+        raise ValueError("Return exactly two objects: shots and spans")
+    errors = []
+    for name, expected in (("shots", shot_ids), ("spans", span_ids)):
+        rows = payload[name]
+        if not isinstance(rows, dict):
+            # Diagnose old-format/partial output without accepting or reassigning it.
+            received = (
+                [
+                    r.get("shot_id" if name == "shots" else "span_id")
+                    for r in rows
+                    if isinstance(r, dict)
+                ]
+                if isinstance(rows, list)
+                else []
+            )
+            errors.append(f"{name} must be an ID-keyed object, not a list")
+        else:
+            received = list(rows)
+        missing = [key for key in expected if key not in received]
+        extra = [key for key in received if key not in expected]
+        duplicate = [key for i, key in enumerate(received) if key in received[:i]]
+        if missing or extra or duplicate:
+            errors.append(
+                f"{name}: expected {len(expected)}, received {len(received)}; "
+                f"missing {missing}; extra {extra}; duplicate {duplicate}"
+            )
+    if errors:
+        raise ValueError("; ".join(errors))
+    # Bind direction to its named source, not arrival order. Prevent shadow ID fields.
+    normalized: dict[str, Any] = {}
+    for name, id_field, expected in (
+        ("shots", "shot_id", shot_ids),
+        ("spans", "span_id", span_ids),
+    ):
+        rows = []
+        for key in expected:
+            value = payload[name][key]
+            if not isinstance(value, dict) or id_field in value:
+                raise ValueError(
+                    f"{name}.{key} must contain only direction controls, not {id_field}"
+                )
+            rows.append({**value, id_field: key})
+        normalized[name] = rows
+    return (OmniDraft if freeform else IndianOmniDraft).model_validate(normalized)
+
+
 def capabilities(voice: str) -> dict[str, Any]:
     voice = resolve_voice(OMNI_MODEL, voice)
     indian = voice in OMNI_INDIAN_VOICES
@@ -252,7 +356,6 @@ async def direct_omni(
     prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
     cap = capabilities(context.voice)
     prompt_version = PROMPT_VERSION
-    draft_model = OmniDraft if cap["natural_language_style"] else IndianOmniDraft
     schema_name = "m5_omni_direction" if cap["natural_language_style"] else "m5_indian_omni_enum"
     if not cap["natural_language_style"]:
         # Replace, rather than append a conflicting instruction.
@@ -266,6 +369,10 @@ async def direct_omni(
             "Use the reason field to explain the performance choice.",
         )
         prompt_version += "-indian-enum-v2"
+    prompt_version += "-fixed-ids-v3"
+    shot_ids = [shot.shot_id for shot in context.shots]
+    span_ids = [span.span_id for span in base.performance_spans]
+    schema = fixed_omni_schema(shot_ids, span_ids, freeform=cap["natural_language_style"])
     beats, shots, segments, spans = _build_structured_payload(context, base)
     # The shared classic serializer carries old preset/contour permissions. Remove
     # those before asking the Omni director; keep immutable span IDs and context.
@@ -289,6 +396,8 @@ async def direct_omni(
         "shot_contexts": shots,
         "canonical_segments": segments,
         "ordered_spans": spans,
+        "required_shot_ids": shot_ids,
+        "required_span_ids": span_ids,
     }
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": prompt},
@@ -310,12 +419,14 @@ async def direct_omni(
         try:
             response = await llm.complete(
                 messages,
-                response_schema=(schema_name, strict_json_schema(draft_model)),
+                response_schema=(schema_name, schema),
                 max_output_tokens=min(6500, max(4500, len(spans) * 140)),
             )
             raw = response.content or ""
             usage.add(response.usage)
-            draft = draft_model.model_validate_json(raw)
+            draft = _decode_fixed_draft(
+                raw, shot_ids, span_ids, freeform=cap["natural_language_style"]
+            )
             direction = apply_draft(context, base, draft).model_copy(update={"mode": "llm"})
         except Exception as exc:
             error = str(exc)
@@ -329,7 +440,11 @@ async def direct_omni(
                     {"role": "assistant", "content": raw or "{}"},
                     {
                         "role": "user",
-                        "content": f"Correct the complete response. Validation: {error}",
+                        "content": f"Correct the complete ID-keyed response. Validation: {error}. "
+                        f"Required shots ({len(shot_ids)}): {shot_ids}. "
+                        f"Required spans ({len(span_ids)}): {span_ids}. "
+                        "Use the exact matching text in ordered_spans, not beat-level summaries. "
+                        "Return every required key, even if its style repeats.",
                     },
                 ]
             )
