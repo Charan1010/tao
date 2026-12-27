@@ -25,7 +25,7 @@ from backend.agents.visual_context import (  # noqa: E402
 )
 from backend.agents.visual_director import baseline_direction  # noqa: E402
 from backend.agents.visual_pipeline import VisualLimits, prepare_resume, run_visual_pipeline  # noqa: E402
-from backend.agents.visual_style import STYLE_NAMES, with_style  # noqa: E402
+from backend.agents.visual_style import STYLE_NAMES, style_prompt_errors, with_style  # noqa: E402
 from backend.core.config import LlmProvider, get_settings  # noqa: E402
 from backend.providers.azure_image import (  # noqa: E402
     AzureFluxImageProvider,
@@ -257,7 +257,15 @@ async def run(args: argparse.Namespace) -> int:
         remaining = args.max_images
         for i, context in enumerate(contexts):
             if args.input_mode == "fixture":
-                llm = ScriptedLanguageModel([scripted_json(baseline_direction(context))])
+                plan = baseline_direction(context)
+                # A synthetic offline fixture verifies wires, not creative output.
+                # Use explicit stand-ins for conflicting legacy M4 rendering text.
+                for row in plan["asset_directions"]:
+                    if style_prompt_errors(context, row["image_prompt"]):
+                        row["image_prompt"] = (
+                            "Synthetic fixture for approved asset " + row["asset_id"]
+                        )
+                llm = ScriptedLanguageModel([scripted_json(plan)])
                 review = None
             else:
                 settings = get_settings()
@@ -386,7 +394,10 @@ def main() -> int:
         "--visual-style",
         choices=STYLE_NAMES,
         default="0",
-        help="0 current; 1 rich golden silhouette; 2 minimal atmospheric silhouette",
+        help=(
+            "0 current; 1 rich golden silhouette; 2 minimal atmospheric silhouette; "
+            "3 soft animated illustration"
+        ),
     )
     p.add_argument("--resume-snapshot-root", type=Path)
     p.add_argument("--resume-run-id")

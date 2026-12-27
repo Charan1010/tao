@@ -55,10 +55,10 @@ on:
         type: boolean
         default: true
       visual_style:
-        description: "0 current; 1 rich golden silhouette; 2 minimal atmospheric silhouette"
+        description: "0 current; 1 rich golden silhouette; 2 minimal atmospheric silhouette; 3 soft animated illustration"
         type: choice
         default: "0"
-        options: ["0", "1", "2"]
+        options: ["0", "1", "2", "3"]
         required: true
       allow_paid_calls:
         description: "Type YES for billed LLM/image calls; blank for fixture"

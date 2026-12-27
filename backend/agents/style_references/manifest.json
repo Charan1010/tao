@@ -1,0 +1,30 @@
+{
+  "golden_gita": {
+    "file": "golden_gita.jpg",
+    "sha256": "c0c59c3f126f09610227d0a55c9543b0ef44614c01f2d7522bef61ef029b3728",
+    "width": 411,
+    "height": 937,
+    "provenance": "owner-approved concept, gardener panel"
+  },
+  "golden_katha": {
+    "file": "golden_katha.jpg",
+    "sha256": "a4eadc52f9d77932bafbabf6821d6aa39d654db5fcad5165783bf0b0d388ce60",
+    "width": 536,
+    "height": 719,
+    "provenance": "owner-approved concept, woodland panel"
+  },
+  "minimal": {
+    "file": "minimal.jpg",
+    "sha256": "1a2eef67ec19f07af92871fa22430c0881d65694e58d923601501b5c340902db",
+    "width": 462,
+    "height": 826,
+    "provenance": "owner-approved cinemagraph concept, second panel"
+  },
+  "animated": {
+    "file": "animated.jpg",
+    "sha256": "a498c2f45d789e7a9295f262cbf1e2b077992d295ccfaebfb43eb74636f132ed",
+    "width": 540,
+    "height": 960,
+    "provenance": "owner-approved generated frame, run 52100297722 Gita A003"
+  }
+}
