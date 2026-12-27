@@ -323,3 +323,55 @@ def test_factory_refuses_paid_providers_without_authorization():
     assert build_language_model(gemini, authorize_paid=True)._inner.provider == "gemini"
     ollama = Settings(_env_file=None, llm_provider="ollama", ollama_model="qwen2.5:3b")
     assert build_language_model(ollama)._inner.provider == "ollama"  # free, local
+
+
+async def test_safe_400_classification_and_json_object_transport():
+    from backend.providers.azure_llm import JSON_OBJECT_RESPONSE, safe_llm_diagnostic
+
+    def handler(request, n):
+        if n == 1:
+            return httpx2.Response(
+                400,
+                json={
+                    "error": {
+                        "code": "invalid_json_schema",
+                        "param": "response_format",
+                        "message": "Invalid schema with private details https://example.invalid/private",
+                    }
+                },
+            )
+        return httpx2.Response(200, json=completion({"role": "assistant", "content": "{}"}))
+
+    llm, seen, _ = make_llm(handler)
+    with pytest.raises(LlmError) as err:
+        await llm.complete([{"role": "user", "content": "Return JSON"}])
+    diagnostic = safe_llm_diagnostic(err.value, llm)
+    assert diagnostic["category"] == "schema_rejection"
+    assert diagnostic["provider_code"] == "invalid_json_schema"
+    assert diagnostic["provider_param"] == "response_format"
+    assert "private" not in json.dumps(diagnostic)
+    await llm.complete(
+        [{"role": "user", "content": "Return JSON"}], response_schema=JSON_OBJECT_RESPONSE
+    )
+    assert json.loads(seen[-1].content)["response_format"] == {"type": "json_object"}
+
+
+async def test_nested_azure_safety_error_is_never_classified_retryable():
+    from backend.providers.azure_llm import safe_llm_diagnostic
+
+    llm, seen, _ = make_llm(
+        lambda r, n: httpx2.Response(
+            400,
+            json={
+                "error": {
+                    "code": "BadRequest",
+                    "message": "Request rejected",
+                    "innererror": {"code": "ResponsibleAIPolicyViolation"},
+                }
+            },
+        )
+    )
+    with pytest.raises(LlmError) as err:
+        await llm.complete([{"role": "user", "content": "Return JSON"}])
+    assert safe_llm_diagnostic(err.value, llm)["category"] == "safety_rejection"
+    assert len(seen) == 1
