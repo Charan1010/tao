@@ -1259,6 +1259,14 @@ def build_audio_timeline(
         else:
             end_sample = start_sample
             end_source = "unknown"
+        if context.source.get("speech_model") == "dragon_omni":
+            # A duration inferred from the next word must not cross a reading hold.
+            owning_shot = next(
+                (row for row in shots if row["start_sample"] <= start_sample < row["end_sample"]),
+                None,
+            )
+            if owning_shot and owning_shot["speech_end_sample"] is not None:
+                end_sample = min(end_sample, owning_shot["speech_end_sample"])
         shot_id = next(
             (
                 row["shot_id"]
@@ -1381,12 +1389,28 @@ async def run_audio_pipeline(
     storyboard_context_path: Path,
     storyboard_report_path: Path,
     synthesizer: SpeechSynthesizer | None = None,
-    voice: str = DEFAULT_VOICE,
+    voice: str | None = None,
     director_mode: str = "deterministic",
     llm: LanguageModel | None = None,
     performance_detail: Literal["sentence", "phrase"] = "sentence",
+    speech_model: str = "classic",
 ) -> dict[str, Any]:
-    normalized_voice = _normalize_voice(voice)
+    from backend.agents.audio_omni import (
+        OMNI_MODEL,
+        apply_draft,
+        capabilities,
+        compile_omni_ssml,
+        default_draft,
+        direct_omni,
+        resolve_voice,
+    )
+    from backend.providers.azure_speech import OmniShotSynthesizer
+
+    try:
+        normalized_voice = resolve_voice(speech_model, voice)
+    except ValueError as exc:
+        raise AudioFailed(str(exc)) from exc
+    omni = speech_model == OMNI_MODEL
     script_json_bytes = await asyncio.to_thread(script_json_path.read_bytes)
     script_context = _read_json(script_context_path)
     script_report = _read_json(script_report_path)
@@ -1410,6 +1434,8 @@ async def run_audio_pipeline(
             "m3_revision": storyboard_context.get("source", {}).get("m3_revision"),
         },
         voice=normalized_voice,
+        locale="en-US" if omni else DEFAULT_LOCALE,
+        voice_capabilities=capabilities(normalized_voice) if omni else None,
         source_file_hashes={
             "script_json_sha256": _sha256_file(script_json_path),
             "script_context_sha256": _sha256_file(script_context_path),
@@ -1424,6 +1450,13 @@ async def run_audio_pipeline(
         {**context.model_dump(), "performance_detail": performance_detail}
     )
     direction = build_audio_direction(context).model_copy(update={"voice": normalized_voice})
+    if omni:
+        context = context.model_copy(
+            update={
+                "source": {**context.source, "speech_model": speech_model},
+            }
+        )
+        direction = apply_draft(context, direction, default_draft(direction, context))
     direction_report: dict[str, Any] = {
         "mode_requested": director_mode,
         "mode_applied": "deterministic",
@@ -1446,7 +1479,12 @@ async def run_audio_pipeline(
 
         director = LLMVoiceDirector()
         try:
-            llm_result = await director.direct(context=context, base_direction=direction, llm=llm)
+            if omni:
+                llm_result = await direct_omni(context, direction, llm)
+            else:
+                llm_result = await director.direct(
+                    context=context, base_direction=direction, llm=llm
+                )
         except AudioDirectorFailed as exc:
             raise AudioFailed(
                 "LLM voice direction failed before synthesis",
@@ -1461,8 +1499,14 @@ async def run_audio_pipeline(
         direction = llm_result.direction.model_copy(update={"voice": normalized_voice})
         direction_report = llm_result.report
         direction_attempts = llm_result.attempts
-    ssml_text, ssml_warnings = compile_audio_ssml(context=context, direction=direction)
+    ssml_text, ssml_warnings = (
+        compile_omni_ssml(context, direction)
+        if omni
+        else compile_audio_ssml(context=context, direction=direction)
+    )
     synth = synthesizer or FakeSpeechSynthesizer(voice=normalized_voice)
+    if omni:
+        synth = OmniShotSynthesizer(synth)
     shot_plans = [
         ShotSynthesisPlan(
             shot_id=shot.shot_id,
@@ -1516,7 +1560,7 @@ async def run_audio_pipeline(
             "boundary_type": event.boundary_type,
         }
         serialized_events.append(row)
-        if event.event_type == "bookmark" and event.marker_id:
+        if event.event_type in {"bookmark", "assembly_boundary"} and event.marker_id:
             bookmark_events.append(
                 {"mark": event.marker_id, "audio_offset_ticks": event.offset_ticks}
             )
@@ -1546,6 +1590,8 @@ async def run_audio_pipeline(
         mode="live" if output.provider == "azure-speech" else "offline-fixture",
         synthetic=output.provider != "azure-speech",
     )
+    if omni:
+        timeline["source"]["timing_boundary_source"] = "measured_pcm_assembly"
     if ssml_warnings:
         timeline["warnings"] = sorted(set(list(timeline.get("warnings") or []) + ssml_warnings))
     if timeline.get("status") != "ready":

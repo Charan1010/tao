@@ -19,6 +19,14 @@ on:
         description: "Episodes to run (gita, katha, both)"
         required: true
         default: "both"
+      speech_model:
+        description: "Speech model (classic accepted baseline or expressive Dragon HD Omni)"
+        type: choice
+        default: classic
+        required: true
+        options:
+          - classic
+          - dragon_omni
       voice:
         description: "Azure Speech voice name (optional override)"
         required: false
@@ -59,7 +67,9 @@ jobs:
     env:
       AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
       AZURE_SPEECH_REGION: ${{ vars.AZURE_SPEECH_REGION }}
-      AZURE_SPEECH_VOICE: ${{ inputs.voice != '' && inputs.voice || vars.AZURE_SPEECH_VOICE }}
+      AZURE_SPEECH_VOICE: ${{ inputs.voice }}
+      TAO_CLASSIC_VOICE: ${{ vars.AZURE_SPEECH_VOICE }}
+      TAO_SPEECH_MODEL: ${{ inputs.speech_model }}
       AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
       AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
       AZURE_OPENAI_DEPLOYMENT: ${{ inputs.llm_model != '' && inputs.llm_model || vars.AZURE_OPENAI_DEPLOYMENT }}
@@ -171,7 +181,13 @@ jobs:
 
           import azure.cognitiveservices.speech as speechsdk
 
-          voice = (os.environ.get("AZURE_SPEECH_VOICE") or "").strip() or "en-IN-NeerjaNeural"
+          from backend.agents.audio_omni import resolve_voice
+
+          model = os.environ["TAO_SPEECH_MODEL"]
+          override = os.environ.get("AZURE_SPEECH_VOICE") or (
+              os.environ.get("TAO_CLASSIC_VOICE") if model == "classic" else None
+          )
+          voice = resolve_voice(model, override)
           speech_config = speechsdk.SpeechConfig(
               subscription=os.environ["AZURE_SPEECH_KEY"],
               region=os.environ["AZURE_SPEECH_REGION"],
@@ -202,6 +218,26 @@ jobs:
                   )[:1000],
               }
 
+          if model == "dragon_omni":
+              word_events = []
+              synthesizer.synthesis_word_boundary.connect(lambda evt: word_events.append(evt))
+              # Verify the actual Omni voice, free-form delivery and word event path.
+              ssml = (
+                  "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+                  "xmlns:mstts='https://www.w3.org/2001/mstts' xml:lang='en-US'>"
+                  f"<voice name='{voice}' parameters='temperature=0.7;top_p=0.7;top_k=22;cfg_scale=1.4'>"
+                  "<mstts:express-as style='Warm, curious, thoughtful narration'>"
+                  "Imagine a moment of peaceful reflection."
+                  "</mstts:express-as></voice></speak>"
+              )
+              result = synthesizer.speak_ssml_async(ssml).get()
+              if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
+                  raise SystemExit("Omni smoke failed: " + json.dumps(cancellation_payload(result)))
+              if not word_events:
+                  raise SystemExit("Omni smoke produced no measured word events")
+              print("Dragon HD Omni style and word-boundary smoke passed")
+              raise SystemExit(0)
+
           text_result = synthesizer.speak_text_async("Tao M5 smoke test.").get()
           if text_result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
               raise SystemExit(
@@ -223,7 +259,7 @@ jobs:
       - name: Run M5 narration synthesis (live Azure Speech)
         run: |
           mkdir -p runs
-          NORMALIZED_VOICE="$(echo "${AZURE_SPEECH_VOICE:-en-IN-NeerjaNeural}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          NORMALIZED_VOICE="$(uv run python -c 'import os; from backend.agents.audio_omni import resolve_voice; model=os.environ["TAO_SPEECH_MODEL"]; print(resolve_voice(model, os.environ.get("AZURE_SPEECH_VOICE") or (os.environ.get("TAO_CLASSIC_VOICE") if model=="classic" else None)))')"
           uv run python scripts/demo_audio.py \
             --input-mode artifact \
             --snapshot-root m4-input \
@@ -231,6 +267,7 @@ jobs:
             --m4-run-id "${{ inputs.m4_run_id }}" \
             --episode-selection "${{ inputs.episode_selection }}" \
             --director-mode "${{ inputs.director_mode }}" \
+            --speech-model "${{ inputs.speech_model }}" \
             --performance-detail "${{ inputs.performance_detail }}" \
             --llm "${{ inputs.llm_provider }}" \
             --model "${AZURE_OPENAI_DEPLOYMENT}" \
@@ -268,10 +305,11 @@ jobs:
             --input-mode fixture \
             --episode-selection "${{ inputs.episode_selection }}" \
             --director-mode "${{ inputs.director_mode }}" \
+            --speech-model "${{ inputs.speech_model }}" \
             --performance-detail "${{ inputs.performance_detail }}" \
-            --llm "${{ inputs.llm_provider }}" \
-            --model "${{ inputs.llm_model }}" \
-            --voice "${{ inputs.voice != '' && inputs.voice || 'en-IN-NeerjaNeural' }}" \
+            --llm scripted \
+            --model "" \
+            --voice "${{ inputs.voice }}" \
             --out-dir runs
       - name: Upload M5 run artifacts
         if: always()
