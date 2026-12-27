@@ -38,3 +38,8 @@ One object, not repeated per asset:
 Hard guard: no writing or visible glyphs at all on manuscripts, even blurred, illegible, decorative, or described as unreadable. A manuscript must have entirely unmarked aged pages; programmatic overlays supply any verse later.
 
 Keep image_prompt within 1600 characters before reference conditioning. Each reference preserve/change field should be at most 160 characters; make key identity, role and prohibited transfer explicit early. Every used continuity_id must be declared. Palette/composition may apply to more scenes than initially listed; do not assume people, locations or objects recur unless supported.
+
+The creative image_prompt must be complete in your own wording. Python attaches actual earlier
+reference-image bytes and fixed role instructions only; free-text preserve/change/stable_traits
+is planning context, not pasted into FLUX. Never include the reserved "Reference conditioning:"
+header yourself. The final compiled prompt is validated before any provider call.
