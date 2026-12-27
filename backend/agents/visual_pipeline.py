@@ -34,7 +34,13 @@ from backend.agents.visual_review import (
     revalidate_existing_review,
     review_image,
 )
-from backend.agents.visual_style import selected_style, style_matches
+from backend.agents.visual_style import (
+    selected_style,
+    style_exemplar,
+    style_matches,
+    style_prompt_errors,
+    style_submission_errors,
+)
 from backend.providers.azure_image import (
     ImageFailed,
     ImageProvider,
@@ -345,6 +351,7 @@ async def run_visual_pipeline(
 ) -> VisualResult:
     limits = limits or VisualLimits()
     style = selected_style(context)
+    exemplar = style_exemplar(context)  # verify bundled pixels before any model call
     if style["mode"] != "0" and mode != "llm":
         raise VisualFailed("Selected visual style requires LLM direction")
     if resume and not style_matches(resume.style, style):
@@ -484,6 +491,12 @@ async def run_visual_pipeline(
                 ReferenceImage(r["asset_id"], r["role"], image_data[r["asset_id"]])
                 for r in effective_refs
             )
+            if exemplar:
+                effective_refs = [exemplar[0], *effective_refs]
+                ref_bytes = (
+                    ReferenceImage(exemplar[0]["asset_id"], "style", exemplar[1]),
+                    *ref_bytes,
+                )
             prior = resume.records.get(aid) if resume else None
             current_refs = [
                 {"asset_id": r.asset_id, "role": r.role, "sha256": r.sha256} for r in ref_bytes
@@ -499,8 +512,13 @@ async def run_visual_pipeline(
             if exact_prior:
                 prompt = prior["prompt"]
             else:
-                prompt = final_image_prompt(row["image_prompt"], effective_refs)
-            errors = final_prompt_errors(row["image_prompt"]) + final_prompt_errors(prompt)
+                prompt = final_image_prompt(row["image_prompt"], effective_refs, context)
+            errors = (
+                final_prompt_errors(row["image_prompt"])
+                + final_prompt_errors(prompt)
+                + style_prompt_errors(context, row["image_prompt"])
+                + style_submission_errors(context, prompt, effective_refs)
+            )
             if errors:
                 corrected = None
                 if (
@@ -531,16 +549,22 @@ async def run_visual_pipeline(
                     assets[aid] = failure
                     break
                 row["image_prompt"] = reference_prompt(corrected, row["references"])
-                prompt = final_image_prompt(row["image_prompt"], effective_refs)
+                prompt = final_image_prompt(row["image_prompt"], effective_refs, context)
             # The creative prompt itself is never shortened by Python.
             if not cinematic_refine and not exact_prior and row["references"]:
                 row["image_prompt"] = reference_prompt(row["image_prompt"], row["references"])
-            if final_prompt_errors(prompt):
+            if (
+                final_prompt_errors(prompt)
+                or style_prompt_errors(context, row["image_prompt"])
+                or style_submission_errors(context, prompt, effective_refs)
+            ):
                 failure = {
                     "asset_id": aid,
                     "status": "failed",
                     "error": "compiled_prompt_validation",
-                    "errors": final_prompt_errors(prompt),
+                    "errors": final_prompt_errors(prompt)
+                    + style_prompt_errors(context, row["image_prompt"])
+                    + style_submission_errors(context, prompt, effective_refs),
                     "submission_attempted": False,
                 }
                 await _save_json(store, ap + "/result.json", failure)
@@ -723,7 +747,10 @@ async def run_visual_pipeline(
                     )
                     < limits.max_images
                     and not final_prompt_errors(revised_prompt)
-                    and not final_prompt_errors(final_image_prompt(revised_prompt, effective_refs))
+                    and not style_prompt_errors(context, revised_prompt)
+                    and not final_prompt_errors(
+                        final_image_prompt(revised_prompt, effective_refs, context)
+                    )
                     and "reference conditioning:" not in revised_prompt.lower()
                 ):
                     original_asset, original_image, original_row = (
@@ -864,8 +891,12 @@ async def run_visual_pipeline(
                 target_row = next(r for r in revised["asset_directions"] if r["asset_id"] == aid)
                 target_row["image_prompt"] = target.revised_image_prompt
                 if final_prompt_errors(
-                    final_image_prompt(target_row["image_prompt"], target_row["references"])
-                ):
+                    final_image_prompt(
+                        target_row["image_prompt"],
+                        ([exemplar[0]] if exemplar else []) + target_row["references"],
+                        context,
+                    )
+                ) or style_prompt_errors(context, target_row["image_prompt"]):
                     sequence_repair_results.append(
                         {"asset_id": aid, "status": "invalid_prompt", "reason": target.reason}
                     )
@@ -942,8 +973,14 @@ async def run_visual_pipeline(
                     "change": "A distinct closer angle and the selected narration's visual action",
                 }
             ]
-            prompt = final_image_prompt(proposal.image_prompt, references)
-            errors = final_prompt_errors(proposal.image_prompt) + final_prompt_errors(prompt)
+            provider_refs = ([exemplar[0]] if exemplar else []) + references
+            prompt = final_image_prompt(proposal.image_prompt, provider_refs, context)
+            errors = (
+                final_prompt_errors(proposal.image_prompt)
+                + final_prompt_errors(prompt)
+                + style_prompt_errors(context, proposal.image_prompt)
+                + style_submission_errors(context, prompt, provider_refs)
+            )
             if errors:
                 corrected = None
                 if director is not None and mode == "llm" and not cinematic_refine:
@@ -971,8 +1008,12 @@ async def run_visual_pipeline(
                     await _save_json(store, ip + "/result.json", entry)
                     continue
                 proposal = proposal.model_copy(update={"image_prompt": corrected})
-                prompt = final_image_prompt(proposal.image_prompt, references)
-            if final_prompt_errors(prompt):
+                prompt = final_image_prompt(proposal.image_prompt, provider_refs, context)
+            if (
+                final_prompt_errors(prompt)
+                or style_prompt_errors(context, proposal.image_prompt)
+                or style_submission_errors(context, prompt, provider_refs)
+            ):
                 entry.update(
                     {
                         "status": "failed",
@@ -985,6 +1026,11 @@ async def run_visual_pipeline(
                 await _save_json(store, ip + "/result.json", entry)
                 continue
             ref_bytes = (ReferenceImage(parent_id, "identity", image_data[parent_id]),)
+            if exemplar:
+                ref_bytes = (
+                    ReferenceImage(exemplar[0]["asset_id"], "style", exemplar[1]),
+                    *ref_bytes,
+                )
             request = ImageRequest(
                 iid,
                 prompt,

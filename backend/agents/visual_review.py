@@ -14,7 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.agents.visual_context import VisualContext
 from backend.agents.visual_director import requests_generated_text
-from backend.agents.visual_style import style_context, style_instruction
+from backend.agents.visual_style import (
+    style_context,
+    style_exemplar,
+    style_instruction,
+    style_prompt_errors,
+)
 from backend.providers.azure_llm import (
     LanguageModel,
     Message,
@@ -157,7 +162,21 @@ async def review_image(
         {"type": "text", "text": "The candidate image to review:"},
         image_part(data),
     ]
+    exemplar = style_exemplar(context)
+    if exemplar:
+        content += [
+            {
+                "type": "text",
+                "text": (
+                    "STYLE ONLY exemplar: assess palette, linework and atmosphere, "
+                    "not identity, pose or composition:"
+                ),
+            },
+            image_part(exemplar[1]),
+        ]
     for asset_id, ref in references:
+        if exemplar and asset_id == exemplar[0]["asset_id"]:
+            continue
         content += [
             {"type": "text", "text": f"Accepted conditioning reference {asset_id}:"},
             image_part(ref),
@@ -282,6 +301,8 @@ async def review_image(
                 repair_errors.append(
                     "Revised prompt must be text-free and contain no URL/compiler header"
                 )
+        if allow_repair_prompt and not result.passes and prompt:
+            repair_errors.extend(style_prompt_errors(context, prompt))
         if comparison is not None and result.comparison_verdict is None:
             repair_errors.append("Original candidate comparison requires a comparison_verdict")
         if repair_errors:

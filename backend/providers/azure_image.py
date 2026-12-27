@@ -61,7 +61,9 @@ class ImageRequest:
             or self.width % 64
             or self.height % 64
             or self.width * self.height > MAX_PIXELS
-            or len(self.references) > 2
+            or len(self.references) > 3
+            or sum(ref.role == "style" for ref in self.references) > 1
+            or sum(ref.role != "style" for ref in self.references) > 2
             or self.output_format not in {"png", "jpeg"}
             or not 0 <= self.seed <= 2**31 - 1
         ):

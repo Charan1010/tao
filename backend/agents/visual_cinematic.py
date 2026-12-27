@@ -16,7 +16,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, canonical_bytes
 from backend.agents.visual_director import requests_generated_text, validate_direction
 from backend.agents.visual_review import image_part
-from backend.agents.visual_style import style_context, style_instruction
+from backend.agents.visual_style import (
+    style_context,
+    style_exemplar,
+    style_instruction,
+    style_prefix,
+    style_prompt_errors,
+    style_submission_errors,
+)
 from backend.providers.azure_llm import (
     JSON_OBJECT_RESPONSE,
     LanguageModel,
@@ -168,6 +175,10 @@ REFERENCE_ROLES = {
     "palette": "Use only the reference's color and lighting character.",
     "composition": "Use only the reference's composition as instructed in the current prompt.",
 }
+STYLE_REFERENCE_ROLE = (
+    "STYLE ONLY: preserve palette, silhouette or drawing linework and atmospheric lighting. "
+    "Do not copy composition, characters, objects, exact poses or location."
+)
 REFERENCE_RULE = (
     "Follow the current scene prompt; do not copy unrelated pose, framing, background or props."
 )
@@ -179,14 +190,19 @@ def reference_prompt(prompt: str, refs: list[dict]) -> str:
     if not refs:
         return prompt
     directives = [
-        f"Reference image {i} is for {ref['role']}. {REFERENCE_ROLES[ref['role']]}"
+        f"Reference image {i} is for {ref['role']}. "
+        + (STYLE_REFERENCE_ROLE if ref["role"] == "style" else REFERENCE_ROLES[ref["role"]])
         for i, ref in enumerate(refs, 1)
     ]
     return prompt + REFERENCE_HEADER + " " + " ".join(directives) + " " + REFERENCE_RULE
 
 
-def final_image_prompt(prompt: str, refs: list[dict]) -> str:
+def final_image_prompt(prompt: str, refs: list[dict], context: VisualContext | None = None) -> str:
     compiled = reference_prompt(prompt, refs)
+    if context is not None:
+        prefix = style_prefix(context)
+        if prefix and not compiled.startswith(prefix):
+            compiled = prefix + compiled
     if not compiled.lower().endswith(FINAL_IMAGE_GUARD.lower()):
         compiled += " " + FINAL_IMAGE_GUARD
     return compiled
@@ -227,7 +243,10 @@ async def correct_compiled_prompt(
         "original_creative_prompt": prompt,
         "rejected_compiled_prompt": compiled,
         "validation_errors": errors,
-        "fixed_reference_compiler": REFERENCE_ROLES,
+        "fixed_reference_compiler": {
+            **REFERENCE_ROLES,
+            **({"style": STYLE_REFERENCE_ROLE} if style_exemplar(context) else {}),
+        },
         "fixed_reference_rule": REFERENCE_RULE,
         "fixed_final_guard": FINAL_IMAGE_GUARD,
         "selected_references": [{"asset_id": r["asset_id"], "role": r["role"]} for r in refs],
@@ -258,8 +277,13 @@ async def correct_compiled_prompt(
         corrected = PromptCorrection.model_validate_json(raw)
         if corrected.asset_id != aid or REFERENCE_HEADER.lower() in corrected.image_prompt.lower():
             return None, {"errors": ["Wrong asset or reserved compiler header"]}, usage
-        final = final_image_prompt(corrected.image_prompt, refs)
-        validation = final_prompt_errors(corrected.image_prompt) + final_prompt_errors(final)
+        final = final_image_prompt(corrected.image_prompt, refs, context)
+        validation = (
+            final_prompt_errors(corrected.image_prompt)
+            + final_prompt_errors(final)
+            + style_prompt_errors(context, corrected.image_prompt)
+            + style_submission_errors(context, final, refs)
+        )
         return (
             None if validation else corrected.image_prompt,
             {"response": raw, "errors": validation, "rejected_prompt": compiled},
@@ -379,6 +403,7 @@ def _issues(
     candidates: list[dict],
     *,
     final: bool,
+    context: VisualContext | None = None,
 ) -> list[str]:
     errors = []
     if [g.asset_id for g in assessment.geometry] != image_ids:
@@ -407,6 +432,15 @@ def _issues(
             or "reference conditioning:" in i.image_prompt.lower()
         ):
             errors.append("Insert includes invalid creative prompt (text, URL or compiler header)")
+    if context is not None:
+        for r in assessment.material_repairs:
+            errors.extend(
+                f"{r.asset_id}: {e}" for e in style_prompt_errors(context, r.revised_image_prompt)
+            )
+        for i in assessment.inserts:
+            errors.extend(
+                f"{i.parent_shot_id}: {e}" for e in style_prompt_errors(context, i.image_prompt)
+            )
     if final and (assessment.material_repairs or assessment.inserts):
         errors.append("Final review must report geometry/transition only, no regeneration requests")
     return errors
@@ -516,6 +550,17 @@ async def assess_sequence(
 
     def review_messages(*, compact: bool, json_mode: bool) -> list[Message]:
         content = [{"type": "text", "text": canonical_bytes(payload).decode()}]
+        exemplar = style_exemplar(context)
+        if exemplar:
+            content.extend(
+                [
+                    {
+                        "type": "text",
+                        "text": "STYLE ONLY exemplar, not a sequence frame or character reference:",
+                    },
+                    image_part(exemplar[1]),
+                ]
+            )
         content.extend(sequence_contact_parts(image_ids, images, compact=compact))
         instructions = (
             SEQUENCE_PROMPT + "\nInspect labeled actual images in row-major order across sheets. "
@@ -586,7 +631,7 @@ async def assess_sequence(
         raw = resp.content or ""
         try:
             assessment = SequenceAssessment.model_validate_json(raw)
-            errors = _issues(assessment, cues, image_ids, candidates, final=final)
+            errors = _issues(assessment, cues, image_ids, candidates, final=final, context=context)
             if not errors:
                 attempts.append(
                     {
