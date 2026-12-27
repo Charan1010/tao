@@ -5,12 +5,15 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
+from collections import Counter
 from typing import Literal
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.agents.visual_context import VisualContext
+from backend.agents.visual_director import requests_generated_text
 from backend.providers.azure_llm import (
     LanguageModel,
     Message,
@@ -52,6 +55,8 @@ class VisualReview(_Strict):
     source_integrity: int = Field(ge=0, le=4)
     issues: list[ReviewIssue] = Field(max_length=12)
     summary: str = Field(min_length=1, max_length=700)
+    revised_image_prompt: str | None = Field(default=None, min_length=10, max_length=2400)
+    comparison_verdict: Literal["improved", "same", "worse", "not_comparable"] | None = None
 
     @property
     def passes(self) -> bool:
@@ -70,7 +75,17 @@ class VisualReview(_Strict):
                 x.severity == "critical"
                 or (
                     x.severity == "major"
-                    and x.code in {"text", "source", "safety", "anatomy", "physical_coherence"}
+                    and x.code
+                    in {
+                        "text",
+                        "source",
+                        "safety",
+                        "anatomy",
+                        "physical_coherence",
+                        "semantic",
+                        "continuity",
+                        "framing",
+                    }
                 )
                 for x in self.issues
             )
@@ -98,6 +113,10 @@ async def review_image(
     data: bytes,
     references: list[tuple[str, bytes]],
     llm: LanguageModel,
+    *,
+    allow_repair_prompt: bool = False,
+    neighbor_images: list[tuple[str, bytes]] | None = None,
+    comparison: tuple[bytes, dict, str] | None = None,
 ) -> tuple[dict, Usage]:
     shots = [s for s in context.shots if s["shot_id"] in row["shot_ids"]]
     beats = {i: context.payload["beats"][i] for i in row["beat_ids"]}
@@ -106,8 +125,25 @@ async def review_image(
     for i in row["evidence_ids"]:
         entry = source_evidence[i]
         evidence[i] = {**source_evidence.get(entry.get("source_ref"), {}), **entry}
+    windows = []
+    for index, shot in enumerate(context.shots):
+        if shot["shot_id"] in row["shot_ids"]:
+            windows.append(
+                {
+                    "previous": context.shots[index - 1] if index else None,
+                    "next": context.shots[index + 1] if index + 1 < len(context.shots) else None,
+                }
+            )
+    neighbor_ids = {s["asset_id"] for w in windows for s in w.values() if s and s["asset_id"]}
     description = {
         "look": plan["episode_look"],
+        "neighboring_shot_intent": windows,
+        "neighboring_asset_intent": [
+            {"asset_id": r["asset_id"], "purpose": r["purpose"], "image_prompt": r["image_prompt"]}
+            for r in plan["asset_directions"]
+            if r["asset_id"] in neighbor_ids
+        ],
+        "allow_repair_prompt": allow_repair_prompt,
         "direction": row,
         "shots": shots,
         "beats": beats,
@@ -124,8 +160,39 @@ async def review_image(
             {"type": "text", "text": f"Accepted conditioning reference {asset_id}:"},
             image_part(ref),
         ]
+    for asset_id, neighbor in neighbor_images or []:
+        if asset_id not in {i for i, _ in references}:
+            content += [
+                {
+                    "type": "text",
+                    "text": f"Actual neighboring scene {asset_id}; not an identity reference.",
+                },
+                image_part(neighbor),
+            ]
+    if comparison is not None:
+        original, original_review, requested_fix = comparison
+        content += [
+            {
+                "type": "text",
+                "text": (
+                    "Original candidate for direct comparison. Material concern: "
+                    + requested_fix
+                    + ". Earlier review: "
+                    + json.dumps(
+                        {
+                            k: v
+                            for k, v in original_review.items()
+                            if k not in {"review_attempts", "revised_image_prompt"}
+                        },
+                        ensure_ascii=False,
+                    )
+                ),
+            },
+            image_part(original),
+        ]
     usage = Usage()
     attempts: list[dict] = []
+    last_valid_review = None
     messages: list[Message] = [
         {
             "role": "system",
@@ -147,7 +214,18 @@ async def review_image(
                 "when artistic quality is high. Mark intentional symbolism, an obscured limb or "
                 "plausible foreshortening as such, not a defect without visible evidence. "
                 "Report actual visible problems and a specific correction; never claim to inspect "
-                "unprovided references."
+                "unprovided references. Distinct scenes need not share a character; "
+                "compare identity "
+                "only for the declared role and actual reference pixels, never infer ethnicity. "
+                "For material rejection when allow_repair_prompt is true, supply the complete "
+                "revised_image_prompt yourself (not just a suggestion); otherwise null. It must "
+                "preserve the approved meaning, text-free, with unmarked manuscript pages. "
+                "No URLs or Reference conditioning header; at most 2400 characters. Python appends "
+                "fixed reference-role instructions. When an original candidate is present, "
+                "set comparison_verdict to improved only if the specific defect is materially "
+                "resolved or reduced without a new material defect; otherwise "
+                "same/worse/not_comparable. "
+                "If no comparison provided, use null."
             ),
         },
         {"role": "user", "content": content},
@@ -188,12 +266,55 @@ async def review_image(
                     },
                 ]
             continue
+        last_valid_review = result
+        prompt = result.revised_image_prompt or ""
+        repair_errors = []
+        if allow_repair_prompt and not result.passes:
+            if not prompt:
+                repair_errors.append("Material rejection requires a complete revised_image_prompt")
+            elif (
+                requests_generated_text(prompt)
+                or re.search(r"https?://|file://|data:image/", prompt, re.I)
+                or "reference conditioning:" in prompt.lower()
+            ):
+                repair_errors.append(
+                    "Revised prompt must be text-free and contain no URL/compiler header"
+                )
+        if comparison is not None and result.comparison_verdict is None:
+            repair_errors.append("Original candidate comparison requires a comparison_verdict")
+        if repair_errors:
+            record["repair_errors"] = repair_errors
+            attempts.append(record)
+            if i == 0:
+                messages += [
+                    {"role": "assistant", "content": raw},
+                    {
+                        "role": "user",
+                        "content": "Correct only these fields; keep observations and scores: "
+                        + "; ".join(repair_errors),
+                    },
+                ]
+                continue
+            break
         attempts.append(record)
         return {
             **result.model_dump(),
             "status": "critic_pass" if result.passes else "critic_reject",
             "requires_human_review": True,
             "review_attempts": attempts,
+        }, usage
+    if last_valid_review is not None:
+        # Valid observations survive an invalid/unavailable replacement prompt.
+        return {
+            **last_valid_review.model_dump(),
+            "revised_image_prompt": None,
+            "comparison_verdict": None,
+            "status": "critic_pass"
+            if last_valid_review.passes and comparison is None
+            else "critic_reject",
+            "error": "review_repair_or_comparison_validation_failure",
+            "review_attempts": attempts,
+            "requires_human_review": True,
         }, usage
     return {
         "status": "critic_unavailable",
@@ -208,7 +329,9 @@ def revalidate_existing_review(review: dict) -> dict | None:
     if review.get("status") not in {"critic_pass", "critic_reject"}:
         return None
     try:
-        model = VisualReview.model_validate({k: review[k] for k in VisualReview.model_fields})
+        model = VisualReview.model_validate(
+            {k: review[k] for k in VisualReview.model_fields if k in review}
+        )
     except (KeyError, ValidationError):
         return None
     return {
@@ -217,3 +340,24 @@ def revalidate_existing_review(review: dict) -> dict | None:
         "requires_human_review": True,
         "reused_review": True,
     }
+
+
+def replacement_improves(original: dict, replacement: dict) -> bool:
+    """Require explicit actual-image comparison and never trade into new major defects."""
+    if replacement.get("status") not in {"critic_pass", "critic_reject"}:
+        return False
+    if replacement.get("comparison_verdict") != "improved":
+        return False
+
+    def major(review):
+        return Counter(
+            (x["code"], x["severity"])
+            for x in review.get("issues", [])
+            if x["severity"] in {"major", "critical"}
+        )
+
+    if major(replacement) - major(original):
+        return False
+    if original.get("status") != "critic_reject" and replacement.get("status") != "critic_pass":
+        return False
+    return True

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import io
 import json
 import uuid
@@ -12,7 +13,6 @@ from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
 from backend.agents.visual_cinematic import (
-    FINAL_IMAGE_GUARD,
     assess_sequence,
     base_cues,
     correct_compiled_prompt,
@@ -21,7 +21,6 @@ from backend.agents.visual_cinematic import (
     final_image_prompt,
     final_prompt_errors,
     reference_prompt,
-    refine_scene_before_generation,
 )
 from backend.agents.visual_context import VisualContext, VisualFailed, canonical_bytes, sha256
 from backend.agents.visual_director import (
@@ -30,7 +29,11 @@ from backend.agents.visual_director import (
     repair_visual_asset,
     validate_direction,
 )
-from backend.agents.visual_review import revalidate_existing_review, review_image
+from backend.agents.visual_review import (
+    replacement_improves,
+    revalidate_existing_review,
+    review_image,
+)
 from backend.providers.azure_image import (
     ImageFailed,
     ImageProvider,
@@ -142,7 +145,10 @@ async def prepare_resume(
         cache = revision_key(context.episode_id, context.revision, "visual-cache", key)
         reservation = json.loads(await previous.get_bytes(cache + "/reservation.json"))
         meta = json.loads(await previous.get_bytes(cache + "/result.json"))
-        if reservation["config"] != _provider_config(provider):
+        if (
+            reservation["config"] != _provider_config(provider)
+            or reservation["request"]["prompt"] != request["prompt"]
+        ):
             raise VisualFailed("Resume FLUX configuration differs from original")
         image = await previous.get_bytes(cache + "/image")
         if (
@@ -154,6 +160,7 @@ async def prepare_resume(
             raise VisualFailed(f"Resume image hash mismatch for {aid}")
         records[aid] = {
             "seed": request["seed"],
+            "prompt": request["prompt"],
             "request_key": key,
             "sha256": asset["sha256"],
             "review": asset.get("review", {}),
@@ -316,9 +323,7 @@ async def run_visual_pipeline(
     cinematic_refine: bool = False,
 ) -> VisualResult:
     limits = limits or VisualLimits()
-    adaptive_first_pass = cinematic_refine and (
-        resume is None or len(resume.records) != len(context.assets)
-    )
+    adaptive_first_pass = cinematic_refine and resume is None
     if cinematic_refine and (review_model is None or director is None or mode != "llm"):
         raise VisualFailed("Cinematic generation needs measured M5, LLM direction and review")
     if cinematic_refine:
@@ -340,7 +345,7 @@ async def run_visual_pipeline(
             resume.plan, [{"mode": "resumed", "prior_run_id": resume.run_id}], Usage(), mode
         )
         if resume
-        else await direct_visuals(context, director, mode=mode)
+        else await direct_visuals(context, director, mode=mode, canonical_anchors=cinematic_refine)
     )
     await _save_json(
         store, prefix + "/visual_direction_attempts.json", {"attempts": outcome.attempts}
@@ -364,45 +369,12 @@ async def run_visual_pipeline(
     scene_continuity_fallbacks = []
     candidates = []
     if cinematic_refine:
-        assert review_model is not None
         candidates = cut_candidates(context)
-        if adaptive_first_pass:
-            plan, cinematic_changes = enforce_anchors(context, plan, [])
-    if cinematic_refine and not adaptive_first_pass:
-        assert review_model is not None and resume is not None
-        previous_images = {}
-        for aid, record in resume.records.items():
-            cache = revision_key(
-                context.episode_id, context.revision, "visual-cache", record["request_key"]
-            )
-            raw = await resume.store.get_bytes(cache + "/image")
-            if sha256(raw) != record["sha256"]:
-                raise VisualFailed("Prior selected image hash mismatch")
-            previous_images[aid] = raw
-        assessed = await assess_sequence(
-            context, plan, base_cues(context), previous_images, review_model, final=False
-        )
-        usage.add(assessed.usage)
-        await _save_json(
-            store, prefix + "/cinematic_planning_attempts.json", {"attempts": assessed.attempts}
-        )
-        cinematic_plan = assessed.assessment
-        if cinematic_plan is not None:
-            plan, cinematic_changes = enforce_anchors(
-                context, plan, cinematic_plan.material_repairs
-            )
-            await _save_json(
-                store,
-                prefix + "/cinematic_plan.json",
-                {
-                    "sequence_assessment": cinematic_plan.model_dump(),
-                    "changes": cinematic_changes,
-                    "measured_cut_candidates": candidates,
-                    "source": context.payload["source"],
-                },
-            )
-        # A failed critic must not discard the validated prior selected stills.
-        # Restore unchanged request-cache bytes and publish partial diagnostics.
+    # The director's single authoritative registry already supplies factual
+    # reference bindings. Resume preserves the exact earlier accepted plan.
+    replacement_attempted: set[str] = set()
+    warnings: list[dict] = []
+    geometry_invalidated: set[str] = set()
     await _save_json(store, prefix + "/visual_direction.json", plan)
     assets: dict[str, dict] = {}
     image_data: dict[str, bytes] = {}
@@ -411,7 +383,9 @@ async def run_visual_pipeline(
     image_results: list[dict] = []
 
     # Canonical order is topological by validation. Review anchors before their descendants.
-    async def render_asset(base_row: dict, *, sequence_repair: bool = False) -> None:
+    async def render_asset(
+        base_row: dict, *, sequence_repair: bool = False, reason: str = ""
+    ) -> bool:
         nonlocal plan, new_images, repairs, cache_hits, attempted_images
         aid = base_row["asset_id"]
         row = base_row
@@ -419,36 +393,69 @@ async def run_visual_pipeline(
         blocked = [r["asset_id"] for r in refs if r["asset_id"] not in image_data]
         if blocked:
             assets[aid] = {"asset_id": aid, "status": "blocked", "missing_refs": blocked}
-            return
-        # Fresh runs refine each planned prompt with actual prior selected image
-        # and intended next shot BEFORE the first FLUX submission.
-        if (
-            adaptive_first_pass
-            and not sequence_repair
-            and (resume is None or aid not in resume.records)
-        ):
-            assert director is not None
-            revised, attempts, scene_usage = await refine_scene_before_generation(
-                context, plan, aid, image_data, director
-            )
-            usage.add(scene_usage)
-            await _save_json(
-                store,
-                f"{prefix}/assets/{aid}/scene_continuity_attempts.json",
-                {"attempts": attempts},
-            )
-            if revised is None:
-                # Already validated global plan is a safe fallback. Record that
-                # actual-image adaptation was unavailable; never invent a row.
-                scene_continuity_fallbacks.append(aid)
-            else:
-                plan = revised
-                row = next(r for r in plan["asset_directions"] if r["asset_id"] == aid)
+            return False
+        original_asset = assets.get(aid) if sequence_repair else None
+        original_image = image_data.get(aid) if sequence_repair else None
+        original_row = None
+
+        def neighbor_pixels() -> list[tuple[str, bytes]]:
+            ids = []
+            for index, shot in enumerate(context.shots):
+                if shot["asset_id"] != aid:
+                    continue
+                for neighbor in (
+                    next(
+                        (
+                            s
+                            for s in reversed(context.shots[:index])
+                            if s["asset_id"] in image_data and s["asset_id"] != aid
+                        ),
+                        None,
+                    ),
+                    next(
+                        (
+                            s
+                            for s in context.shots[index + 1 :]
+                            if s["asset_id"] in image_data and s["asset_id"] != aid
+                        ),
+                        None,
+                    ),
+                ):
+                    if (
+                        neighbor
+                        and neighbor["asset_id"] in image_data
+                        and neighbor["asset_id"] != aid
+                    ):
+                        candidate = neighbor["asset_id"]
+                        if candidate not in ids:
+                            ids.append(candidate)
+            return [(i, image_data[i]) for i in ids]
+
         for trial in range(2, 3) if sequence_repair else range(2):
             ap = f"{prefix}/assets/{aid}/attempt-{trial + 1:02d}"
+            effective_refs = row["references"]
+            withheld = []
+            cached = resume.records.get(aid) if resume else None
+            if cinematic_refine and cached and trial == 0:
+                # Replay actual previously submitted references, including omissions.
+                actual_ids = {r["asset_id"] for r in cached["reference_hashes"]}
+                withheld = [
+                    r["asset_id"] for r in effective_refs if r["asset_id"] not in actual_ids
+                ]
+                effective_refs = [r for r in effective_refs if r["asset_id"] in actual_ids]
+            elif cinematic_refine:
+                for ref in effective_refs:
+                    ref_review = assets[ref["asset_id"]].get("review", {})
+                    if any(
+                        x["severity"] in {"major", "critical"}
+                        and x["code"] in {"text", "source", "safety", "continuity"}
+                        for x in ref_review.get("issues", [])
+                    ):
+                        withheld.append(ref["asset_id"])
+                effective_refs = [r for r in effective_refs if r["asset_id"] not in withheld]
             ref_bytes = tuple(
                 ReferenceImage(r["asset_id"], r["role"], image_data[r["asset_id"]])
-                for r in row["references"]
+                for r in effective_refs
             )
             prior = resume.records.get(aid) if resume else None
             current_refs = [
@@ -463,20 +470,22 @@ async def run_visual_pipeline(
             # Keep exact previously accepted provider requests cacheable. Fresh or
             # changed rows only receive deterministic fixed-role instructions.
             if exact_prior:
-                prompt = row["image_prompt"]
-                if not prompt.lower().endswith(FINAL_IMAGE_GUARD.lower()):
-                    prompt += " " + FINAL_IMAGE_GUARD
+                prompt = prior["prompt"]
             else:
-                prompt = final_image_prompt(row["image_prompt"], row["references"])
+                prompt = final_image_prompt(row["image_prompt"], effective_refs)
             errors = final_prompt_errors(row["image_prompt"]) + final_prompt_errors(prompt)
             if errors:
                 corrected = None
-                if director is not None and mode == "llm":
+                if (
+                    director is not None
+                    and mode == "llm"
+                    and (not cinematic_refine or (trial == 0 and original_asset is None))
+                ):
                     corrected, details, correction_usage = await correct_compiled_prompt(
                         context,
                         aid,
                         row["image_prompt"],
-                        row["references"],
+                        effective_refs,
                         director,
                         compiled=prompt,
                         errors=errors,
@@ -495,9 +504,9 @@ async def run_visual_pipeline(
                     assets[aid] = failure
                     break
                 row["image_prompt"] = reference_prompt(corrected, row["references"])
-                prompt = final_image_prompt(row["image_prompt"], row["references"])
+                prompt = final_image_prompt(row["image_prompt"], effective_refs)
             # The creative prompt itself is never shortened by Python.
-            if not exact_prior and row["references"]:
+            if not cinematic_refine and not exact_prior and row["references"]:
                 row["image_prompt"] = reference_prompt(row["image_prompt"], row["references"])
             if final_prompt_errors(prompt):
                 failure = {
@@ -577,6 +586,7 @@ async def run_visual_pipeline(
                     {"asset_id": r.asset_id, "role": r.role, "sha256": r.sha256} for r in ref_bytes
                 ],
                 "source_field_paths": row["source_field_paths"],
+                "withheld_reference_ids": withheld,
             }
             image_results.append(metadata)
             await _save_json(store, ap + "/result.json", metadata)
@@ -598,6 +608,25 @@ async def run_visual_pipeline(
                     result.data,
                     [(r.asset_id, r.data) for r in ref_bytes],
                     review_model,
+                    allow_repair_prompt=(
+                        cinematic_refine
+                        and not sequence_repair
+                        and trial == 0
+                        and aid not in replacement_attempted
+                        and repairs < limits.max_repairs
+                        and attempted_images
+                        + sum(
+                            a["asset_id"] not in assets
+                            and a["asset_id"] != aid
+                            and (resume is None or a["asset_id"] not in resume.records)
+                            for a in context.assets
+                        )
+                        < limits.max_images
+                    ),
+                    neighbor_images=neighbor_pixels() if cinematic_refine else None,
+                    comparison=(original_image, original_asset.get("review", {}), reason)
+                    if cinematic_refine and original_image is not None and original_asset
+                    else None,
                 )
                 usage.add(review_usage)
             else:
@@ -606,6 +635,80 @@ async def run_visual_pipeline(
                     "requires_human_review": True,
                 }
             await _save_json(store, ap + "/review.json", review)
+            if cinematic_refine:
+                candidate = {
+                    **metadata,
+                    "status": (
+                        "ready_for_review"
+                        if review["status"] in {"critic_pass", "synthetic_fixture"} and not withheld
+                        else "needs_review"
+                    ),
+                    "review": review,
+                }
+                if original_asset is not None:
+                    improved = (
+                        result.synthetic
+                        or replacement_improves(original_asset.get("review", {}), review)
+                    ) and not withheld
+                    if improved:
+                        assets[aid], image_data[aid] = candidate, result.data
+                        warnings[:] = [w for w in warnings if w["asset_id"] != aid]
+                        if candidate["status"] != "ready_for_review":
+                            warnings.append({"asset_id": aid, "reason": "improved_but_unresolved"})
+                    else:
+                        assets[aid], image_data[aid] = original_asset, original_image
+                        if original_row is not None:
+                            plan["asset_directions"] = [
+                                original_row if r["asset_id"] == aid else r
+                                for r in plan["asset_directions"]
+                            ]
+                        warnings.append(
+                            {
+                                "asset_id": aid,
+                                "reason": "replacement_not_better",
+                                "replacement_review": review.get("status"),
+                            }
+                        )
+                    return improved
+                # Distinct quality failure: preserve actual usable pixels, not an
+                # accepted verdict; they remain eligible for technical M7 handoff.
+                assets[aid], image_data[aid] = candidate, result.data
+                if candidate["status"] != "ready_for_review":
+                    warnings.append(
+                        {
+                            "asset_id": aid,
+                            "reason": review["status"],
+                            "withheld_reference_ids": withheld,
+                        }
+                    )
+                revised_prompt = review.get("revised_image_prompt")
+                if (
+                    review["status"] == "critic_reject"
+                    and revised_prompt
+                    and aid not in replacement_attempted
+                    and repairs < limits.max_repairs
+                    and attempted_images
+                    + sum(
+                        a["asset_id"] not in assets
+                        and (resume is None or a["asset_id"] not in resume.records)
+                        for a in context.assets
+                    )
+                    < limits.max_images
+                    and not final_prompt_errors(revised_prompt)
+                    and not final_prompt_errors(final_image_prompt(revised_prompt, effective_refs))
+                    and "reference conditioning:" not in revised_prompt.lower()
+                ):
+                    original_asset, original_image, original_row = (
+                        candidate,
+                        result.data,
+                        copy.deepcopy(row),
+                    )
+                    reason = review.get("summary", "Material visual defect")
+                    row["image_prompt"] = revised_prompt
+                    replacement_attempted.add(aid)
+                    repairs += 1
+                    continue
+                return candidate["status"] == "ready_for_review"
             if review["status"] == "critic_reject":
                 assets[aid] = {**metadata, "status": "needs_review", "review": review}
                 if (
@@ -660,12 +763,22 @@ async def run_visual_pipeline(
             contact.append((aid, result.data))
             break
 
+        if cinematic_refine and original_asset is not None:
+            assets[aid], image_data[aid] = original_asset, original_image
+            if original_row is not None:
+                plan["asset_directions"] = [
+                    original_row if r["asset_id"] == aid else r for r in plan["asset_directions"]
+                ]
+            warnings.append({"asset_id": aid, "reason": "replacement_failed_original_retained"})
+            return False
+        return False
+
     for aid in [r["asset_id"] for r in plan["asset_directions"]]:
         await render_asset(next(r for r in plan["asset_directions"] if r["asset_id"] == aid))
 
     # Fresh runs do their actual-image sequence critique and optional targeted
     # repair in this SAME workflow. No fresh image batch or separate dispatch.
-    if adaptive_first_pass and len(image_data) == len(context.assets):
+    if cinematic_refine and len(image_data) == len(context.assets):
         assert review_model is not None
         assessed = await assess_sequence(
             context, plan, base_cues(context), image_data, review_model, final=False
@@ -702,7 +815,11 @@ async def run_visual_pipeline(
                         }
                     )
                     continue
-                if repairs >= limits.max_repairs or attempted_images >= limits.max_images:
+                if (
+                    aid in replacement_attempted
+                    or repairs >= limits.max_repairs
+                    or attempted_images >= limits.max_images
+                ):
                     sequence_repair_results.append(
                         {
                             "asset_id": aid,
@@ -715,16 +832,32 @@ async def run_visual_pipeline(
                 previous_plan = plan
                 previous_asset = assets[aid]
                 previous_image = image_data[aid]
-                revised, changes = enforce_anchors(context, plan, [target])
+                revised = copy.deepcopy(plan)
+                target_row = next(r for r in revised["asset_directions"] if r["asset_id"] == aid)
+                target_row["image_prompt"] = target.revised_image_prompt
+                if final_prompt_errors(
+                    final_image_prompt(target_row["image_prompt"], target_row["references"])
+                ):
+                    sequence_repair_results.append(
+                        {"asset_id": aid, "status": "invalid_prompt", "reason": target.reason}
+                    )
+                    continue
                 plan = revised
+                replacement_attempted.add(aid)
                 repairs += 1
-                await render_asset(
-                    next(r for r in plan["asset_directions"] if r["asset_id"] == aid),
-                    sequence_repair=True,
+                replaced = await render_asset(
+                    target_row, sequence_repair=True, reason=target.reason
                 )
-                if assets[aid]["status"] == "ready_for_review":
-                    cinematic_changes.extend(changes)
-                    sequence_repair_results.append({"asset_id": aid, "status": "replaced"})
+                if replaced:
+                    geometry_invalidated.add(aid)
+                    sequence_repair_results.append(
+                        {
+                            "asset_id": aid,
+                            "status": "replaced"
+                            if assets[aid]["status"] == "ready_for_review"
+                            else "replaced_needs_review",
+                        }
+                    )
                 else:
                     sequence_repair_results.append(
                         {"asset_id": aid, "status": "retained_original", "reason": target.reason}
@@ -784,7 +917,7 @@ async def run_visual_pipeline(
             errors = final_prompt_errors(proposal.image_prompt) + final_prompt_errors(prompt)
             if errors:
                 corrected = None
-                if director is not None and mode == "llm":
+                if director is not None and mode == "llm" and not cinematic_refine:
                     corrected, details, correction_usage = await correct_compiled_prompt(
                         context,
                         iid,
@@ -942,52 +1075,44 @@ async def run_visual_pipeline(
             asset = assets_by_id.get(cue["asset_id"], {})
             cue["asset_file"] = asset.get("file") if cue["asset_id"] in image_data else None
             cue["asset_sha256"] = asset.get("sha256") if cue["asset_id"] in image_data else None
+            cue["asset_status"] = asset.get("status", "programmatic_card")
         await _save_json(
             store,
             prefix + "/insert_manifest.json",
             {"source": context.payload["source"], "inserts": insert_rows},
         )
-        # Review the actual whole sequence after targeted regeneration. This pass
-        # produces render guidance, never initiates additional generation.
-        if all(c["asset_id"] is None or c["asset_id"] in image_data for c in final_cues):
-            final_review = await assess_sequence(
-                context, plan, final_cues, image_data, review_model, final=True
-            )
-            usage.add(final_review.usage)
-            await _save_json(
-                store,
-                prefix + "/cinematic_final_attempts.json",
-                {"attempts": final_review.attempts},
-            )
-            final_sequence_ok = final_review.assessment is not None and all(
-                item["status"] == "replaced" for item in sequence_repair_results
-            )
-            await _save_json(
-                store,
-                prefix + "/cinematic_sequence_manifest.json",
-                {
-                    "source": context.payload["source"],
-                    "visual_cues": final_cues,
-                    "assessment": final_review.assessment.model_dump()
-                    if final_review.assessment
-                    else None,
-                    "geometry_is_advisory": True,
-                    "status": "ready_for_review" if final_sequence_ok else "needs_review",
-                },
-            )
-        else:
-            final_sequence_ok = False
-            await _save_json(
-                store,
-                prefix + "/cinematic_sequence_manifest.json",
-                {
-                    "source": context.payload["source"],
-                    "visual_cues": final_cues,
-                    "status": "partial",
-                    "assessment": None,
-                    "geometry_is_advisory": True,
-                },
-            )
+        # The one whole-sequence review describes the actual pre-repair
+        # sequence. A targeted replacement was individually compared to its
+        # original and actual neighbors. Never claim old geometry for new pixels.
+        geometry_invalidated.update(
+            r["asset_id"] for r in insert_rows if r["status"] == "ready_for_review"
+        )
+        assessment = cinematic_plan.model_dump()
+        assessment["geometry"] = [
+            g for g in assessment["geometry"] if g["asset_id"] not in geometry_invalidated
+        ]
+        changed_cues = {c["cue_id"] for c in final_cues if c["asset_id"] in geometry_invalidated}
+        changed_cues.update(c["parent_shot_id"] for c in final_cues if c.get("insert_intent"))
+        assessment["transitions"] = [
+            t
+            for t in assessment["transitions"]
+            if t["from_cue_id"] not in changed_cues and t["to_cue_id"] not in changed_cues
+        ]
+        final_sequence_ok = all(item["status"] == "replaced" for item in sequence_repair_results)
+        await _save_json(
+            store,
+            prefix + "/cinematic_sequence_manifest.json",
+            {
+                "source": context.payload["source"],
+                "visual_cues": final_cues,
+                "assessment": assessment,
+                "assessment_scope": "pre_targeted_replacements",
+                "geometry_invalidated_asset_ids": sorted(geometry_invalidated),
+                "transition_guidance_invalidated_cue_ids": sorted(changed_cues),
+                "geometry_is_advisory": True,
+                "status": "ready_for_review" if final_sequence_ok else "needs_review",
+            },
+        )
         contact = [
             (c["cue_id"] + " " + c["asset_id"], image_data[c["asset_id"]])
             for c in final_cues
@@ -1006,6 +1131,7 @@ async def run_visual_pipeline(
                     "sample_rate_hz": timeline["audio"]["sample_rate_hz"],
                     "asset_file": asset.get("file") if cue["asset_id"] in image_data else None,
                     "asset_sha256": asset.get("sha256") if cue["asset_id"] in image_data else None,
+                    "asset_status": asset.get("status", "programmatic_card"),
                 }
             )
         await _save_json(
@@ -1014,11 +1140,22 @@ async def run_visual_pipeline(
             {
                 "source": context.payload["source"],
                 "visual_cues": final_cues,
-                "status": "partial",
+                "status": "needs_review" if len(image_data) == len(context.assets) else "partial",
                 "assessment": None,
                 "geometry_is_advisory": True,
             },
         )
+    if cinematic_refine:
+        contact = [
+            (c["cue_id"] + " " + c["asset_id"], image_data[c["asset_id"]])
+            for c in final_cues
+            if c["asset_id"] in image_data
+        ]
+        for cue in final_cues:
+            asset = assets.get(cue["asset_id"]) or next(
+                (r for r in insert_rows if r["asset_id"] == cue["asset_id"]), None
+            )
+            cue["asset_status"] = asset["status"] if asset else "programmatic_card"
     await _save_json(store, prefix + "/visual_direction_applied.json", plan)
     manifest = {
         "schema_version": "1",
@@ -1048,7 +1185,16 @@ async def run_visual_pipeline(
             else "M4 estimated"
         ),
         "shots": shot_rows,
-        **({"visual_cues": final_cues} if cinematic_refine else {}),
+        **(
+            {
+                "visual_cues": final_cues,
+                "technical_handoff_ready": all(a["asset_id"] in image_data for a in context.assets),
+                "publication_blocked": not final_sequence_ok
+                or any(a["status"] != "ready_for_review" for a in assets.values()),
+            }
+            if cinematic_refine
+            else {}
+        ),
     }
     await _save_json(store, prefix + "/asset_manifest.json", manifest)
     await _save_json(store, prefix + "/shot_visual_manifest.json", shot_manifest)
@@ -1056,9 +1202,14 @@ async def run_visual_pipeline(
         sheet = await asyncio.to_thread(_contact_sheet, contact)
         await store.put_bytes(prefix + "/contact_sheet.png", sheet, content_type="image/png")
     ready_count = sum(a["status"] == "ready_for_review" for a in assets.values())
+    technical_ready = len(image_data.keys() & {a["asset_id"] for a in context.assets}) == len(
+        context.assets
+    )
     status = (
         "ready_for_review"
         if ready_count == len(context.assets) and final_sequence_ok
+        else "ready_with_warnings"
+        if cinematic_refine and technical_ready
         else "partial"
     )
     report = {
@@ -1079,6 +1230,12 @@ async def run_visual_pipeline(
         "cinematic_refine": cinematic_refine,
         "cinematic_changed_assets": cinematic_changes,
         "cinematic_first_pass": adaptive_first_pass,
+        "cinematic_architecture": "v3" if cinematic_refine else None,
+        "scene_rewrite_calls": 0 if cinematic_refine else None,
+        "replacement_attempted_asset_ids": sorted(replacement_attempted),
+        "technical_handoff_ready": technical_ready,
+        "publication_blocked": status != "ready_for_review",
+        "quality_warnings": warnings,
         "scene_continuity_fallbacks": scene_continuity_fallbacks,
         "sequence_repairs": sequence_repair_results,
         "insert_count": len([r for r in insert_rows if r["status"] == "ready_for_review"]),

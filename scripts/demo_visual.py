@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.agents.visual_cinematic import cut_candidates, enforce_anchors  # noqa: E402
+from backend.agents.visual_cinematic import cut_candidates  # noqa: E402
 from backend.agents.visual_context import (  # noqa: E402
     M3_FILES,
     M4_FILES,
@@ -224,19 +224,11 @@ async def run(args: argparse.Namespace) -> int:
                 )
                 if existing is not None:
                     resumes[context.episode_id] = existing
-        mandatory_changes = {}
         if args.cinematic_refine:
             if args.director_mode != "llm" or args.review_mode == "human":
                 raise VisualFailed("Cinematic generation requires LLM direction and review")
             for context in contexts:
                 cut_candidates(context)
-                if context.episode_id in resumes:
-                    _, changes = enforce_anchors(context, resumes[context.episode_id].plan, [])
-                    mandatory_changes[context.episode_id] = sum(
-                        x["asset_id"] in resumes[context.episode_id].records for x in changes
-                    )
-            if sum(mandatory_changes.values()) > args.max_images:
-                raise VisualFailed("Image budget below mandatory continuity repairs")
 
         # Existing cached candidates do not consume a new image submission.
         if (
@@ -246,7 +238,6 @@ async def run(args: argparse.Namespace) -> int:
                 else len(c.assets)
                 for c in contexts
             )
-            + sum(mandatory_changes.values())
             > args.max_images
         ):
             raise VisualFailed("Image budget below the number of selected unique assets")
@@ -260,8 +251,8 @@ async def run(args: argparse.Namespace) -> int:
                 settings = get_settings()
                 if args.model:
                     settings = settings.model_copy(update={"azure_openai_deployment": args.model})
-                # Separate per-episode M6 budgets: full plan, two bounded scene attempts
-                # per asset, per-image review and two whole-sequence checks.
+                # Separate M6 budgets: one episode director, image review and
+                # bounded correction, one sequence assessment; no scene rewrites.
                 n = len(context.assets)
                 settings = settings.model_copy(
                     update={
@@ -288,7 +279,15 @@ async def run(args: argparse.Namespace) -> int:
                 else len(c.assets)
                 for c in contexts[i + 1 :]
             )
-            reserve += sum(mandatory_changes.get(c.episode_id, 0) for c in contexts[i + 1 :])
+            if args.cinematic_refine and args.review_mode == "llm_repair":
+                current_base = len(context.assets) - (
+                    len(resumes[context.episode_id].records) if context.episode_id in resumes else 0
+                )
+                # Later episodes keep up to two optional repairs each after
+                # all their mandatory base stills are reserved.
+                reserve += min(
+                    max(0, remaining - reserve - current_base), 2 * len(contexts[i + 1 :])
+                )
             limit = max(0, remaining - reserve)
             result = await run_visual_pipeline(
                 context,
@@ -327,7 +326,14 @@ async def run(args: argparse.Namespace) -> int:
                                 err.get("type"),
                             )
 
-        return 0 if all(r["status"] == "ready_for_review" for r in summary["results"]) else 1
+        return (
+            0
+            if all(
+                r["status"] in {"ready_for_review", "ready_with_warnings"}
+                for r in summary["results"]
+            )
+            else 1
+        )
     except Exception as exc:  # noqa: BLE001
         # Known failures contain sanitized operational messages. Unknown exceptions may
         # contain transport URLs/credentials, so record only exception class.

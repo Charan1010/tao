@@ -28,6 +28,94 @@ PATCH_SCHEMA = {
 PATCH_VALIDATOR = Draft202012Validator(PATCH_SCHEMA)
 
 
+# Production cinematic director writes each fact only once. Persisted plans
+# retain the existing downstream shape, but the model cannot write membership
+# or reference links independently of the authoritative anchor registry.
+CINEMATIC_SCHEMA = copy.deepcopy(SCHEMA)
+_cinematic_row = CINEMATIC_SCHEMA["properties"]["asset_directions"]["items"]
+for field in ("continuity_ids", "references"):
+    _cinematic_row["properties"].pop(field)
+    _cinematic_row["required"].remove(field)
+CINEMATIC_PATCH_SCHEMA = {
+    **PATCH_SCHEMA,
+    "properties": {"asset_directions": CINEMATIC_SCHEMA["properties"]["asset_directions"]},
+}
+CINEMATIC_VALIDATOR = Draft202012Validator(CINEMATIC_SCHEMA)
+CINEMATIC_PATCH_VALIDATOR = Draft202012Validator(CINEMATIC_PATCH_SCHEMA)
+CINEMATIC_PROMPT_VERSION = "tao-m6-cinematic-director-v3"
+CINEMATIC_SYSTEM = (
+    SYSTEM
+    + """
+Production cinematic contract: write continuity exclusively in episode_look.continuity_anchors.
+Do NOT write asset-level continuity_ids or references; Python derives them from the registry.
+Each factual person, location or object anchor must be intentionally shared in each listed asset's
+approved shot context. Do not group unrelated analogy characters or settings,
+even to preserve style.
+A shared palette/composition is a style choice, not proof of recurring identity. Choose earliest
+actual consuming asset as anchor; one explicit membership list for each anchor. The same person,
+location or object must be relevant in each listed scene, not merely present in another.
+Write every complete, text-free image prompt with subject/action, camera/framing, light, ambiance,
+intentional visual variation and bridge into the next planned shot. You own all creative words;
+Python may attach actual earlier still pixels with fixed role instructions, not additional creative
+metadata. For manuscript shots choose unmarked aged pages, no visible or blurred glyphs.
+Protect portrait crop and exact approved beat/shot meaning, not a repetitive pose.
+"""
+)
+
+
+def cinematic_wire_plan(plan: dict) -> dict:
+    """Serialize a valid persisted plan into the director-only schema (offline fixture helper)."""
+    wire = copy.deepcopy(plan)
+    for row in wire["asset_directions"]:
+        row.pop("continuity_ids", None)
+        row.pop("references", None)
+    return wire
+
+
+def derive_canonical_links(plan: dict, context: VisualContext) -> dict:
+    """Populate only authoritative registry memberships and at most two earlier factual links."""
+    derived = copy.deepcopy(plan)
+    order = [a["asset_id"] for a in context.assets]
+    anchors = derived["episode_look"]["continuity_anchors"]
+    valid = []
+    for anchor in anchors:
+        members = anchor["applies_to_asset_ids"]
+        if members and not set(members) - set(order) and anchor["anchor_asset_id"] in members:
+            if anchor["kind"] in {"person", "location", "object"}:
+                anchor["anchor_asset_id"] = min(members, key=order.index)
+            valid.append(anchor)
+    priority = {"person": 0, "location": 1, "object": 2}
+    for row in derived["asset_directions"]:
+        aid = row["asset_id"]
+        row["continuity_ids"] = [
+            a["continuity_id"] for a in valid if aid in a["applies_to_asset_ids"]
+        ]
+        refs = []
+        candidates = [
+            a
+            for a in valid
+            if a["kind"] in priority
+            and aid in a["applies_to_asset_ids"]
+            and a["anchor_asset_id"] != aid
+        ]
+        for anchor in sorted(candidates, key=lambda a: priority[a["kind"]]):
+            ref = anchor["anchor_asset_id"]
+            if any(r["asset_id"] == ref for r in refs):
+                continue
+            refs.append(
+                {
+                    "asset_id": ref,
+                    "role": "identity" if anchor["kind"] == "person" else anchor["kind"],
+                    "preserve": anchor["stable_traits"][:160],
+                    "change": "Use the current creative prompt, not unrelated scene details.",
+                }
+            )
+            if len(refs) == 2:
+                break
+        row["references"] = refs
+    return derived
+
+
 def _strict_schema(node: Any) -> Any:
     # Same unsupported-key stripping as strict_json_schema; local validation is authoritative.
     if isinstance(node, dict):
@@ -282,14 +370,19 @@ class DirectionResult:
     attempts: list[dict]
     usage: Usage
     mode: str
+    canonical_anchors: bool = False
 
     @property
     def report(self) -> dict:
         return {
             "mode": self.mode,
-            "prompt_version": PROMPT_VERSION,
-            "prompt_sha256": sha256(SYSTEM.encode()),
-            "schema_sha256": sha256(canonical_bytes(SCHEMA)),
+            "prompt_version": "M6-canonical-v3" if self.canonical_anchors else PROMPT_VERSION,
+            "prompt_sha256": sha256(
+                (CINEMATIC_SYSTEM if self.canonical_anchors else SYSTEM).encode()
+            ),
+            "schema_sha256": sha256(
+                canonical_bytes(CINEMATIC_SCHEMA if self.canonical_anchors else SCHEMA)
+            ),
             "usage": vars(self.usage),
             "attempts": len(self.attempts),
             "status": "ready" if self.plan is not None else "failed",
@@ -315,7 +408,11 @@ def _messages(context: VisualContext) -> list[Message]:
 
 
 async def direct_visuals(
-    context: VisualContext, llm: LanguageModel | None, *, mode: str
+    context: VisualContext,
+    llm: LanguageModel | None,
+    *,
+    mode: str,
+    canonical_anchors: bool = False,
 ) -> DirectionResult:
     if mode == "deterministic":
         plan = baseline_direction(context)
@@ -324,13 +421,20 @@ async def direct_visuals(
     if llm is None or mode != "llm":
         raise VisualFailed("LLM mode requires a configured director")
     messages = _messages(context)
+    if canonical_anchors:
+        messages[0] = {"role": "system", "content": CINEMATIC_SYSTEM}
     attempts: list[dict] = []
     usage = Usage()
     previous = None
     missing: list[str] = []
-    for idx in range(2):
-        targeted = idx == 1 and previous is not None and bool(missing)
-        schema = PATCH_SCHEMA if targeted else SCHEMA
+    max_attempts = 3 if canonical_anchors else 2
+    for idx in range(max_attempts):
+        targeted = idx > 0 and previous is not None and bool(missing)
+        schema = (
+            (CINEMATIC_PATCH_SCHEMA if targeted else CINEMATIC_SCHEMA)
+            if canonical_anchors
+            else (PATCH_SCHEMA if targeted else SCHEMA)
+        )
         try:
             response = await llm.complete(
                 messages,
@@ -343,13 +447,24 @@ async def direct_visuals(
             usage.add(response.usage)
             raw = json.loads(response.content or "")
             if targeted:
-                errs = _shape_errors(PATCH_VALIDATOR, raw)
+                errs = _shape_errors(
+                    CINEMATIC_PATCH_VALIDATOR if canonical_anchors else PATCH_VALIDATOR, raw
+                )
                 if not errs and [r["asset_id"] for r in raw["asset_directions"]] != missing:
                     errs.append("Repair must return exactly requested IDs in order")
                 if errs:
                     attempts.append(
                         {"attempt": idx + 1, "mode": "targeted", "response": raw, "errors": errs}
                     )
+                    if canonical_anchors and idx + 1 < max_attempts:
+                        messages += [
+                            {"role": "assistant", "content": response.content or ""},
+                            {
+                                "role": "user",
+                                "content": "Correct only requested rows: " + "; ".join(errs),
+                            },
+                        ]
+                        continue
                     break
                 combined = {r["asset_id"]: r for r in previous["asset_directions"]}
                 combined.update({r["asset_id"]: r for r in raw["asset_directions"]})
@@ -359,12 +474,46 @@ async def direct_visuals(
                 }
             else:
                 plan = raw
-            plan, style_corrections = reconcile_style_labels(plan, context)
-            errors, missing = validate_direction(plan, context, allow_missing=idx == 0)
+            if canonical_anchors:
+                if not targeted:
+                    wire_errors = _shape_errors(CINEMATIC_VALIDATOR, raw)
+                    if wire_errors:
+                        attempts.append(
+                            {
+                                "attempt": idx + 1,
+                                "mode": "full",
+                                "response": raw,
+                                "errors": wire_errors,
+                            }
+                        )
+                        previous = None
+                        messages += [
+                            {"role": "assistant", "content": response.content or ""},
+                            {
+                                "role": "user",
+                                "content": "Correct wire schema: " + "; ".join(wire_errors),
+                            },
+                        ]
+                        continue
+                plan = derive_canonical_links(plan, context)
+                style_corrections = []
+            else:
+                plan, style_corrections = reconcile_style_labels(plan, context)
+            errors, missing = validate_direction(
+                plan, context, allow_missing=idx + 1 < max_attempts
+            )
             # Reserved compiler header is not creative model output; never strip
             # model-originated wording by mistaking it for an existing machine suffix.
             if isinstance(raw, dict):
                 for row in raw.get("asset_directions", []):
+                    if (
+                        canonical_anchors
+                        and isinstance(row, dict)
+                        and len(str(row.get("image_prompt", ""))) > 2400
+                    ):
+                        errors.append(
+                            f"{row.get('asset_id')}: creative prompt exceeds 2400 characters"
+                        )
                     if (
                         isinstance(row, dict)
                         and "reference conditioning:" in str(row.get("image_prompt", "")).lower()
@@ -383,8 +532,8 @@ async def direct_visuals(
                 }
             )
             if not errors and not missing:
-                return DirectionResult(plan, attempts, usage, mode)
-            if idx == 0:
+                return DirectionResult(plan, attempts, usage, mode, canonical_anchors)
+            if idx + 1 < max_attempts:
                 # A valid global plan with local row errors can be corrected without
                 # disturbing successful rows. Global errors still need full correction.
                 invalid = {e.split(":", 1)[0] for e in errors}
@@ -443,7 +592,7 @@ async def direct_visuals(
                 }
             )
             break
-    return DirectionResult(None, attempts, usage, mode)
+    return DirectionResult(None, attempts, usage, mode, canonical_anchors)
 
 
 async def repair_visual_asset(
