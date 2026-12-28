@@ -69,12 +69,14 @@ jobs:
       TAO_AZURE_FLUX_DEPLOYMENT: ${{ vars.TAO_AZURE_FLUX_DEPLOYMENT }}
       TAO_MAX_TARGET_SECONDS: ${{ vars.TAO_MAX_TARGET_SECONDS }}
       TAO_API_MIN_REPLICAS: ${{ vars.TAO_API_MIN_REPLICAS }}
-      TAO_COMPILED_INFRA_DIR: ${{ runner.temp }}/tao-infra
-      DOCKER_CONFIG: ${{ runner.temp }}/tao-docker
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Prepare isolated runner paths
+        run: |
+          printf 'TAO_COMPILED_INFRA_DIR=%s\n' "$RUNNER_TEMP/tao-infra" >> "$GITHUB_ENV"
+          printf 'DOCKER_CONFIG=%s\n' "$RUNNER_TEMP/tao-docker" >> "$GITHUB_ENV"
       - name: Validate exact human confirmation before Azure login
         run: |
           python3 - <<'PY'
@@ -115,4 +117,7 @@ jobs:
           python3 scripts/deploy_azure.py --action "$TAO_ACTION" --confirmation "$TAO_CONFIRMATION"
       - name: Clear ephemeral Docker credentials
         if: always()
-        run: rm -rf "$DOCKER_CONFIG"
+        run: |
+          if [[ -n "${DOCKER_CONFIG:-}" && "$DOCKER_CONFIG" == "$RUNNER_TEMP/tao-docker" ]]; then
+            rm -rf -- "$DOCKER_CONFIG"
+          fi
