@@ -150,6 +150,16 @@ jobs:
             sleep 1
           done
           node frontend/browser-smoke.mjs
+      - name: Encode actual browser walkthrough (no audio generated)
+        run: |
+          ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i runs/studio-recording/frames.ffconcat -vf fps=25 -c:v libx264 -preset fast -crf 21 -pix_fmt yuv420p -movflags +faststart -y runs/studio-walkthrough.mp4
+          ffprobe -v error -show_entries format=duration,size -of json runs/studio-walkthrough.mp4
+      - name: Save browser walkthrough video
+        uses: actions/upload-artifact@v4
+        with:
+          name: tao-studio-walkthrough
+          path: runs/studio-walkthrough.mp4
+          if-no-files-found: error
       - name: Save studio screenshots (recorded demo)
         if: always()
         uses: actions/upload-artifact@v4
