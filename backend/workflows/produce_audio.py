@@ -41,6 +41,7 @@ from backend.storage.workflow_state import StateConflict
 from backend.workflows.boundary import StageBoundary, guarded_model
 from backend.workflows.contracts import BlobPointer, EpisodeState, Stage
 from backend.workflows.coordinator import WorkflowCoordinator
+from backend.workflows.waveform import waveform
 
 # The owner explicitly selected this profile in actual voice auditions.
 NARRATION_VOICE = "en-US-Andrew:DragonHDOmniLatestNeural"
@@ -96,9 +97,21 @@ class _GuardedSpeech:
     ) -> SpeechSynthesisOutput:
         # Omni sends per-shot requests; recitation is another explicit per-verse request.
         await self._work.check(Stage.M5)
-        return await self._inner.synthesize(
+        output = await self._inner.synthesize(
             ssml=ssml, shot_plans=shot_plans, output_wav_path=output_wav_path
         )
+        await self._work.event(
+            Stage.M5,
+            "speech_generated",
+            {
+                "voice": output.voice,
+                "provider": output.provider,
+                "shot_ids": [p.shot_id for p in shot_plans][:60],
+                "sample_rate_hz": output.sample_rate_hz,
+                "audio_bytes": len(output.wav_bytes),
+            },
+        )
+        return output
 
 
 async def begin_production(
@@ -124,7 +137,7 @@ async def run_storyboard_and_audio(
     work: StageBoundary, settings: Settings, runtime: ProduceAudioRuntime
 ) -> EpisodeState:
     """Run exactly M4 and M5; M6/M7 must use this same run's claim and committed outputs."""
-    state = await work.check(Stage.M4)
+    state = await work.start(Stage.M4)
     if state.input.mode != runtime.mode.value or settings.studio_mode != runtime.mode:
         raise StateConflict("Runtime does not match approved mode")
     try:
@@ -214,7 +227,7 @@ async def _materialize(work: StageBoundary, directory: Path, files: dict[str, Bl
 
 async def _audio(work: StageBoundary, runtime: ProduceAudioRuntime) -> EpisodeState:
     c = work.coordinator
-    state = await work.check(Stage.M5)
+    state = await work.start(Stage.M5)
     m3 = await c.read_manifest(state, Stage.M3, verify_outputs=True)
     m4 = await c.read_manifest(state, Stage.M4, verify_outputs=True)
     if not state.approval or state.approval.script != m3.outputs["script"]:
@@ -320,6 +333,16 @@ async def _audio(work: StageBoundary, runtime: ProduceAudioRuntime) -> EpisodeSt
         "ssml": await work.pointer(keys["narration_ssml"], "application/ssml+xml"),
         "markdown": await work.pointer(keys["audio_markdown"], "text/markdown"),
     }
+    waveform_doc = await asyncio.to_thread(
+        waveform, await work.load_bytes(outputs["narration_master"])
+    )
+    outputs["waveform"] = await work.json_pointer(
+        work.key("audio", "waveform.json"),
+        {
+            **waveform_doc,
+            "source_sha256": outputs["narration_master"].sha256,
+        },
+    )
     for kind, key in keys.items():
         if kind.startswith("recitation-"):
             media_type = "audio/wav" if kind.endswith("_wav") else "application/ssml+xml"

@@ -26,6 +26,7 @@ _VISIBLE = {
     Stage.M5: {
         "narration_master",
         "measured_timeline",
+        "waveform",
         "direction",
         "direction_report",
         "report",

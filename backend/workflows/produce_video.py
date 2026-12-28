@@ -170,7 +170,7 @@ async def _write_snapshot(work: StageBoundary, root: Path, refs: list[BlobPointe
 
 async def run_video_stage(work: StageBoundary, runtime: VideoRuntime) -> EpisodeState:
     c = work.coordinator
-    state = await work.check(Stage.M7)
+    state = await work.start(Stage.M7)
     if state.input.mode != runtime.mode.value:
         raise StateConflict("M7 runtime mode differs from approved episode")
     demo = runtime.mode == StudioMode.DEMO

@@ -154,3 +154,26 @@ Official contracts:
 Next: durable stage/process events including actual MCP relation direction, waveform and
 per-shot progress; then the polished React studio. The existing full Remotion offline
 CI replay is upgraded to use real HTTP and independent job child processes.
+
+### Studio event and waveform contract
+
+The state row and immutable stage manifests remain the source of truth. Progress
+is an advisory, append-only stream with an episode-local cursor. SQLite assigns
+the next sequence under the same transaction that checks revision, run, claim,
+and active stage. The future Azure Table implementation must preserve that
+guard and sequence allocation atomically; do not infer ownership from a client
+supplied cursor. The owner-authenticated API exposes bounded events at
+`GET /api/episodes/{episode_id}/events?after=0&limit=100`; no raw provider
+prompts or model reasoning enter it. A telemetry outage cannot turn a valid
+artifact into a failed stage. Stage completion is always read from committed
+manifests rather than invented percentages. A stale job may not append.
+
+M2 graph nodes and edges originate only in actual persisted tool receipts:
+entity-network direction is preserved; verse links without explicit direction
+are drawn without arrows. Retrieval is not proof of evidence verification.
+Source results are bounded display projections, not routing rules. M5 reports
+returned synthesis requests, M6 reports returned candidates (not yet selected
+images); completed stage outputs identify the selections. The waveform is
+computed from actual PCM master audio in the production worker, pinned to its
+SHA-256 and measured sample count. An offline silent replay therefore has a flat
+waveform. No fake activity animation is needed.
