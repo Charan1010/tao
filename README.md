@@ -234,3 +234,8 @@ the bootstrap and studio templates, and checks key security invariants.
 Review `docs/Tao_M8/07_AZURE_DEPLOYMENT.md` before any resource provisioning.
 The example parameter files contain placeholders, not working credentials
 or deployment targets.
+
+**Owner deployment:** follow [the gated M8 runbook](docs/Tao_M8/12_DEPLOYMENT_RUNBOOK.md).
+The workflow is manual-only on main, requires the exact confirmation phrase,
+protected GitHub environment/OIDC and green main CI for the exact commit.
+No Azure resources, registry pushes or model calls occur during normal CI.
