@@ -14,6 +14,7 @@ import zipfile
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath
+from uuid import UUID
 
 from PIL import Image
 
@@ -328,7 +329,14 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def sequence_for_m7(
-    m6: Snapshot, prefix: str, timeline: dict, report: dict, shots: dict, storyboard: dict
+    m6: Snapshot,
+    prefix: str,
+    timeline: dict,
+    report: dict,
+    shots: dict,
+    storyboard: dict,
+    *,
+    allow_synthetic_demo: bool = False,
 ) -> dict:
     """Cinematic runs require their sequence manifest; ordinary M6 has one cue per shot."""
     if report.get("cinematic_refine") is not False:
@@ -336,8 +344,9 @@ def sequence_for_m7(
         if sequence["visual_cues"] != shots["visual_cues"]:
             raise VideoFailed("M6 cue manifests differ")
         return sequence
-    if shots.get("timing_kind") != "measured":
-        raise VideoFailed("Noncinematic M6 must use accepted measured M5 timing")
+    expected_timing = "synthetic_fixture" if allow_synthetic_demo else "measured"
+    if shots.get("timing_kind") != expected_timing:
+        raise VideoFailed("Noncinematic M6 must use the accepted M5 timing mode")
     rows = shots["shots"]
     approved = storyboard["shots"]
     measured = timeline["shots"]
@@ -382,9 +391,16 @@ def compile_episode(
     name: str | EpisodeSelection,
     out: Path,
     pins: dict[str, str] | None = None,
+    *,
+    allow_synthetic_demo: bool = False,
 ) -> dict:
-    """Materialize only selected verified bytes into a dedicated local render directory."""
-    pins = pins or PINS
+    """Materialize only selected verified bytes into a dedicated local render directory.
+
+    Synthetic media is accepted only for the explicitly labelled application demo path.
+    Historical CLI defaults remain strict on live M5/M6 and numeric GitHub source IDs.
+    """
+    explicit_pins = pins is not None
+    pins = pins if pins is not None else PINS
     selector = name if isinstance(name, str) else f"{name.episode_id}/{name.revision}"
     selections = select_episodes(m5, m6, selector)
     if len(selections) != 1:
@@ -397,6 +413,17 @@ def compile_episode(
     p, a = base + "visual-01/", base + "audio-01/"
     ctx = m6.json(p + "visual_context.json")
     source = ctx["source"]
+    if source.get("source_id_kind") == "application":
+        try:
+            valid_pins = explicit_pins and all(
+                str(UUID(pins[name])) == pins[name] for name in ("m2", "m3", "m4", "m5", "m6")
+            )
+        except (KeyError, ValueError, TypeError, AttributeError):
+            valid_pins = False
+        if not valid_pins:
+            raise VideoFailed("Application compilation requires exact explicit UUID run pins")
+    elif allow_synthetic_demo:
+        raise VideoFailed("Synthetic demo is restricted to the explicit application source path")
     if (
         source["episode_id"] != episode
         or source["revision"] != revision
@@ -418,8 +445,10 @@ def compile_episode(
     timeline = m5.json(a + "audio_timeline.json")
     if m5.get(a + "audio_timeline.json") != m6.get(p + "source/audio_timeline.json"):
         raise VideoFailed("M5/M6 timing bytes differ")
-    if timeline.get("synthetic") or timeline["status"] != "ready":
-        raise VideoFailed("M5 timeline is not accepted live audio")
+    if timeline["status"] != "ready" or bool(timeline.get("synthetic")) != allow_synthetic_demo:
+        raise VideoFailed("M5 timeline does not match the authorized execution mode")
+    if allow_synthetic_demo and source.get("fixture") is not True:
+        raise VideoFailed("Synthetic demo must have an explicitly marked fixture source")
     if (
         timeline["source"]["episode_id"] != episode
         or timeline["source"].get("revision") != revision
@@ -438,12 +467,15 @@ def compile_episode(
     evidence = m6.json(p + "source/m2_evidence.json")["evidence"]
     noncinematic = report.get("cinematic_refine") is False
     if (
-        report.get("synthetic")
+        bool(report.get("synthetic")) != allow_synthetic_demo
+        or (allow_synthetic_demo and not noncinematic)
         or not report.get("technical_handoff_ready")
         or (not noncinematic and not shots.get("technical_handoff_ready"))
     ):
         raise VideoFailed("M6 technical handoff is not ready")
-    seq = sequence_for_m7(m6, p, timeline, report, shots, sb)
+    seq = sequence_for_m7(
+        m6, p, timeline, report, shots, sb, allow_synthetic_demo=allow_synthetic_demo
+    )
     for value in (manifest, shots, seq):
         if value["source"] != source or value.get("visual_style") != report["visual_style"]:
             raise VideoFailed("M6 source or style envelopes differ")
@@ -679,6 +711,12 @@ def compile_episode(
         "episode_id": episode,
         "revision": source["revision"],
         "pinned_runs": pins,
+        **(
+            {"source_id_kind": "application"}
+            if source.get("source_id_kind") == "application"
+            else {}
+        ),
+        **({"demo": True} if allow_synthetic_demo else {}),
         "source_sha256": source["sha256"],
         "fps": FPS,
         "width": 1080,
@@ -693,7 +731,8 @@ def compile_episode(
         "captions": captions,
         "technical_handoff_ready": True,
         "publication_blocked": bool(
-            report.get("publication_blocked")
+            allow_synthetic_demo
+            or report.get("publication_blocked")
             or shots.get("publication_blocked")
             or any(a["status"] != "ready_for_review" for a in asset_files.values())
         ),

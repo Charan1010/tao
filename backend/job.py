@@ -24,6 +24,7 @@ from backend.storage.local import LocalArtifactStore
 from backend.storage.workflow_state import LocalStateStore
 from backend.workflows.coordinator import WorkflowCoordinator
 from backend.workflows.draft import DraftRuntime, run_draft
+from backend.workflows.produce import ProductionRuntime, run_produce
 
 log = logging.getLogger("backend.job")
 
@@ -84,33 +85,46 @@ def parse_args(argv: Sequence[str] | None = None) -> RunArgs:
         parser.error(str(exc))
 
 
-async def job_main(run: RunArgs, *, runtime: DraftRuntime | None = None) -> int:
+async def job_main(
+    run: RunArgs,
+    *,
+    runtime: DraftRuntime | None = None,
+    produce_runtime: ProductionRuntime | None = None,
+) -> int:
     settings = get_settings()
-    if run.mode == JobMode.PRODUCE:
-        log.error("Produce job wiring is not implemented yet")
-        return EXIT_NOT_IMPLEMENTED
     if settings.studio_storage != StorageKind.LOCAL:
         log.error("Azure state/artifact adapters are not implemented yet")
         return EXIT_CONFIG
-    # Local-only initial implementation. Demo needs explicitly injected replay data,
-    # never a live MCP/model or a canned answer presented as a new question.
-    if runtime is None and settings.studio_mode == StudioMode.DEMO:
-        log.error("Demo draft requires an explicit offline replay runtime")
+    injected = runtime if run.mode == JobMode.DRAFT else produce_runtime
+    # Demo needs an explicitly supplied offline replay; never a live provider or a
+    # canned question-specific answer masquerading as a new user question.
+    if injected is None and settings.studio_mode == StudioMode.DEMO:
+        log.error("Demo job requires an explicit offline replay runtime")
         return EXIT_CONFIG
     store = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
     coordinator = WorkflowCoordinator(store, LocalArtifactStore(settings.studio_data_dir))
-    state = await run_draft(
-        coordinator,
-        episode_id=uuid.UUID(run.episode_id),
-        revision=run.revision,
-        run_id=uuid.UUID(run.run_id),
-        settings=settings,
-        runtime=runtime or DraftRuntime.live(settings),
-    )
-    # needs_review is a deliberate bounded business outcome, not a retryable crash.
+    kwargs = {
+        "episode_id": uuid.UUID(run.episode_id),
+        "revision": run.revision,
+        "run_id": uuid.UUID(run.run_id),
+        "settings": settings,
+    }
+    if run.mode == JobMode.DRAFT:
+        state = await run_draft(
+            coordinator, runtime=runtime or DraftRuntime.live(settings), **kwargs
+        )
+    else:
+        state = await run_produce(
+            coordinator, runtime=produce_runtime or ProductionRuntime.live(settings), **kwargs
+        )
     return (
         EXIT_OK
-        if state.status in {EpisodeStatus.AWAITING_APPROVAL, EpisodeStatus.NEEDS_REVIEW}
+        if state.status
+        in {
+            EpisodeStatus.AWAITING_APPROVAL,
+            EpisodeStatus.NEEDS_REVIEW,
+            EpisodeStatus.COMPLETE,
+        }
         else EXIT_FAILED
     )
 

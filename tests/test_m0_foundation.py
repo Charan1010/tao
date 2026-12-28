@@ -237,12 +237,12 @@ def test_live_job_checks_only_its_mode_settings(monkeypatch, tmp_path):
     assert job.main([]) == job.EXIT_CONFIG
 
 
-def test_job_cli_reads_env_and_reports_not_implemented(monkeypatch):
+def test_job_cli_reads_env_and_rejects_unconfigured_demo(monkeypatch):
     monkeypatch.setenv("EPISODE_ID", str(uuid.uuid4()))
     monkeypatch.setenv("JOB_MODE", "produce")
     monkeypatch.setenv("REVISION", "1")
     monkeypatch.setenv("RUN_ID", str(uuid.uuid4()))
-    assert job.main([]) == job.EXIT_NOT_IMPLEMENTED
+    assert job.main([]) == job.EXIT_CONFIG
 
 
 @pytest.mark.parametrize(

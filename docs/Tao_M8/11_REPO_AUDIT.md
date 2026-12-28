@@ -88,3 +88,31 @@ The public produce job entrypoint is deliberately still disabled until M6 and M7
 wired to the same claim, so no user operation can accidentally launch a half-pipeline.
 Next gate: update M6 visual context's **numeric CI run ID assumptions** and M7 compiler
 pins to support the application UUID contract, and verify actual rendered handoff.
+
+## PR B3 — M6/M7 production job and renderer gate
+
+M6 reads the same immutable manifests, uses the existing visual pipeline, source-derived
+style and exact measured audio; M7 compiles only hash-pinned files and locally executes
+the same Remotion renderer, then verifies output video, sample count, dimensions and audio
+sync before publishing the final manifest. Application UUID run pins are explicit; legacy
+manual CI pins retain their original strict verification. Source-aware visual guidance
+now covers the actual live Vedic and Yoga locus prefixes as well as other reviewed corpus
+families, with generic/mixed fallback; guidance does not route the workflow.
+
+The complete local job entrypoint runs M4–M7 in one approved produce claim. A synthetic
+demo must explicitly be marked and cannot use the live compiler path; the video displays
+a synthetic-media watermark, demo report is publication-blocked, and live video cannot
+silently pass with empty/silent narration. Live M6 retains cinematic direction/review;
+synthetic demo uses the ordinary measured-fixture path rather than pretending to have
+live speech. An absent or broken installed renderer is now checked **before** any live
+media/model generation so we don't spend on an impossible final render.
+
+Regression: downloaded and SHA-256-verified the actual approved M5/M6 archives (runs
+52225453608/52227443566), then compiled both with the updated M7 compiler. Exact durations
+106.9768333 s (3210 frames) and 159.6862083 s (4791 frames); all three original verse groups
+preserved. New-corpus Yoga and Vedic replays reach M6 and M7 compilation without CI run IDs.
+Local JavaScript typechecking passed. Local full Yoga demo reached a valid 351-frame render
+plan, but this cloud workspace's Chromium launcher points at an absent binary; managed
+browser dependency download timed out. Do not claim local encoded video success. An actual
+complete short M0–M7 demo render is added to the existing Remotion CI job (working browser
+environment). No remote inference, cloud resource provisioning or publication.

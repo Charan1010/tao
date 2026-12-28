@@ -174,7 +174,12 @@ function Film({plan}:{plan:RenderPlan}) {
           {page && <Caption page={page} sample={sample} verse={false} style={cue.cinematic?.caption}/>}
         </>}
     </AbsoluteFill>
-  </AbsoluteFill>;
+  {plan.demo && <div style={{position:'absolute', top:42, left:42, padding:'14px 20px',
+      borderRadius:8, background:'rgba(12,17,24,.88)', color:'#f6e6c1', fontSize:28,
+      fontFamily:'Noto Sans', fontWeight:700, letterSpacing:1.4, zIndex:100}}>
+      DEMO · SYNTHETIC MEDIA
+    </div>}
+    </AbsoluteFill>;
 }
 const Root=()=> <Composition id="TaoEpisode" component={Film} width={1080} height={1920}
   fps={30} durationInFrames={1}
