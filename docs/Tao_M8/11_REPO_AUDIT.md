@@ -243,3 +243,34 @@ Microsoft design references: [Azure Tables query design](https://learn.microsoft
 [async TableClient](https://learn.microsoft.com/en-us/python/api/azure-data-tables/azure.data.tables.aio.tableclient),
 [async BlobClient](https://learn.microsoft.com/en-us/python/api/azure-storage-blob/azure.storage.blob.aio.blobclient),
 [Azurite](https://learn.microsoft.com/en-us/azure/storage/common/storage-connect-azurite).
+
+### Three container targets (M8)
+
+A shared locked Python layer gives all executors the same contracts and library
+versions. The API target adds only the built React bundle; the draft target
+is the M0–M3 job entrypoint; the produce target adds locked Remotion/Node,
+system Chromium and FFmpeg. All run as UID/GID 10001 without an Azure CLI,
+registry credential, Docker socket or baked provider secret.
+
+This deliberately uses three targets from one Dockerfile rather than three
+independent images maintained by different source trees. One commit SHA pins
+compatible API/draft/produce builds in ACR. The API remains lean and
+nonblocking; browser/FFmpeg dependencies and their CPU/memory demands are
+isolated to production. The producer preflights the installed browser before
+paid generation. The Python lock is shared even though some provider modules
+are unused in the draft/API; V1 keeps one dependency graph for simpler tested
+handoffs rather than separate incompatible environment lockfiles.
+
+CI builds all three images without pushing a registry image or provisioning
+any resource. A local named volume is created solely for an offline
+three-container test: helper reserves one new episode; actual draft container
+runs and exits; helper approves the exact committed script; actual produce
+container runs and exits; API container reads the finished manifests and
+serves a verified byte range. The demo uses recorded graph receipts and
+explicit synthetic media. This volume is **not** part of Azure deployment:
+Azure Blob and Table are the shared durable handoff. The app does not invoke
+Docker and never mounts a Docker socket.
+
+References: [uv Docker integration](https://docs.astral.sh/uv/guides/integration/docker/),
+[Speech SDK platform prerequisites](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/quickstarts/setup-platform),
+[Azure Container Apps Jobs](https://learn.microsoft.com/en-us/azure/container-apps/jobs).
