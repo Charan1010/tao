@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from enum import StrEnum
 from functools import lru_cache
@@ -106,6 +107,7 @@ class Settings(BaseSettings):
     music_file: Path | None = None
 
     azure_storage_account: str | None = None
+    azure_managed_identity_client_id: UUID | None = None
     azure_blob_container: str = "episodes"
     azure_table_name: str = "Episodes"
     azure_job_resource_id: str | None = None  # Deprecated; never used for dispatch.
@@ -123,6 +125,7 @@ class Settings(BaseSettings):
         "azure_video_base_url",
         "azure_video_deployment",
         "azure_storage_account",
+        "azure_managed_identity_client_id",
         "azure_job_resource_id",
         "azure_draft_job_resource_id",
         "azure_produce_job_resource_id",
@@ -148,6 +151,27 @@ class Settings(BaseSettings):
     def _https_only(cls, value: str) -> str:
         if not value.startswith("https://"):
             raise ValueError("VISVARUPA_MCP_URL must be an https:// URL")
+        return value
+
+    @field_validator("azure_storage_account")
+    @classmethod
+    def _account_name(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[a-z0-9]{3,24}", value):
+            raise ValueError("Expected a public Azure Storage account name, not a URL")
+        return value
+
+    @field_validator("azure_blob_container")
+    @classmethod
+    def _container_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", value) or "--" in value:
+            raise ValueError("Invalid Azure Blob container name")
+        return value
+
+    @field_validator("azure_table_name")
+    @classmethod
+    def _table_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{2,62}", value):
+            raise ValueError("Invalid Azure Table name")
         return value
 
     @model_validator(mode="after")

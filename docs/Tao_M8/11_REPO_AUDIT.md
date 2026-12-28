@@ -195,3 +195,51 @@ polls never replay the jobs. JSON is displayed as text, not injected HTML.
 The browser smoke uses the actual private FastAPI service and two child jobs,
 checks the approval gate, real graph, waveform, image sequence and final video,
 then verifies a narrow responsive viewport. The demo produces no paid inference.
+
+### Azure storage and managed identity (M8)
+
+The same application coordinator now uses actual asynchronous Azure SDK
+adapters when explicitly configured with both Azure storage and Azure Jobs.
+No storage files are mounted between containers, no account keys enter the
+application, and no resource is created by startup. The app and independent
+job entrypoint open/close their own managed identity, Blob and Table clients.
+
+* **Blob:** create-only Block Blobs, SHA-256 metadata and byte count, verify
+  actual bytes before treating duplicate upload as idempotent. Read-only media
+  delivery first verifies the full committed hash for the exact service ETag
+  (bounded in-memory verification cache); then a conditional single-range
+  stream, with no SAS or credentials to the browser. Cache miss costs one
+  additional read but avoids delivering tampered bytes. All user artifact URLs
+  still resolve through owner, revision, stage and semantic role checks.
+* **Table:** one partition per deterministic episode UUID; one `state` row,
+  and ordered `event-000001` rows. Create-only reservation uses the owner's
+  idempotency-key hash and the exact request hash. State updates use the
+  observed service ETag, and event append increments sequence and adds its
+  row in one partition transaction with that same ETag guard. Stale workers
+  cannot append after another stage/claim. Side-effect uncertainty is never a
+  reason to automatically redispatch a potentially billed job.
+* **Tradeoff:** episode point lookup and per-episode event range queries are
+  indexed. Private owner-history listing scans matching state rows and keeps
+  only the requested newest records in memory. This is deliberate V1
+  simplicity, not a claim that owner-history lookup is indexed or horizontally
+  scaled. Add a separate owner/time index if measured usage requires it.
+* **Identity:** public Azure storage endpoints are constructed from a validated
+  account name. ManagedIdentityCredential is explicit (system-assigned or
+  specified user-assigned client ID); there is no DefaultAzureCredential or
+  shared-key fallback. Startup performs read-only storage checks. Azure
+  app mode fails closed unless both Azure Jobs and Azure storage are set and
+  Entra owner authentication is required. The jobs use separate scratch
+  directories and the exact same storage contracts.
+* **Testing:** real Azure Python SDK calls against local Azurite 3.38.0 prove
+  create-only idempotency, competing reservation, stale ETag rejection,
+  transactional event cursors, source-derived graph, exact M0–M6 replay
+  across separate SDK clients, immutable blob handoff and ranged reads.
+  This uses a fixed loopback emulator and public development account only.
+  Browser/Remotion CI independently verifies the full M0–M7 offline path.
+  Managed identity and role assignments are not verified against a live
+  Azure subscription until deployment is authorized.
+
+Microsoft design references: [Azure Tables query design](https://learn.microsoft.com/en-us/azure/storage/tables/table-storage-design-for-query),
+[async TableClient](https://learn.microsoft.com/en-us/python/api/azure-data-tables/azure.data.tables.aio.tableclient),
+[async BlobClient](https://learn.microsoft.com/en-us/python/api/azure-storage-blob/azure.storage.blob.aio.blobclient),
+[Azurite](https://learn.microsoft.com/en-us/azure/storage/common/storage-connect-azurite).
