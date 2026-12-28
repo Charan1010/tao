@@ -69,7 +69,11 @@ class LaunchReservation:
 
 def _replay_allowed(state: EpisodeState, manifest: StageManifest, claim_id: UUID) -> None:
     run = _current_run(state, manifest.revision, manifest.run_id, manifest.stage.mode)
-    if run.claim_id != claim_id or run.phase not in {RunPhase.CLAIMED, RunPhase.SUCCEEDED}:
+    if run.claim_id != claim_id or run.phase not in {
+        RunPhase.CLAIMED,
+        RunPhase.SUCCEEDED,
+        RunPhase.NEEDS_REVIEW,
+    }:
         raise StateConflict("Only the owning execution can replay a committed checkpoint")
 
 
@@ -225,6 +229,26 @@ class WorkflowCoordinator:
                 await self._verify(output)
         return manifest
 
+    async def read_review_manifest(self, state: EpisodeState) -> StageManifest:
+        p = state.review_manifest
+        if p is None or state.status != S.NEEDS_REVIEW:
+            raise StateConflict("No committed review diagnostic")
+        raw = await self.artifacts.get_bytes(p.key)
+        if len(raw) != p.size or sha256_hex(raw) != p.sha256:
+            raise StateConflict("Review manifest hash mismatch")
+        manifest = StageManifest.model_validate_json(raw)
+        if (
+            manifest.episode_id != state.episode_id
+            or manifest.revision != state.revision
+            or manifest.status != "needs_review"
+            or manifest.stage != state.next_stage
+            or manifest.inputs != state.stage_manifests
+            or manifest.key != p.key
+            or manifest.run_id != state.active_run_id
+        ):
+            raise StateConflict("Review manifest provenance mismatch")
+        return manifest
+
     async def assert_stage_owner(
         self, episode_id: UUID, revision: int, run_id: UUID, claim_id: UUID, stage: Stage
     ) -> EpisodeState:
@@ -265,7 +289,11 @@ class WorkflowCoordinator:
         manifest = StageManifest.model_validate(manifest.model_dump())
         initial = (await self.state.read(manifest.episode_id)).state
         # Recheck before storage I/O, and again inside final transaction.
-        prior = initial.stage_manifests.get(manifest.stage)
+        prior = (
+            initial.review_manifest
+            if manifest.status == "needs_review"
+            else initial.stage_manifests.get(manifest.stage)
+        )
         if prior is not None:
             # Idempotent checkpoint retry only by the still-active claimed execution.
             _replay_allowed(initial, manifest, claim_id)
@@ -292,11 +320,20 @@ class WorkflowCoordinator:
         def change(state: EpisodeState) -> None:
             # A duplicate concurrent publisher may have committed this exact manifest.
             # Do not let a stale or completed run publish new output.
-            if state.stage_manifests.get(manifest.stage) == pointer:
+            if (
+                state.stage_manifests.get(manifest.stage) == pointer
+                or state.review_manifest == pointer
+            ):
                 _replay_allowed(state, manifest, claim_id)
                 return
             run = _claimed(state, manifest.revision, manifest.run_id, claim_id)
             self._stage_guard(state, manifest, claim_id)
+            if manifest.status == "needs_review":
+                _transition(state, S.NEEDS_REVIEW)
+                state.review_manifest = pointer
+                state.safe_error = manifest.review_reason
+                run.phase = RunPhase.NEEDS_REVIEW
+                return
             state.stage_manifests[manifest.stage] = pointer
             index = STAGES.index(manifest.stage)
             state.next_stage = STAGES[index + 1] if index + 1 < len(STAGES) else None

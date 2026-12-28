@@ -264,9 +264,14 @@ class OpenAICompatibleChat:
         self._reasoning_effort = reasoning_effort
         self._default_max_output = default_max_output_tokens
         self._sleep = sleep
+        self._owns_client = client is None
         self._client = client or AsyncOpenAI(
             base_url=base_url, api_key=api_key, timeout=timeout_seconds, max_retries=0
         )
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.close()
 
     async def complete(
         self,
@@ -434,6 +439,11 @@ class BudgetedLanguageModel:
         self._max_calls = max_calls
         self._max_tokens = max_total_tokens
         self.usage = Usage()
+
+    async def aclose(self) -> None:
+        close = getattr(self._inner, "aclose", None)
+        if close is not None:
+            await close()
 
     async def complete(
         self,
