@@ -12,7 +12,7 @@ uses the same Speech API, resource and region as the English narrator.
 - voice: en-US-Andrew:DragonHDOmniLatestNeural
 - director_mode: llm; llm_provider: azure; performance_detail: sentence
 - recitation_voice: hi-IN-MadhurNeural (off preserves the existing narration)
-- recitation_delivery: solemn (default); deeper/natural alternatives
+- recitation_delivery: measured (recommended after first audition); solemn remains the default, deeper/natural alternatives
 - allow_paid_calls: YES only when the owner chooses to run
 
 The additional male voice applies **only** to spoken original Sanskrit verses.
@@ -30,9 +30,10 @@ No separate paid audition or speech retry is added.
 |---|---:|---:|---:|
 | natural | 0 st | 0% | punctuation only |
 | solemn | -3 st | -15% | 250 ms |
+| measured | 0 st | -15% | 250 ms |
 | deeper | -4 st | -20% | 350 ms |
 
-Standard Neural supports pitch, rate and break SSML. Use native text and
+The measured profile retains the accepted solemn pacing and half-verse pause, but removes the pitch reduction following the owner’s live audition. Other profiles are unchanged. Standard Neural supports pitch, rate and break SSML. Use native text and
 preserve its exact punctuation and whitespace. Break only after an existing
 single danda followed by another verse line; no arbitrary sandhi or word
 splitting, no extra terminal break. No unsupported expressive styles or

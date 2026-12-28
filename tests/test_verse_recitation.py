@@ -15,9 +15,10 @@ from tests.test_audio_omni import MeasuredMock, _wav
 
 
 class VerseMock:
-    def __init__(self, samples=360001):
+    def __init__(self, samples=360001, delivery="solemn"):
         self.requests = []
         self.samples = samples
+        self.delivery = delivery
 
     async def synthesize(self, *, ssml, shot_plans, output_wav_path=None):
         plan = shot_plans[0]
@@ -25,7 +26,10 @@ class VerseMock:
         assert root.attrib["{http://www.w3.org/XML/1998/namespace}lang"] == "hi-IN"
         assert root[0].attrib["name"] == DEFAULT_VERSE_VOICE
         assert "".join(root.itertext()) == plan.speech_text
-        assert root[0][0].attrib == {"pitch": "-3st", "rate": "-15%"}
+        assert root[0][0].attrib == {
+            "pitch": "+0st" if self.delivery == "measured" else "-3st",
+            "rate": "-15%",
+        }
         assert all(
             e.attrib["time"] == "250ms"
             for e in root.iter("{http://www.w3.org/2001/10/synthesis}break")
@@ -163,3 +167,42 @@ def test_delivery_profiles_exact_punctuation_and_no_terminal_break():
         assert len(breaks) == bool(knobs["line_pause_ms"])
         if breaks:
             assert breaks[0].attrib["time"] == f"{knobs['line_pause_ms']}ms"
+
+
+@pytest.mark.parametrize("episode", ["gita", "katha"])
+async def test_measured_profile_original_pitch_with_solemn_cadence(episode):
+    from backend.agents.verse_recitation import VERSE_DELIVERIES
+
+    assert VERSE_DELIVERIES == {
+        "natural": {"pitch_st": 0, "rate_pct": 0, "line_pause_ms": 0},
+        "solemn": {"pitch_st": -3, "rate_pct": -15, "line_pause_ms": 250},
+        "measured": {"pitch_st": 0, "rate_pct": -15, "line_pause_ms": 250},
+        "deeper": {"pitch_st": -4, "rate_pct": -20, "line_pause_ms": 350},
+    }
+    eid, rev = _episode_and_revision(episode)
+    args = dict(
+        episode_id=eid,
+        revision=rev,
+        **_fixture(episode),
+        speech_model="dragon_omni",
+        recitation_voice=DEFAULT_VERSE_VOICE,
+    )
+    solemn = await run_audio_pipeline(
+        **args, synthesizer=MeasuredMock(), recitation_synthesizer=VerseMock()
+    )
+    measured = await run_audio_pipeline(
+        **args,
+        synthesizer=MeasuredMock(),
+        recitation_delivery="measured",
+        recitation_synthesizer=VerseMock(delivery="measured"),
+    )
+    assert solemn["ssml"] == measured["ssml"]
+    assert solemn["wav_bytes"] == measured["wav_bytes"]  # fixed mocked measured PCM
+    for old, new in zip(
+        solemn["timeline"]["recitations"], measured["timeline"]["recitations"], strict=True
+    ):
+        assert new["delivery"] == "measured"
+        assert new["controls"] == {"pitch_st": 0, "rate_pct": -15, "line_pause_ms": 250}
+        assert new["ssml"] == old["ssml"].replace('pitch="-3st"', 'pitch="+0st"')
+        assert (new["start_sample"], new["end_sample"]) == (old["start_sample"], old["end_sample"])
+        assert new["text"] == old["text"]

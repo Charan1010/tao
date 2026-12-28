@@ -26,6 +26,7 @@ VERSE_VOICES = (
 VERSE_DELIVERIES = {
     "natural": {"pitch_st": 0, "rate_pct": 0, "line_pause_ms": 0},
     "solemn": {"pitch_st": -3, "rate_pct": -15, "line_pause_ms": 250},
+    "measured": {"pitch_st": 0, "rate_pct": -15, "line_pause_ms": 250},
     "deeper": {"pitch_st": -4, "rate_pct": -20, "line_pause_ms": 350},
 }
 
