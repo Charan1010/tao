@@ -176,6 +176,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Validate manual Azure deployment workflow without Azure access
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck="" -pyflakes="" .github/workflows/azure-deployment.yml
       - name: Compile and verify Azure infrastructure contracts without Azure access
         run: bash scripts/build_infra.sh "$RUNNER_TEMP/tao-infra"
 
