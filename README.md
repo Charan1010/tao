@@ -25,7 +25,7 @@ and FFmpeg decisions in the original handoff. Azure resources are not provisione
 | M5 — narration context, LLM expressive direction, SSML + measured timeline contract | Andrew Dragon HD Omni and measured Madhur Sanskrit accepted (run 52225453608) |
 | M6 — visual director, FLUX still-image generation, references, review and asset manifest | Cinematic visual sequences approved (run 52227443566) |
 | M7 — Remotion creative editor | Approved private Gita/Katha previews, measured Sanskrit timing |
-| M8 — deployment / studio | Durable local state and real draft runner; produce/API/UI/Azure adapters pending |
+| M8 — deployment / studio | Durable local state, real draft runner and approved M4/M5 stage services; M6/M7 produce entrypoint, API/UI/Azure pending |
 | M9 — deployed live validation | Not started. |
 
 ## Prerequisites (Windows PowerShell)

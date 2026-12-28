@@ -67,3 +67,24 @@ These offline replays do not claim a new paid live film or full arbitrary-corpus
 No Azure provisioning, paid model request or automatic publishing. Local state is used
 until adapter gate. Production job (M4–M7), reconciliation, UI event projection and actual
 deployment remain separate subsequent changes.
+
+## PR B2 — approved production input, storyboard and measured narration (M4–M5)
+
+The production claim now feeds the real StoryboardPlanner, shared audio director and
+synthesizer pipeline through exact M3/M4 manifests. The M3 script bytes and approved hash
+are checked before storyboard and again before audio. The application UUID for draft
+and produce runs is recorded directly; no synthetic historical GitHub run IDs.
+Andrew Dragon HD Omni sentence direction and Madhur measured Sanskrit are the frozen
+V1 voice profile. The job materializes only verified inputs to a unique temporary
+directory, offloads disk reads/hashes, rechecks ownership for every actual speech or
+LLM request, commits measured WAV/timing/recitation clips plus diagnostic metadata.
+If duration exceeds three minutes, stop at M5 before any image spend. Script validation
+failures, audio-direction failures and excessive measured duration retain a failure
+manifest without committing a ready pointer or modifying the approved script.
+
+Real Yoga Sutras and Vedic receipt replays pass M0–M5 through current validators; M5 uses
+explicitly marked synthetic audio in offline tests. No live pronunciation claim.
+The public produce job entrypoint is deliberately still disabled until M6 and M7 are
+wired to the same claim, so no user operation can accidentally launch a half-pipeline.
+Next gate: update M6 visual context's **numeric CI run ID assumptions** and M7 compiler
+pins to support the application UUID contract, and verify actual rendered handoff.
