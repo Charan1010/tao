@@ -7,8 +7,8 @@ from backend.core.models import EpisodeStatus as S
 ALLOWED_TRANSITIONS: dict[S, frozenset[S]] = {
     S.DRAFT_REQUESTED: frozenset({S.STARTING_DRAFT}),
     S.STARTING_DRAFT: frozenset({S.RESEARCHING, S.START_UNKNOWN, S.FAILED}),
-    S.RESEARCHING: frozenset({S.SCRIPTING, S.FAILED}),
-    S.SCRIPTING: frozenset({S.REVIEWING, S.FAILED}),
+    S.RESEARCHING: frozenset({S.SCRIPTING, S.NEEDS_REVIEW, S.FAILED}),
+    S.SCRIPTING: frozenset({S.REVIEWING, S.NEEDS_REVIEW, S.FAILED}),
     S.REVIEWING: frozenset(
         {S.RESEARCHING, S.SCRIPTING, S.AWAITING_APPROVAL, S.NEEDS_REVIEW, S.FAILED}
     ),

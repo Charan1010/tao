@@ -1,0 +1,46 @@
+# 11 — Existing repository audit and first implementation map
+
+Repository: [Charan1010/tao](https://github.com/Charan1010/tao). M0–M7 manual workflows are implemented; final 540x960 private Gita/Katha M7 render previews succeeded and were approved for moving on. User selected Andrew and measured Madhur. Existing latest PR61 merged, verified earlier main commit 105d4f12dda68ffdd939b0069cbe86bfdbefa6ea. Refresh remote main before branch; local inspected worktree is PR61 head 7839e18, equivalent feature code but not a substitute for checking merge base.
+
+| Existing file | Evidence / gap | Implementation decision |
+|---|---|---|
+| backend/job.py | parsed UUID/revision/mode, logs and readiness; job_main returns EXIT_NOT_IMPLEMENTED | wire real stage runner; no duplicate workflow engine |
+| backend/api/main.py | only /api/health | implement authorized episode APIs and execution adapters |
+| backend/core/config.py | local/azure enum; one azure_job_resource_id; historic voice and target defaults | explicit draft/produce resource IDs and frozen profile; preserve CLI defaults for regressions, set new production defaults explicitly |
+| backend/core/state.py | allowed transition guard, existing lifecycle | extend if needed; existing statuses kept |
+| backend/storage/interface.py / local.py | immutable ArtifactStore and atomic local put; no episode-state storage or Azure implementations yet | add manifest and StateStore plus Azure counterparts |
+| backend/storage/episode_selection.py | generalized UUID/revision selectors + legacy fixture aliases from compatibility PR | production selects exact current UUID/rev; keep test adapters separate |
+| scripts/demo_research.py | generates its own UUID, target hard-coded 75, local directory, index | extract shared service receiving API identity/target/store |
+| scripts/demo_scriptwriter.py, demo_storyboard.py | connect to exact snapshots but own local store/provenance | extract reusable run_one logic; inject artifacts/state |
+| scripts/demo_audio.py, demo_visual.py | validated measured timeline and scene logic, snapshot IO tied to manual artifact workflows | shared services with materialized pinned stage input, no title-based routing |
+| backend/agents/video_context.py, scripts/demo_video.py | compile and verify real media; PINS legacy CI defaults and CLI digits-only guard | replace production dependence with typed source pins; keep numeric replay adapter. Renderer now actual Remotion. |
+| renderer/remotion/ | Node/Typescript render entry point, lockfile and scene compositing | use existing renderer, add proper Linux image and headless dependency/font checks |
+| backend/providers/visvarupa_mcp.py, backend/agents/catalog.py, visvarupa_catalog.json | current read-only pin, nine reviewed corpora, live source metadata, fallback unknown coverage | reuse; live read-only smoke then evidence-based graph adapter, don't hard-code corpus cases |
+| .github/workflows/ | manual per-stage integration + CI | keep as regressions; add explicitly manual release gates and local E2E tests |
+| README + docs/architecture/ | prior one Job two modes/FFmpeg architecture, stale milestone progress | update with new two-job/Remotion design; retain historical thought process |
+| Dockerfile, infra/main.bicep | initial conventional paths not found in repo | confirm layout fresh, implement release pieces only in scoped PR |
+| Frontend | Remotion renderer exists, not a user studio | new React/Vite frontend and FastAPI static deployment |
+
+Known evidence: Gita final M7 107 s, Katha 159.7 s; three verified Sanskrit recitations with measured timeline and audio envelope zero measured lag, both private preview and publication blocked for review. Katha two visual style flags, Gita limited cinematic cue fallback. These are rehearsal-quality results; actual arbitrary-topic end-to-end deployed test is still required. No claim that all source corpora were tested live with paid generation.
+
+## First coding gate
+Before new Azure SDKs, implement local durable state and manifest contract (02) with cross-process CAS/immutable commit pointer tests; wire actual path in 03, then API/04. Avoid frontend faking outputs while the backend is still a stub. UI fixture demo may be built and tested, transparent demo label. Final full front-end gate requires actual workflow outputs with stage events. Continue with stacked PRs based on previous verified code. If a test falsifies a doc assumption, record and correct it.
+
+## No silent breaking change
+Retain successful M2–M7 manual integration entry points. Tests for actual approved artifacts, arbitrary episode identity and noncinematic manifest variants remain. Avoid hard-coded current runs, earlier source catalogue assumptions, paid calls during PR CI, or moving original exact source artifacts into unknown file formats.
+
+## PR A — local state foundation implementation
+
+Added the storage-neutral StateStore CAS interface, an offline-only SQLite metadata adapter
+(no cloud SQL service), typed versioned stage manifests, and a WorkflowCoordinator. This
+provides idempotent create, exact owner/script/hash approval, one durable execution claim,
+explicit confirmed/unknown launch outcomes, ordered stage publication, verified artifact
+hashes, insufficient-evidence review outcome and preservation of committed outputs on
+failure. Repeated create keys compute the same canonical episode UUID to avoid a cross-
+partition atomicity problem when the Azure Table adapter is added.
+
+This PR intentionally does **not** wire the real agents, provision resources, start paid
+calls, or implement HTTP routes. The state tests use synthetic per-role artifact bytes
+to verify the state/ownership/integrity contract, not a claim of a rendered real video.
+Revision regeneration, heartbeat/reconciliation, actual stage events and Azure Table/Blob
+adapters are subsequent gates; the original manual CI pipelines still work unchanged.
