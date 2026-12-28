@@ -171,6 +171,14 @@ jobs:
       - name: Verify actual handoff across independent containers (unbilled replay)
         run: bash scripts/check_container_images.sh tao-ci
 
+  bicep-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile and verify Azure infrastructure contracts without Azure access
+        run: bash scripts/build_infra.sh "$RUNNER_TEMP/tao-infra"
+
   mcp-smoke:
     # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.
     # Informational only: a third-party outage must not block merges.

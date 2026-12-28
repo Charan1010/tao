@@ -47,3 +47,77 @@ Cost = ACR registry tier + storage (bytes/operations/egress) + app idle/active c
 - [Restrict application users](https://learn.microsoft.com/azure/active-directory/develop/howto-restrict-your-app-to-a-set-of-users)
 - [Optimistic Blob concurrency](https://learn.microsoft.com/en-us/azure/storage/blobs/concurrency-manage)
 Implementation must verify exact current ARM/API versions, quotas, ACR RBAC mode and deployed endpoint permissions. No estimated resource price in this spec is treated as verified.
+
+## Implemented templates (M8)
+
+The actual files are `infra/bootstrapping.bicep`, `infra/vault-access.bicep`,
+and `infra/studio.bicep`. The bootstrap is deployed first into a dedicated
+Tao resource group. It creates Basic ACR (no admin credentials or anonymous
+pull), private Blob container, Table, three user-assigned identities and
+scoped roles. ACR uses the standard AcrPull/AcrPush RBAC mode, with ARM
+audience token support enabled for Container Apps image pulls. The owner
+chooses a new Consumption-only Container Apps environment with a 30-day Log
+Analytics workspace, or explicitly references the existing Logistics
+environment. The latter is **not changed** by this template. Do not reuse a
+shared environment until its network and security policies are reviewed.
+
+The blob account is HTTPS-only and denies shared keys and public blobs;
+versioning and seven-day deletion recovery are enabled. Azure service
+endpoints remain network-reachable for V1 but require managed identity.
+This is not a private network/VNet deployment. If required, a private
+endpoint/VNet and runner reachability are a separate design exercise.
+
+One dedicated managed identity per role. The API receives only Blob Data
+Reader and Table Data Contributor at the actual container/table, AcrPull,
+the Entra app's one secret reference and narrowly scoped permissions for
+the two declared manual jobs. The draft/produce identities receive only
+their respective Key Vault secret(s), the two storage data roles and AcrPull.
+Provider keys never go into the API container. The bootstrap grants
+Key Vault Secrets User on the named secret resources in an existing
+RBAC-enabled vault; no secret values are read, entered in the Bicep parameter
+file or returned as outputs. Role definitions are restricted to the Tao
+resource group; job start/read is assigned on the two individual job resources.
+Azure's start API can override worker templates, so this API identity
+remains a trusted high-value principal; restrict anyone else who can start
+jobs or change app configuration.
+
+The API deployment uses owner-only Microsoft Entra Easy Auth at HTTPS
+ingress, tenant-specific issuer, exact audience and owner object ID.
+The app independently verifies the injected tenant and object claims. Initial
+deployment sets `STUDIO_SERVING_ENABLED=false`, which denies every private
+endpoint even if a client forges identity headers during auth-configuration
+creation. Enable only after verifying the platform auth config, untrusted
+HTTP rejection and the owner callback registration. No public data or
+anonymous app use is enabled. The HTTPS hostname can be reached from the
+browser once authorized; this is not a private IP endpoint.
+
+First build three images from one reviewed commit SHA; use ACR manifest
+digests (`sha256:…`) for the actual deployments instead of mutable tags.
+API scale defaults 0–1 replica at 0.5 vCPU/1 GiB. Each independent job is
+manual, one completion and one parallel replica, retry limit zero.
+Draft starts at 1 vCPU/2 GiB with 30-minute timeout; produce starts at
+2 vCPU/4 GiB with 60-minute timeout. No jobs are started by deployment.
+This preserves the approval gate and prevents automatic duplicate paid calls.
+
+The templates compile without Azure access using
+`bash scripts/build_infra.sh`. The static test checks compiled ARM for
+managed identities, private storage, exact role actions, digest images,
+manual jobs, no provider secrets in the API, disabled initial serving and
+owner Easy Auth. Bicep compiler success is **not** a live Azure what-if or
+proof of resource availability/RBAC propagation. Owner approval is required
+for any actual deployment and paid inference.
+
+Cost-bearing resources: Basic ACR, storage transactions/capacity, ACA
+consumption compute on each request/job, and Log Analytics ingestion.
+Scale-to-zero reduces idle API compute; ACR and retained data can still
+incur ongoing charges. The log workspace's 0.5 GB/day cap is not a budget
+limit. Region, quota, Azure pricing, subscription budget and reuse/new
+environment must be confirmed before any provisioning.
+
+Official references:
+[ACA Jobs](https://learn.microsoft.com/en-us/azure/container-apps/jobs);
+[Entra authentication](https://learn.microsoft.com/en-us/azure/container-apps/authentication-entra);
+[Key Vault secret references](https://learn.microsoft.com/en-us/azure/container-apps/manage-secrets);
+[ARM long-running operations](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/async-operations);
+[Azure RBAC role definitions](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-definitions);
+[ACR Bicep schema](https://learn.microsoft.com/en-us/azure/templates/microsoft.containerregistry/2025-11-01/registries).

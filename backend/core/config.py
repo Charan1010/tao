@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     studio_data_dir: Path = Field(default_factory=default_data_dir)
     log_level: str = "INFO"
     studio_auth: str = "local"
+    studio_serving_enabled: bool = True  # Azure bootstrap explicitly sets false
     studio_owner_tenant_id: UUID | None = None
     studio_owner_object_id: UUID | None = None
     studio_allowed_origin: str | None = None

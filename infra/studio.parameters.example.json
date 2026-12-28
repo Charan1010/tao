@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "prefix": {"value": "tao"},
+    "location": {"value": "REPLACE_FROM_BOOTSTRAP"},
+    "environmentId": {"value": "REPLACE_FROM_BOOTSTRAP"},
+    "environmentDefaultDomain": {"value": "REPLACE_FROM_BOOTSTRAP"},
+    "registryName": {"value": "REPLACE_FROM_BOOTSTRAP"},
+    "storageAccountName": {"value": "REPLACE_FROM_BOOTSTRAP"},
+    "dispatchRoleId": {"value": "REPLACE_FROM_BOOTSTRAP"},
+    "vaultUri": {"value": "REPLACE_FROM_BOOTSTRAP"},
+    "entraClientId": {"value": "REPLACE_WITH_APP_REGISTRATION_CLIENT_ID"},
+    "ownerTenantId": {"value": "REPLACE_WITH_ENTRA_TENANT_ID"},
+    "ownerObjectId": {"value": "REPLACE_WITH_OWNER_OBJECT_ID"},
+    "apiImageDigest": {"value": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+    "draftImageDigest": {"value": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+    "produceImageDigest": {"value": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+    "azureOpenAiBaseUrl": {"value": "REPLACE_WITH_EXISTING_FOUNDRY_OPENAI_V1_BASE_URL"},
+    "azureOpenAiDeployment": {"value": "gpt-4.1-mini"},
+    "azureSpeechRegion": {"value": "REPLACE_WITH_SPEECH_REGION"},
+    "azureFluxUrl": {"value": "REPLACE_WITH_EXISTING_FLUX_ENDPOINT"},
+    "azureFluxDeployment": {"value": "FLUX.2-pro"},
+    "enableStudio": {"value": false},
+    "apiMinReplicas": {"value": 0},
+    "maxTargetSeconds": {"value": 180}
+  }
+}
