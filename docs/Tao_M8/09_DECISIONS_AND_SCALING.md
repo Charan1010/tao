@@ -1,0 +1,29 @@
+# 09 — System design decision log and self-review
+
+This is a living engineering record. A decision must survive a counterargument and have a test or observable signal. V1 is not "as much architecture as possible"; it is the smallest correct private application that can evolve without rewriting the stage contracts.
+
+| Choice | Alternative / strongest objection | Decision and tradeoff | Revisit when |
+|---|---|---|---|
+| Two manual Container Apps Jobs | one job two modes saves resource definitions; same image config | two resources allow different memory/CPU/timeouts/permissions and exit before human gate; one codebase and shared worker image initially | measurement shows cost/cold-start/ops warrants consolidation or split image |
+| Main async FastAPI | single synchronous API simplest | async network I/O retains responsiveness; await sync I/O via bounded to_thread; no long work in API | measured CPU/runtime pressure, load tests |
+| Worker processes for CPU | many threads simpler, but GIL | pure Python multiprocessing only with evidence; Remotion external processes already parallel; memory duplication overhead | CPU-bound profile, effective cores and memory capacity |
+| Separate environment vs reuse | new environment isolation, reuse simpler | prefer reuse only if personal, compatible and isolated enough; new environment otherwise; no modifying Logistics | actual quota/security/network/cost review |
+| ACR vs GHCR | GHCR already familiar for Logistics | ACR native Azure identity/pull, same OCI images; registry tier costs and auth roles; learn Azure alternative | rate/cost/auth requirements |
+| Blob + Table instead of all Blob | JSON block blob alone smaller concept count | Blob for data plane, Table point reads/ETag state and atomic partition transactions; avoid scanning many blob keys or trying to lock through process memory | needs complex querying/metadata relations |
+| No Redis/queue initially | event-driven queue would absorb bursts | user approval-driven, manually launched finite jobs, durable reservation sufficient at low load; a queue later for admission/backpressure and waiting workers | concurrent arrival and quota bottlenecks measured |
+| Poll vs WebSocket/SSE | faster realtime feel from streaming | cursor-based polls simple, reconnect safe, event updates grounded in persisted state; slight lag | actual latency/traffic makes poll inefficient |
+| Async status events from committed artifacts | fake loading animation cheap/pretty | events only from actual execution, graph from actual receipt; honest unknowns | never relax truth; tune view latency |
+| M5 timing truth | M4 estimates make visual plan easy | actual duration dictates shot windows; M3/M4 retain content plan, M5 never rewrites or truncates verified verse; reject >max | explicit duration change, user approval |
+| Snapshot IDs not latest artifact | latest convenient incremental testing | exact manifest hash binds stages and revision, no corruption/cross-episode mix; more metadata worth traceability | no relaxation |
+| Reuse existing GPT/FLUX/Speech | newer or all-in-one model may promise quality | user already accepted Andrew/Madhur and current images; no paid churn; model choice explicit config | demonstrated quality or reliability shortfall |
+| Private owner Entra | public endpoint easier demo | restrict tenant+assigned user, server authorization, per-object access | only after explicit new audience and threat review |
+| No automatic publishing | auto upload faster | owner reviews quality/source warnings separately; technically valid preview != rights/publish approval | explicit publication workflow plan |
+| Single worker API | multiple Uvicorn workers might scale | one loop sufficient until profiled; many workers consume memory/duplicate pools; cloud replicas later | CPU saturation, p95 or throughput measured |
+| Bounded retries | aggressive retry may "fix" model | exact schema and fixed IDs first, precise feedback, budget, no blind duplicate billed requests | provider idempotency and reliability measured |
+| Incremental stacked PRs | huge PR faster visible output | test each handoff, isolate regression; base branches latest parent, no merge by assistant | always maintain gates |
+
+## Interview progression
+Ask first what bottleneck or lifecycle is present. Native async -> blocking I/O offload if library sync -> GIL-bound CPU process when measured -> isolate expensive workloads when API latency suffers -> long finite workflow as Job. Vertical scaling adds resources to one container or execution; horizontal replicas add service capacity; extra independent job executions handle independent episodes only if admission, quota and atomic claims allow. Sidecar is co-located same replica/lifecycle; separate app serves independently; manual job exits. These are not compulsory linear upgrades. Main API should not run render in its event loop even if CPU is available. Distinguish external service waiting, queueing, CPU time, wall time, per-episode cost, concurrent executions, and provider throughput. Diagnose before choosing additional processes or replicas.
+
+## Later concurrency (deferred, not ignored)
+Initially owner manually runs one question at a time, API can remain responsive while one job executes. Independent episodes must use separate IDs, scratch and claims even now. Later measure API latency, job startup, service quotas, render RAM scratch, actual provider rate limits. Admission cap and backpressure first; job parallelism refers to replicas in one execution, not independent requests; use API admission/queue/event Jobs only when needed. Avoid using naive max parallelism as quota control. Horizontal scale API stateless state persists in Table. No shared mutable in-memory model. Compare Tao finite jobs against interactive Logistics Assistant one async worker + bounded to_thread; different latency/lifecycle motives.

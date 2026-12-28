@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1210" viewBox="0 0 1600 1210">
+<defs><marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8" fill="none" stroke="#90a6b9" stroke-width="1.2"/></marker></defs>
+<rect width="1600" height="1210" fill="#111a23"/>
+<text x="52" y="55" font-family="Inter, Arial, sans-serif" font-size="34" fill="#eed5a0" font-weight="700" text-anchor="start">TAO  /  PRIVATE AI STUDIO</text>
+<text x="54" y="86" font-family="Inter, Arial, sans-serif" font-size="19" fill="#a9b9c6" font-weight="400" text-anchor="start">One question · one episode · reviewed script · final verified reel</text>
+<rect x="530" y="116" width="540" height="72" rx="13" fill="#293541" stroke="#344958" stroke-width="1.5"/>
+<text x="546" y="144" font-family="Inter, Arial, sans-serif" font-size="20" fill="#f1dab0" font-weight="650" text-anchor="start">OWNER  /  REACT STUDIO</text>
+<text x="546" y="169" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Question, stage reels, approval and video</text>
+<path d="M800 188V224" fill="none" stroke="#90a6b9" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<rect x="50" y="210" width="1500" height="760" rx="18" fill="#17232d" stroke="#405564" stroke-width="1.5"/>
+<text x="78" y="244" font-family="Inter, Arial, sans-serif" font-size="19" fill="#a0c9d9" font-weight="700" text-anchor="start">AZURE CONTAINER APPS ENVIRONMENT</text>
+<text x="78" y="268" font-family="Inter, Arial, sans-serif" font-size="15" fill="#abb9c3" font-weight="400" text-anchor="start">Reuse compatible personal environment or a separate Tao environment</text>
+<rect x="530" y="280" width="540" height="100" rx="13" fill="#253c49" stroke="#344958" stroke-width="1.5"/>
+<text x="546" y="308" font-family="Inter, Arial, sans-serif" font-size="20" fill="#a9dddc" font-weight="650" text-anchor="start">FASTAPI  ·  HTTP API</text>
+<text x="546" y="333" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Async state + ARM calls, 202 accepted</text>
+<text x="546" y="355" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">No research, synthesis or rendering on event loop</text>
+<path d="M800 380V404" fill="none" stroke="#90a6b9" stroke-width="2"/>
+<path d="M800 404H368V432" fill="none" stroke="#90a6b9" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<path d="M800 404H1232V432" fill="none" stroke="#90a6b9" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="451" y="399" font-family="Inter, Arial, sans-serif" font-size="16" fill="#d3e2e9" font-weight="400" text-anchor="start">ARM draft start</text>
+<text x="1074" y="399" font-family="Inter, Arial, sans-serif" font-size="16" fill="#d3e2e9" font-weight="400" text-anchor="middle">ARM produce after approval</text>
+<rect x="76" y="432" width="580" height="298" rx="13" fill="#203340" stroke="#507282" stroke-width="1.5"/>
+<text x="100" y="467" font-family="Inter, Arial, sans-serif" font-size="23" fill="#a9dddc" font-weight="700" text-anchor="start">JOB 1  /  DRAFT · M0–M3</text>
+<rect x="100" y="505" width="532" height="37" rx="7" fill="#243e4b" stroke="#365a66" stroke-width="1.5"/>
+<text x="115" y="530" font-family="Inter, Arial, sans-serif" font-size="16" fill="#a9dddc" font-weight="700" text-anchor="start">M0</text>
+<text x="184" y="530" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">Load input + claim episode</text>
+<rect x="100" y="551" width="532" height="37" rx="7" fill="#243e4b" stroke="#365a66" stroke-width="1.5"/>
+<text x="115" y="576" font-family="Inter, Arial, sans-serif" font-size="16" fill="#a9dddc" font-weight="700" text-anchor="start">M1</text>
+<text x="184" y="576" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">Visvarupa tools + live catalogue</text>
+<rect x="100" y="597" width="532" height="37" rx="7" fill="#243e4b" stroke="#365a66" stroke-width="1.5"/>
+<text x="115" y="622" font-family="Inter, Arial, sans-serif" font-size="16" fill="#a9dddc" font-weight="700" text-anchor="start">M2</text>
+<text x="184" y="622" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">Plan, research, verified receipts</text>
+<rect x="100" y="643" width="532" height="37" rx="7" fill="#243e4b" stroke="#365a66" stroke-width="1.5"/>
+<text x="115" y="668" font-family="Inter, Arial, sans-serif" font-size="16" fill="#a9dddc" font-weight="700" text-anchor="start">M3</text>
+<text x="184" y="668" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">Grounded script + review</text>
+<text x="100" y="714" font-family="Inter, Arial, sans-serif" font-size="15" fill="#e6ca8e" font-weight="400" text-anchor="start">Exit at awaiting_approval; no running job during review</text>
+<rect x="944" y="432" width="580" height="298" rx="13" fill="#253343" stroke="#6a6a85" stroke-width="1.5"/>
+<text x="968" y="467" font-family="Inter, Arial, sans-serif" font-size="23" fill="#c8b8e9" font-weight="700" text-anchor="start">JOB 2  /  PRODUCE · M4–M7</text>
+<rect x="968" y="505" width="532" height="37" rx="7" fill="#303c50" stroke="#52566e" stroke-width="1.5"/>
+<text x="983" y="530" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c8b8e9" font-weight="700" text-anchor="start">M4</text>
+<text x="1054" y="530" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">Storyboard + planned shots</text>
+<rect x="968" y="551" width="532" height="37" rx="7" fill="#303c50" stroke="#52566e" stroke-width="1.5"/>
+<text x="983" y="576" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c8b8e9" font-weight="700" text-anchor="start">M5</text>
+<text x="1054" y="576" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">Andrew + Madhur; measured timing</text>
+<rect x="968" y="597" width="532" height="37" rx="7" fill="#303c50" stroke="#52566e" stroke-width="1.5"/>
+<text x="983" y="622" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c8b8e9" font-weight="700" text-anchor="start">M6</text>
+<text x="1054" y="622" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">FLUX images + continuity review</text>
+<rect x="968" y="643" width="532" height="37" rx="7" fill="#303c50" stroke="#52566e" stroke-width="1.5"/>
+<text x="983" y="668" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c8b8e9" font-weight="700" text-anchor="start">M7</text>
+<text x="1054" y="668" font-family="Inter, Arial, sans-serif" font-size="18" fill="#e8edf0" font-weight="400" text-anchor="start">Remotion + verified preview</text>
+<text x="968" y="714" font-family="Inter, Arial, sans-serif" font-size="15" fill="#e6ca8e" font-weight="400" text-anchor="start">Persist final manifest; exit. No automatic publishing</text>
+<rect x="678" y="475" width="244" height="178" rx="13" fill="#3b3529" stroke="#a98950" stroke-width="1.5"/>
+<text x="800" y="508" font-family="Inter, Arial, sans-serif" font-size="17" fill="#e9d197" font-weight="700" text-anchor="middle">APPROVAL GATE</text>
+<text x="800" y="538" font-family="Inter, Arial, sans-serif" font-size="15" fill="#eee4cf" font-weight="400" text-anchor="middle">Exact M3 hash</text>
+<text x="800" y="559" font-family="Inter, Arial, sans-serif" font-size="15" fill="#eee4cf" font-weight="400" text-anchor="middle">Owner approval</text>
+<text x="800" y="580" font-family="Inter, Arial, sans-serif" font-size="15" fill="#eee4cf" font-weight="400" text-anchor="middle">New run ID</text>
+<text x="800" y="601" font-family="Inter, Arial, sans-serif" font-size="15" fill="#eee4cf" font-weight="400" text-anchor="middle">No script mutation</text>
+<text x="800" y="622" font-family="Inter, Arial, sans-serif" font-size="15" fill="#eee4cf" font-weight="400" text-anchor="middle">No media before approval</text>
+<path d="M656 563H678" fill="none" stroke="#90a6b9" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<path d="M922 563H944" fill="none" stroke="#90a6b9" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="800" y="674" font-family="Inter, Arial, sans-serif" font-size="14" fill="#dcc89c" font-weight="400" text-anchor="middle">API reserves + starts</text>
+<path d="M368 730V783" fill="none" stroke="#90a6b9" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<path d="M1232 730V783" fill="none" stroke="#90a6b9" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<rect x="76" y="783" width="702" height="133" rx="13" fill="#22333c" stroke="#344958" stroke-width="1.5"/>
+<text x="92" y="811" font-family="Inter, Arial, sans-serif" font-size="20" fill="#a9dddc" font-weight="650" text-anchor="start">PRIVATE AZURE BLOB  ·  artifact data plane</text>
+<text x="92" y="836" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Immutable evidence, script, storyboard, WAV, PNG, MP4</text>
+<text x="92" y="858" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Per episode/revision/attempt; SHA-256, measured timeline</text>
+<text x="92" y="880" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Commit stage manifest before state pointer</text>
+<rect x="822" y="783" width="702" height="133" rx="13" fill="#24333e" stroke="#344958" stroke-width="1.5"/>
+<text x="838" y="811" font-family="Inter, Arial, sans-serif" font-size="20" fill="#b7ccd9" font-weight="650" text-anchor="start">AZURE TABLE  ·  durable application state</text>
+<text x="838" y="836" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Episode, revision, job run, approval, status, stage, events</text>
+<text x="838" y="858" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Atomic reservation + claim; ETag compare-and-set</text>
+<text x="838" y="880" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">UI polls exact committed state and manifest refs</text>
+<path d="M800 380V416H62V750H426V783" fill="none" stroke="#91a9b8" stroke-width="2" stroke-dasharray="7 6"/>
+<path d="M800 380V416H1538V750H1173V783" fill="none" stroke="#91a9b8" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="80" y="947" font-family="Inter, Arial, sans-serif" font-size="17" fill="#bacbd5" font-weight="400" text-anchor="start">Storage survives execution exit; jobs do not exchange in-memory state.</text>
+<rect x="76" y="996" width="332" height="137" rx="13" fill="#22313c" stroke="#344958" stroke-width="1.5"/>
+<text x="92" y="1024" font-family="Inter, Arial, sans-serif" font-size="20" fill="#b7ccd9" font-weight="650" text-anchor="start">ACR  ·  OCI images</text>
+<text x="92" y="1049" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Build from locked source</text>
+<text x="92" y="1071" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Managed identity pulls</text>
+<text x="92" y="1093" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Digest-pinned release</text>
+<rect x="430" y="996" width="332" height="137" rx="13" fill="#22313c" stroke="#344958" stroke-width="1.5"/>
+<text x="446" y="1024" font-family="Inter, Arial, sans-serif" font-size="20" fill="#b7ccd9" font-weight="650" text-anchor="start">FOUNDry  ·  GPT + FLUX</text>
+<text x="446" y="1049" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Draft + produce: GPT</text>
+<text x="446" y="1071" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Produce only: FLUX.2 Pro</text>
+<text x="446" y="1093" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Remote inference</text>
+<rect x="784" y="996" width="332" height="137" rx="13" fill="#22313c" stroke="#344958" stroke-width="1.5"/>
+<text x="800" y="1024" font-family="Inter, Arial, sans-serif" font-size="20" fill="#b7ccd9" font-weight="650" text-anchor="start">AZURE SPEECH</text>
+<text x="800" y="1049" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Andrew Dragon HD Omni</text>
+<text x="800" y="1071" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Madhur measured Sanskrit</text>
+<text x="800" y="1093" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Produce only</text>
+<rect x="1138" y="996" width="386" height="137" rx="13" fill="#22313c" stroke="#344958" stroke-width="1.5"/>
+<text x="1154" y="1024" font-family="Inter, Arial, sans-serif" font-size="20" fill="#b7ccd9" font-weight="650" text-anchor="start">VIŚVARŪPA MCP</text>
+<text x="1154" y="1049" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Read-only graph; draft only</text>
+<text x="1154" y="1071" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">Actual receipts and relationships</text>
+<text x="1154" y="1093" font-family="Inter, Arial, sans-serif" font-size="16" fill="#c0ced7" font-weight="400" text-anchor="start">9 source families</text>
+<text x="76" y="1174" font-family="Inter, Arial, sans-serif" font-size="16" fill="#8fa9bb" font-weight="400" text-anchor="start">Private authenticated access  ·  separate job claims  ·  no queue or new vector DB  ·  cost &amp; deployment gated</text>
+</svg>
