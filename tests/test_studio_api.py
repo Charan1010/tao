@@ -262,3 +262,19 @@ def test_owned_artifacts_cannot_be_read_via_guessed_uuid(tmp_path):
             == 404
         )
         assert client.get("/api/episodes").json() == []
+
+
+def test_studio_shell_same_origin_and_fixed_assets(tmp_path):
+    app = create_app(settings(tmp_path), job_starter=RecordedStarter())
+    with loopback_client(app) as client:
+        root = client.get("/")
+        # Python-only installations don't build the optional UI; the UI CI job does.
+        assert root.status_code in {200, 503}
+        if root.status_code == 200:
+            assert "frame-ancestors 'none'" in root.headers["content-security-policy"]
+            assert 'src="/studio-assets/studio.js"' in root.text
+            assert client.get("/studio-assets/studio.js").status_code == 200
+        assert client.get("/studio-assets/package.json").status_code == 404
+    with TestClient(app, client=("192.0.2.1", 50000)) as client:
+        assert client.get("/").status_code == 403
+        assert client.get("/studio-assets/studio.js").status_code == 403

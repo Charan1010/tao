@@ -169,3 +169,29 @@ Remotion packages, actual Chromium and ffmpeg/ffprobe. Use the full offline HTTP
 smoke in Remotion CI to verify the two-child-process lifecycle without paying for
 inference. Azure hosting will use distinct Job resource IDs and Entra-protected
 ingress, not the loopback development auth policy.
+
+### Private stage-by-stage studio (M8)
+
+From the repository root, install the locked dependencies and build the same-origin
+React bundle. The browser is separate from the long-running jobs.
+
+```bash
+uv sync --locked
+npm --prefix renderer/remotion ci
+npm --prefix frontend ci
+npm --prefix frontend run build
+uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+```
+
+Visit `http://127.0.0.1:8000`. The default is a labelled offline recorded replay,
+using public-source Yoga Sutras or Vedic receipts, scripted editorial direction,
+synthetic images and silent fixture audio. It runs a real draft job; review
+the committed script and approve it to start the separate production job.
+For live use, the cloud adapters, deployment settings and explicit per-job paid
+authorization are required; no public publishing is part of this studio.
+
+The stage rail and scrollable vertical panels show the actual input/output
+and persisted status. The source graph is a bounded projection of retrieved
+receipts, not invented tool activity. Audio waveform is measured from the exact
+narration WAV. Image sequence uses selected manifest-backed image bytes, and
+the final video is the validated private review MP4. No client-side API keys.
