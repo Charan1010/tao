@@ -59,10 +59,10 @@ def test_discover_m3_revisions_finds_script_attempt_dirs(tmp_path):
 
 def test_select_workloads_requires_requested_families():
     workloads = [
-        {"family": "gita", "episode_id": str(uuid.uuid4())},
-        {"family": "unknown", "episode_id": str(uuid.uuid4())},
+        {"family": "gita", "episode_id": "2a002002-f531-454a-9e23-5c430c187efa", "revision": 1},
+        {"family": "unknown", "episode_id": str(uuid.uuid4()), "revision": 1},
     ]
-    with pytest.raises(SystemExit, match="missing episodes: katha"):
+    with pytest.raises(SystemExit, match="Missing legacy episodes: katha"):
         _select_workloads(workloads, episode_selection="both")
 
 
@@ -182,3 +182,25 @@ def test_scripted_storyboard_splits_long_beat_into_multiple_shots():
         for shot in beat_shots
     )
     assert planned_seconds == pytest.approx(expected_seconds, rel=0, abs=1e-6)
+
+
+def test_arbitrary_m3_artifacts_selected_by_uuid_revision_not_title(tmp_path):
+    first = str(uuid.uuid4())
+    second = str(uuid.uuid4())
+    for ep, revision, title in (
+        (first, 3, "How should a Vedic student learn?"),
+        (first, 8, "A tale from the Brihadaranyaka Upanishad"),
+        (second, 4, "How can we act according to the Bhagavad Gita?"),
+    ):
+        _write_snapshot(tmp_path, ep, revision, title)
+    rows = [
+        _load_snapshot(path, m3_run_id="42", artifact_name="new")
+        for path in _discover_m3_revisions(tmp_path)
+    ]
+    assert len(_select_workloads(rows, episode_selection="all")) == 3
+    assert {r["family"] for r in rows} == {"unknown"}
+    assert _select_workloads(rows, episode_selection=first + "/8")[0]["revision"] == 8
+    with pytest.raises(SystemExit, match="Ambiguous"):
+        _select_workloads(rows, episode_selection=first)
+    with pytest.raises(SystemExit, match="Missing legacy episodes"):
+        _select_workloads(rows, episode_selection="gita")

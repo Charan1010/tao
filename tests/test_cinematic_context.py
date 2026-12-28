@@ -12,7 +12,7 @@ from PIL import Image
 
 from backend.agents.cinematic_context import build_editor_context
 from backend.agents.video_context import EPISODES, Snapshot, VideoFailed, compile_episode, digest
-from tests.test_video_context import _fixture
+from tests.test_video_context import _fixture, ordinary_m6_fixture
 
 
 def editor_fixture(root: Path) -> tuple[Path, Path]:
@@ -177,3 +177,15 @@ def test_invalidated_geometry_and_transitions_not_forwarded(tmp_path):
     with Snapshot(m6) as b:
         ctx, _ = build_editor_context(b, plan, out)
     assert ctx["geometry"] == {} and ctx["transitions"] == []
+
+
+def test_editor_supports_ordinary_measured_m6_without_sequence(tmp_path):
+    m5, m6 = editor_fixture(tmp_path)
+    ordinary_m6_fixture(m6)
+    out = tmp_path / "out"
+    with Snapshot(m5) as a, Snapshot(m6) as b:
+        plan = compile_episode(a, b, "gita", out)
+        ctx, parts = build_editor_context(b, plan, out)
+    assert ctx["geometry"] == {} and ctx["transitions"] == []
+    assert ctx["cues"][0]["next_cue_id"] == "S002"
+    assert len(parts) == 2

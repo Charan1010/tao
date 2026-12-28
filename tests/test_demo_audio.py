@@ -452,3 +452,45 @@ async def test_live_workflow_supports_llm_director_mode_with_scripted_llm(tmp_pa
         (tmp_path / "runs" / "m5_audio_run_summary.json").read_text(encoding="utf-8")
     )
     assert summary["results"][0]["director_mode_applied"] == "llm"
+
+
+def test_arbitrary_m4_snapshot_selected_by_exact_episode_revision(tmp_path):
+    from scripts.demo_audio import _select_rows
+
+    episode_ids = ["5e80aa54-5f2b-4b42-8fed-191bb97c2100", "13e09fc1-ea01-4aae-b435-5ae1daa9bc1a"]
+    for episode, revision in [(episode_ids[0], 2), (episode_ids[0], 7), (episode_ids[1], 3)]:
+        attempt = (
+            tmp_path
+            / "artifacts"
+            / episode
+            / "revisions"
+            / f"{revision:04d}"
+            / "attempts/storyboard-01"
+        )
+        attempt.mkdir(parents=True)
+        for name in (
+            "storyboard.json",
+            "storyboard_context.json",
+            "storyboard_report.json",
+            "script.json",
+            "script_context.json",
+            "script_report.json",
+        ):
+            payload = {
+                "source": {
+                    "m3_episode_id": episode,
+                    "m3_revision": revision,
+                    "script_title": "What is wisdom in the Vedas?",
+                }
+            }
+            (attempt / name).write_text(json.dumps(payload))
+    rows = [
+        _load_artifact_snapshot(path, m4_run_id="42", m3_snapshot_root=None)
+        for path in _discover_storyboard_attempts(tmp_path)
+    ]
+    assert len(_select_rows(rows, "all")) == 3
+    assert all(row["family"] == "unknown" for row in rows)
+    assert _select_rows(rows, episode_ids[0] + "/0007")[0]["revision"] == 7
+    assert _select_rows(rows, episode_ids[1])[0]["revision"] == 3
+    with pytest.raises(SystemExit, match="Ambiguous"):
+        _select_rows(rows, episode_ids[0])

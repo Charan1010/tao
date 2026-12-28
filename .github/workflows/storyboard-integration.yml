@@ -20,9 +20,9 @@ on:
         required: false
         default: ""
       episode_selection:
-        description: "Episodes to consume from M3 artifact (gita, katha, both)"
+        description: "all artifact episodes, UUID[/revision], or legacy both/gita/katha"
         required: false
-        default: "both"
+        default: "all"
       aspect_ratio:
         description: "Storyboard profile aspect ratio (9:16 or 16:9)"
         required: true
@@ -88,6 +88,8 @@ jobs:
             exit 1
           fi
       - name: Run M4 storyboard planner (live Azure)
+        env:
+          EPISODE_SELECTION: ${{ inputs.episode_selection }}
         run: |
           mkdir -p runs
           uv run python scripts/demo_storyboard.py \
@@ -96,7 +98,7 @@ jobs:
             --m3-artifact-dir m3-input \
             --m3-run-id "${{ inputs.m3_run_id }}" \
             --m3-artifact-name "${{ steps.artifact_name.outputs.name }}" \
-            --episode-selection "${{ inputs.episode_selection }}" \
+            --episode-selection "$EPISODE_SELECTION" \
             --aspect-ratio "${{ inputs.aspect_ratio }}" \
             --authorize-paid-calls \
             --out runs
@@ -123,6 +125,8 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - name: Run explicit offline fixture mode
+        env:
+          EPISODE_SELECTION: ${{ inputs.episode_selection }}
         run: |
           mkdir -p runs
           if [ "${{ inputs.aspect_ratio }}" != "9:16" ] && [ "${{ inputs.aspect_ratio }}" != "16:9" ]; then
@@ -132,7 +136,7 @@ jobs:
           uv run python scripts/demo_storyboard.py \
             --llm scripted \
             --fixture-mode \
-            --fixture "${{ inputs.episode_selection }}" \
+            --fixture "$EPISODE_SELECTION" \
             --aspect-ratio "${{ inputs.aspect_ratio }}" \
             --out runs
       - name: Upload M4 run artifacts

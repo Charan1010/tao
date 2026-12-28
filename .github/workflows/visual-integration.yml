@@ -26,10 +26,9 @@ on:
         default: "51999856065"
         required: false
       episode_selection:
-        description: "Episodes to generate"
-        type: choice
-        default: both
-        options: [both, gita, katha]
+        description: "all artifact episodes, UUID[/revision], or legacy both/gita/katha"
+        type: string
+        default: all
         required: true
       director_mode:
         description: "LLM visual director or direct M4 prompt baseline"
@@ -42,7 +41,7 @@ on:
         default: llm_repair
         options: [human, llm, llm_repair]
       max_images:
-        description: "Maximum NEW image submissions across both episodes (13 base; increase for repairs)"
+        description: "Maximum NEW image submissions across selected episodes (increase for repairs)"
         type: number
         default: 17
         required: true

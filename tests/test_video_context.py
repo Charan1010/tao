@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import wave
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from backend.agents.video_context import (
     digest,
     end_frame,
     frame_boundary,
+    select_episodes,
 )
 
 
@@ -85,10 +87,9 @@ def test_measured_read_window_and_conservative_camera():
     )
 
 
-def _fixture(root: Path) -> tuple[Path, Path]:
+def _fixture(root: Path, ep: str = EPISODES["gita"], revision: int = 1) -> tuple[Path, Path]:
     """Tiny deterministic test-only media, no copyrighted or private real assets."""
-    ep = EPISODES["gita"]
-    stem = f"artifacts/{ep}/revisions/0001/attempts"
+    stem = f"artifacts/{ep}/revisions/{revision:04d}/attempts"
     m5, m6 = root / "m5", root / "m6"
     p = m6 / stem / "visual-01"
     a = m5 / stem / "audio-01"
@@ -108,7 +109,7 @@ def _fixture(root: Path) -> tuple[Path, Path]:
     t = {
         "status": "ready",
         "synthetic": False,
-        "source": {"episode_id": ep},
+        "source": {"episode_id": ep, "revision": revision},
         "warnings": [],
         "audio": {
             "sample_rate_hz": 24000,
@@ -151,11 +152,21 @@ def _fixture(root: Path) -> tuple[Path, Path]:
         p / "source" / "storyboard.json",
         {
             "shots": [
-                {"shot_id": "S001", "narration_text_exact": "Test.", "verse_overlay": None},
+                {
+                    "shot_id": "S001",
+                    "narration_text_exact": "Test.",
+                    "verse_overlay": None,
+                    "asset_id": "A001",
+                    "motion": "slow_pan_left",
+                    "transition": "cut",
+                },
                 {
                     "shot_id": "S002",
                     "narration_text_exact": "Test translation.",
                     "verse_overlay": ov,
+                    "asset_id": None,
+                    "motion": "static",
+                    "transition": "cut",
                 },
             ]
         },
@@ -167,7 +178,7 @@ def _fixture(root: Path) -> tuple[Path, Path]:
     )
     source = {
         "episode_id": ep,
-        "revision": 1,
+        "revision": revision,
         **{f"{k}_run_id": PINS[k] for k in ("m2", "m3", "m4", "m5")},
         "sha256": {f.name: digest(f.read_bytes()) for f in (p / "source").glob("*.json")},
     }
@@ -285,3 +296,87 @@ def test_audio_qc_detects_shift():
     shifted = array.array("h", [0] * 720) + signal[:-720]
     with pytest.raises(VideoFailed, match="alignment"):
         envelope_alignment(signal, shifted, 12000)
+
+
+def test_fresh_episode_revision_selection_directory_and_zip(tmp_path):
+    ep = "12345678-1234-4321-aaaa-123456789abc"
+    m5, m6 = _fixture(tmp_path, ep, 2)
+    with Snapshot(m5) as a, Snapshot(m6) as b:
+        selected = select_episodes(a, b, "all")[0]
+        assert (selected.episode_id, selected.revision) == (ep, 2)
+        assert selected.output_name == f"{ep}-r0002"
+        result = compile_episode(a, b, ep + "/2", tmp_path / "fresh")
+        assert result["episode_id"] == ep and result["revision"] == 2
+        assert select_episodes(a, b, ep) == [selected]
+    for source in (m5, m6):
+        with zipfile.ZipFile(source.with_suffix(".zip"), "w") as z:
+            for f in source.rglob("*"):
+                if f.is_file():
+                    z.write(f, f.relative_to(source).as_posix())
+    with Snapshot(m5.with_suffix(".zip")) as a, Snapshot(m6.with_suffix(".zip")) as b:
+        assert select_episodes(a, b, ep + "/0002") == [selected]
+        zipped = compile_episode(a, b, selected, tmp_path / "zip-output")
+        assert zipped == result
+
+
+def test_selection_rejects_ambiguous_and_unmatched_manifests(tmp_path):
+    ep = "12345678-1234-4321-aaaa-123456789abc"
+    m5, m6 = _fixture(tmp_path, ep, 2)
+    _fixture(tmp_path, ep, 3)
+    with Snapshot(m5) as a, Snapshot(m6) as b:
+        assert [s.revision for s in select_episodes(a, b)] == [2, 3]
+        with pytest.raises(VideoFailed, match="Ambiguous"):
+            select_episodes(a, b, ep)
+        with pytest.raises(VideoFailed, match="Invalid episode UUID"):
+            select_episodes(a, b, "../bad")
+    next((m5 / f"artifacts/{ep}/revisions/0002").rglob("audio_timeline.json")).unlink()
+    with Snapshot(m5) as a, Snapshot(m6) as b:
+        with pytest.raises(VideoFailed, match="manifest mismatch"):
+            select_episodes(a, b)
+        assert select_episodes(a, b, ep + "/3")[0].revision == 3
+
+
+def test_manifest_revision_not_trusted_from_body(tmp_path):
+    ep = "12345678-1234-4321-aaaa-123456789abc"
+    m5, m6 = _fixture(tmp_path, ep, 2)
+    source = next(m6.rglob("visual_context.json"))
+    obj = json.loads(source.read_text())
+    obj["source"]["revision"] = 1
+    source.write_text(json.dumps(obj))
+    with Snapshot(m5) as a, Snapshot(m6) as b, pytest.raises(VideoFailed, match="Pinned"):
+        compile_episode(a, b, ep + "/2", tmp_path / "out")
+
+
+def ordinary_m6_fixture(m6: Path) -> None:
+    report_path = next(m6.rglob("visual_report.json"))
+    report = json.loads(report_path.read_text())
+    report["cinematic_refine"] = False
+    report_path.write_text(json.dumps(report))
+    path = next(m6.rglob("shot_visual_manifest.json"))
+    envelope = json.loads(path.read_text())
+    approved = json.loads(next(m6.rglob("storyboard.json")).read_text())["shots"]
+    envelope["shots"] = [
+        {**sh, "asset_sha256": cue["asset_sha256"], "asset_status": cue["asset_status"]}
+        for sh, cue in zip(approved, envelope.pop("visual_cues"), strict=True)
+    ]
+    envelope.pop("technical_handoff_ready")
+    envelope["timing_kind"] = "measured"
+    path.write_text(json.dumps(envelope))
+    next(m6.rglob("cinematic_sequence_manifest.json")).unlink()
+
+
+def test_ordinary_m6_requires_explicit_noncinematic_flag(tmp_path):
+    m5, m6 = _fixture(tmp_path)
+    ordinary_m6_fixture(m6)
+    with Snapshot(m5) as a, Snapshot(m6) as b:
+        plan = compile_episode(a, b, "gita", tmp_path / "out")
+    assert plan["duration_frames"] == 60
+    assert plan["cues"][0]["end_frame"] == 30
+    assert plan["cues"][1]["verse_group"] == 0
+    assert any("noncinematic_M6" in w.get("reason", "") for w in plan["quality_warnings"])
+    report_path = next(m6.rglob("visual_report.json"))
+    report = json.loads(report_path.read_text())
+    report["cinematic_refine"] = True
+    report_path.write_text(json.dumps(report))
+    with Snapshot(m5) as a, Snapshot(m6) as b, pytest.raises(VideoFailed):
+        compile_episode(a, b, "gita", tmp_path / "blocked")

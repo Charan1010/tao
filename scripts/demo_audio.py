@@ -34,6 +34,10 @@ from backend.providers.azure_speech import (  # noqa: E402
     FakeSpeechSynthesizer,
 )
 from backend.providers.llm_factory import LlmNotConfigured, build_language_model  # noqa: E402
+from backend.storage.episode_selection import (  # noqa: E402
+    legacy_episode_alias,
+    select_episode_rows,
+)
 from backend.storage.interface import sha256_hex  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
 
@@ -144,9 +148,7 @@ def _load_artifact_snapshot(
                 "Missing required file(s) in M3 attempt directory "
                 f"{script_attempt_dir}: {', '.join(missing)}"
             )
-    family = _classify_family(storyboard_context)
-    if family == "unknown":
-        family = _classify_family_from_script(_read_json(script_attempt_dir / "script.json"))
+    family = legacy_episode_alias(episode_id) or "unknown"
     return {
         "family": family,
         "episode_id": episode_id,
@@ -166,22 +168,10 @@ def _load_artifact_snapshot(
 
 
 def _select_rows(rows: list[dict[str, Any]], episode_selection: str) -> list[dict[str, Any]]:
-    if episode_selection == "all":
-        return rows
-    need = {"gita", "katha"} if episode_selection == "both" else {episode_selection}
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        grouped.setdefault(str(row.get("family") or "unknown"), []).append(row)
-    missing = [family for family in need if not grouped.get(family)]
-    if missing:
-        raise SystemExit(
-            "Missing requested episode families: "
-            f"{', '.join(sorted(missing))}; available={sorted(grouped)}"
-        )
-    ambiguous = [family for family in need if len(grouped.get(family, [])) > 1]
-    if ambiguous:
-        raise SystemExit("Ambiguous episode family selection: " + ", ".join(sorted(ambiguous)))
-    return [grouped[row][0] for row in ("gita", "katha") if row in need]
+    try:
+        return select_episode_rows(rows, episode_selection)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _discover_storyboard_attempts(artifact_dir: Path) -> list[Path]:
@@ -485,8 +475,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--episode-selection",
-        choices=["gita", "katha", "both", "all"],
-        default="both",
+        default="all",
+        help="all, UUID[/revision], or legacy both/gita/katha",
     )
     parser.add_argument(
         "--director-mode",

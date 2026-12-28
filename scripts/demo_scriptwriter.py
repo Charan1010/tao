@@ -26,6 +26,12 @@ from backend.agents.scriptwriter import (  # noqa: E402
 from backend.core.config import LlmProvider, get_settings  # noqa: E402
 from backend.providers.azure_llm import LanguageModel, ScriptedLanguageModel, scripted_json  # noqa: E402
 from backend.providers.llm_factory import build_language_model  # noqa: E402
+from backend.storage.episode_selection import (  # noqa: E402
+    canonical_episode_id,
+    legacy_episode_alias,
+    revision_number,
+    select_episode_rows,
+)
 from backend.storage.interface import put_json, revision_key  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
 
@@ -280,26 +286,6 @@ def _read_index_entries(index_path: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def _classify_episode(entry: dict[str, Any], evidence_doc: dict[str, Any]) -> str:
-    probe = " ".join(
-        [
-            str(entry.get("question") or ""),
-            str(evidence_doc.get("question") or ""),
-            str((evidence_doc.get("scriptwriter_handoff") or {}).get("topic") or ""),
-        ]
-    ).lower()
-    loci = [str(row.get("locus") or "") for row in (evidence_doc.get("evidence") or [])]
-    if "gita" in probe or any(locus.startswith("bg:") for locus in loci):
-        return "gita"
-    if (
-        "katha" in probe
-        or "upanishad" in probe
-        or any(locus.startswith("up:katha.") for locus in loci)
-    ):
-        return "katha"
-    return "unknown"
-
-
 def _episode_id_from_revision_dir(revision_dir: Path) -> str:
     parts = list(revision_dir.parts)
     if "artifacts" not in parts or "revisions" not in parts:
@@ -369,64 +355,57 @@ def _resolve_workloads_from_index(
 ]:
     entries = _read_index_entries(index_path)
     base_dir = index_path.parent
-    selected: dict[str, tuple[dict[str, Any], Path, str]] = {}
-    need = {"gita", "katha"} if episode_selection == "both" else {episode_selection}
-
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
     for entry in reversed(entries):
         rel = str(entry.get("path") or "").strip()
         if not rel:
             continue
+        # Only canonical revision paths from the downloaded artifact index.
+        parts = Path(rel).parts
+        if (
+            len(parts) != 4
+            or parts[0] != "artifacts"
+            or parts[2] != "revisions"
+            or len(parts[3]) != 4
+        ):
+            raise SystemExit(f"Invalid research revision path in M2 index: {rel}")
+        try:
+            episode_id = canonical_episode_id(parts[1])
+            revision = revision_number(parts[3])
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         revision_dir = (base_dir / rel).resolve()
-        loaded = _load_revision_input(revision_dir, evidence_rel, receipts_index_rel)
+        if not revision_dir.is_relative_to(base_dir.resolve()):
+            raise SystemExit("M2 revision path escapes artifact root")
+        if entry.get("episode_id") and str(entry["episode_id"]) != episode_id:
+            raise SystemExit("Episode ID mismatch in index entry vs path")
+        # The index is append-only; duplicate references to the same immutable
+        # revision are not new episodes. Retain the latest index row.
+        identity = (episode_id, revision)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rows.append({"episode_id": episode_id, "revision": revision, "revision_dir": revision_dir})
+    try:
+        selected = select_episode_rows(rows, episode_selection)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    workloads = []
+    for row in selected:
+        loaded = _load_revision_input(row["revision_dir"], evidence_rel, receipts_index_rel)
         evidence = loaded["evidence"]
-        entry_episode_id = str(entry.get("episode_id") or "").strip()
-        if entry_episode_id and entry_episode_id != loaded["metadata"]["episode_id"]:
-            raise SystemExit(
-                f"Episode ID mismatch in index entry vs path: {entry_episode_id} vs "
-                f"{loaded['metadata']['episode_id']}"
-            )
-        family = _classify_episode(entry, evidence)
-        if episode_selection != "all" and family not in need:
-            continue
-        if family in selected:
-            continue
+        embedded_episode = str(evidence.get("episode_id") or "").strip()
+        if embedded_episode and embedded_episode != row["episode_id"]:
+            raise SystemExit("Episode ID mismatch in M2 evidence vs path")
+        family = legacy_episode_alias(row["episode_id"])
         validated_source_run = _validate_source_run(
             expected_source_run=expected_source_run,
             embedded_source_run=str(evidence.get("source_run") or ""),
             family=family,
         )
-        selected[family] = (entry, revision_dir, validated_source_run)
-        if episode_selection != "all" and need.issubset(selected.keys()):
-            break
-
-    if episode_selection != "all":
-        missing = sorted(need - set(selected.keys()))
-        if missing:
-            raise SystemExit(
-                f"Requested episode selection {episode_selection} but missing: {', '.join(missing)}"
-            )
-    if not selected:
-        raise SystemExit("No matching M2 episodes found in index.jsonl")
-
-    workloads: list[
-        tuple[str | None, dict[str, Any], dict[str, Any] | None, dict[str, bytes], dict[str, Any]]
-    ] = []
-    for family in ("gita", "katha", "unknown"):
-        row = selected.get(family)
-        if row is None:
-            continue
-        _, revision_dir, validated_source_run = row
-        loaded = _load_revision_input(revision_dir, evidence_rel, receipts_index_rel)
         loaded["metadata"]["source_run"] = validated_source_run
-        workloads.append(
-            (
-                family if family in {"gita", "katha"} else None,
-                loaded["evidence"],
-                loaded["index"],
-                loaded["blobs"],
-                loaded["metadata"],
-            )
-        )
+        workloads.append((family, evidence, loaded["index"], loaded["blobs"], loaded["metadata"]))
     return workloads
 
 
@@ -584,8 +563,6 @@ async def run(args: argparse.Namespace) -> int:
     out_dir = args.out.resolve()
     llm: LanguageModel | None = None
     run_mode = "offline-scripted" if args.llm == "scripted" else "live-provider"
-    if args.llm != "scripted":
-        llm = _configure_model(args.llm, args.model, args.authorize_paid_calls)
 
     workloads: list[
         tuple[
@@ -644,6 +621,8 @@ async def run(args: argparse.Namespace) -> int:
 
     code = 0
     for fixture_name, evidence_payload, index_doc, blobs, source_metadata in workloads:
+        if args.llm != "scripted":
+            llm = _configure_model(args.llm, args.model, args.authorize_paid_calls)
         rc = await run_one(
             fixture_name=fixture_name,
             evidence_payload=evidence_payload,
@@ -682,13 +661,12 @@ def main() -> int:
         "--research-index",
         type=Path,
         default=None,
-        help="optional runs/index.jsonl to resolve one or both episodes from real M2 artifacts",
+        help="optional runs/index.jsonl to resolve actual M2 episode/revision identities",
     )
     parser.add_argument(
         "--episode-selection",
-        choices=["both", "gita", "katha", "all"],
-        default="both",
-        help="which episodes to select when using --research-index",
+        default="all",
+        help="all, UUID[/revision], or legacy both/gita/katha (M2 index input)",
     )
     parser.add_argument(
         "--m2-run-id",
