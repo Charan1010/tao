@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from backend.agents.audio import prepare_audio_context
@@ -80,13 +80,25 @@ def prepare_visual_context(
     m4_run_id: str,
     m5_run_id: str | None = None,
     fixture: bool = False,
+    source_id_kind: Literal["github_actions", "application"] = "github_actions",
 ) -> VisualContext:
     UUID(episode_id)
-    if revision < 1 or not all(str(x).isdigit() for x in (m2_run_id, m3_run_id, m4_run_id)):
-        raise VisualFailed("Explicit episode/revision and numeric source run IDs required")
+
+    def valid_run_id(value: str) -> bool:
+        if source_id_kind == "github_actions":
+            return str(value).isdigit()
+        if source_id_kind != "application":
+            return False
+        try:
+            return str(UUID(value)) == value
+        except (ValueError, TypeError, AttributeError):
+            return False
+
+    if revision < 1 or not all(valid_run_id(x) for x in (m2_run_id, m3_run_id, m4_run_id)):
+        raise VisualFailed("Explicit episode/revision and valid source run IDs required")
     if bool(m5_run_id) != all(name in files for name in M5_FILES):
         raise VisualFailed("Optional M5 requires both direction and timeline plus pinned run ID")
-    if m5_run_id and not m5_run_id.isdigit():
+    if m5_run_id and not valid_run_id(m5_run_id):
         raise VisualFailed("Invalid M5 run ID")
     required = (*M2_FILES, *M3_FILES, *M4_FILES)
     if any(name not in files for name in required):
@@ -104,6 +116,11 @@ def prepare_visual_context(
     if str(prov.get("source_run", "")).rstrip("/").split("/")[-1] != m2_run_id:
         raise VisualFailed("M2 run does not match M3 provenance")
     source = bc.get("source") or {}
+    if source_id_kind == "application" and (
+        source.get("source_id_kind") != "application"
+        or source.get("approved_script_sha256") != hashes["script.json"]
+    ):
+        raise VisualFailed("Application source does not identify the exact approved script")
     if (
         source.get("m3_episode_id") != episode_id
         or source.get("m3_revision") != revision
@@ -260,6 +277,7 @@ def prepare_visual_context(
             "m3_run_id": m3_run_id,
             "m4_run_id": m4_run_id,
             "m5_run_id": m5_run_id,
+            **({"source_id_kind": "application"} if source_id_kind == "application" else {}),
             "fixture": fixture,
             "sha256": hashes,
         },

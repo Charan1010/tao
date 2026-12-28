@@ -61,7 +61,8 @@ class EpisodeInput(StrictModel):
     question: str = Field(min_length=3, max_length=300)
     target_seconds: int = Field(default=90, ge=15, le=180)
     visual_style: Literal[0, 1, 2, 3] = 2
-    preview_scale: Literal[0.5, 1.0] = 0.5
+    preview_scale: Literal[0.25, 0.5, 1.0] = 0.5
+    max_images: int = Field(default=17, ge=1, le=60)
     mode: Literal["demo", "live"] = "demo"
     draft_paid_authorized: bool = False
 
@@ -76,6 +77,8 @@ class EpisodeInput(StrictModel):
     def _paid_mode(self) -> EpisodeInput:
         if self.draft_paid_authorized != (self.mode == "live"):
             raise ValueError("Live draft requires explicit paid authorization; demo is free")
+        if self.mode == "live" and self.preview_scale == 0.25:
+            raise ValueError("Quarter-resolution is for explicitly labelled demo only")
         return self
 
 

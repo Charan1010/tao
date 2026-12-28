@@ -134,6 +134,7 @@ def verify_video(out: Path, plan: dict, scale: float) -> dict:
         "decoded_silent_codec_padding_seconds": padding / plan["sample_rate_hz"],
         "decoded_padding_rms_dbfs": round(tail_db, 2),
         "audio_sync": sync,
+        **({"demo": True} if plan.get("demo") is True else {}),
         "sha256": digest(media.read_bytes()),
         "scale": scale,
         "editor": plan["editor"],

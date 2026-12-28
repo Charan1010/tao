@@ -51,6 +51,33 @@ _SETTING = {
         "are made later, not in the artwork. Never force a hermitage or manuscript into a "
         "different scene."
     ),
+    "vedic": (
+        "Use the actual verified Vedic passage and approved scene for context. Natural "
+        "landscape, ritual or hymnic imagery only when supported; avoid assigning later "
+        "epic characters, exact dates or speculative ritual details."
+    ),
+    "yoga": (
+        "Convey the approved Yoga Sūtra concept through grounded practice, reflection or "
+        "ordinary life as appropriate. Avoid substituting a different scripture's scene, "
+        "deity or claim about historical practice."
+    ),
+    "epic_other": (
+        "Use the particular approved epic narrative or ordinary-life metaphor. Do not "
+        "reuse Krishna and Arjuna imagery, attribute unsupported identities, or make "
+        "visual staging a historical assertion."
+    ),
+    "shakta": (
+        "Use respectful imagery of the actual approved Śākta scene, source-supported "
+        "characters and symbols only; do not invent deity iconography or conflate texts."
+    ),
+    "nondual_dialogue": (
+        "Follow the actual non-dual passage and scene, with suitable reflective or "
+        "dialogic imagery; avoid inventing teachers, historical eras or settings."
+    ),
+    "trika": (
+        "Select source-appropriate reflective visual motifs from the approved Trika "
+        "context; do not treat abstract concepts as literal historical scenes."
+    ),
     "generic_or_mixed": (
         "Select a setting from the approved story and evidence for each scene; do not assume "
         "a single era, region, tradition or named character. Use grounded, culturally respectful "
@@ -77,7 +104,24 @@ def setting_category(context: VisualContext) -> str:
         if not isinstance(locus, str) or ":" not in locus:
             continue
         prefix = locus.split(":", 1)[0].lower()
-        categories.add({"bg": "epic_gita", "up": "upanishadic"}.get(prefix, "generic_or_mixed"))
+        # Reviewed locus prefixes from the live canon inventory. This is optional art
+        # guidance, never workflow identity/routing. Unknown/mixed always fall back.
+        categories.add(
+            {
+                "bg": "epic_gita",
+                "up": "upanishadic",
+                "rv": "vedic",
+                "av": "vedic",
+                "yv": "vedic",
+                "ys": "yoga",
+                "mbh": "epic_other",
+                "vr": "epic_other",
+                "vr-ce": "epic_other",
+                "dm": "shakta",
+                "ag": "nondual_dialogue",
+                "ks": "trika",
+            }.get(prefix, "generic_or_mixed")
+        )
     return next(iter(categories)) if len(categories) == 1 else "generic_or_mixed"
 
 

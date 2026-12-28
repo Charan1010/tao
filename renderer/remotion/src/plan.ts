@@ -33,7 +33,7 @@ export type RenderPlan = {
   duration_frames: number; audio: {path: string; sha256: string}; cues: Cue[];
   verse_groups: Verse[]; captions: Page[]; publication_blocked: boolean;
   technical_handoff_ready: boolean; quality_warnings: unknown[]; editor: string;
-  motion_mode: string;
+  motion_mode: string; demo?: boolean;
 };
 export const safeMedia = (path: string) => /^media\/(?:narration\.wav|[AI]\d+\.(?:png|jpg))$/.test(path);
 const within = (n: number, lo: number, hi: number) => Number.isFinite(n) && n>=lo && n<=hi;
