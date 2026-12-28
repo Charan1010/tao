@@ -158,6 +158,19 @@ jobs:
           path: runs/studio-screenshots
           if-no-files-found: ignore
 
+  container-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the three non-root images (no registry push)
+        run: |
+          for role in api draft produce; do
+            docker build --target "$role" --tag "tao-ci-$role" .
+          done
+      - name: Verify actual handoff across independent containers (unbilled replay)
+        run: bash scripts/check_container_images.sh tao-ci
+
   mcp-smoke:
     # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.
     # Informational only: a third-party outage must not block merges.
