@@ -67,6 +67,9 @@ PROMPT_VERSION = "tao-m5-dragon-omni-v1"
 PROMPT_PATH = (
     Path(__file__).resolve().parents[2] / "docs/Tao_M5/10_Dragon_Omni_Voice_Director_Prompt.md"
 )
+FREEFORM_ACTOR_PROMPT_PATH = (
+    Path(__file__).resolve().parents[2] / "docs/Tao_M5/11_Omni_Freeform_Voice_Actor_Prompt.md"
+)
 
 
 def resolve_voice(model: str, voice: str | None) -> str:
@@ -353,8 +356,9 @@ def apply_draft(
 async def direct_omni(
     context: AudioContext, base: AudioDirection, llm: LanguageModel
 ) -> LlmDirectionResult:
-    prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
     cap = capabilities(context.voice)
+    prompt_path = FREEFORM_ACTOR_PROMPT_PATH if cap["natural_language_style"] else PROMPT_PATH
+    prompt = prompt_path.read_text(encoding="utf-8").strip()
     prompt_version = PROMPT_VERSION
     schema_name = "m5_omni_direction" if cap["natural_language_style"] else "m5_indian_omni_enum"
     if not cap["natural_language_style"]:
@@ -369,6 +373,8 @@ async def direct_omni(
             "Use the reason field to explain the performance choice.",
         )
         prompt_version += "-indian-enum-v2"
+    else:
+        prompt_version += "-freeform-actor-v1"
     prompt_version += "-fixed-ids-v3"
     shot_ids = [shot.shot_id for shot in context.shots]
     span_ids = [span.span_id for span in base.performance_spans]
@@ -399,6 +405,30 @@ async def direct_omni(
         "required_shot_ids": shot_ids,
         "required_span_ids": span_ids,
     }
+    if cap["natural_language_style"]:
+        # Preserve the shared M2/M3/M4 payload and add only performance-relevant
+        # joins already present in the validated source context. No new creative
+        # text or unsupported pronunciation/SSML controls are assembled in Python.
+        spans_by_shot: dict[str, list[str]] = {}
+        for span in base.performance_spans:
+            spans_by_shot.setdefault(span.shot_id, []).append(span.span_id)
+        payload["actor_context"] = {
+            "performance_detail": context.performance_detail,
+            "voice_locale": cap["locale"],
+            "shot_sequence": [
+                {
+                    "shot_id": shot.shot_id,
+                    "beat_id": shot.beat_id,
+                    "unit_ids": shot.unit_ids,
+                    "span_ids": spans_by_shot.get(shot.shot_id, []),
+                    "speech_seconds_estimate": shot.speech_seconds_estimate,
+                    "previous_shot_id": shot_ids[index - 1] if index else None,
+                    "next_shot_id": shot_ids[index + 1] if index + 1 < len(shot_ids) else None,
+                }
+                for index, shot in enumerate(context.shots)
+            ],
+            "planned_atmosphere_context_only": context.future_soundscape,
+        }
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": prompt},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
