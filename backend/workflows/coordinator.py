@@ -73,6 +73,7 @@ def _replay_allowed(state: EpisodeState, manifest: StageManifest, claim_id: UUID
         RunPhase.CLAIMED,
         RunPhase.SUCCEEDED,
         RunPhase.NEEDS_REVIEW,
+        RunPhase.FAILED,
     }:
         raise StateConflict("Only the owning execution can replay a committed checkpoint")
 
@@ -218,6 +219,7 @@ class WorkflowCoordinator:
             manifest.episode_id != state.episode_id
             or manifest.revision != state.revision
             or manifest.stage != stage
+            or manifest.status != "ready"
             or manifest.key != p.key
             or manifest.inputs != upstream
             or manifest.run_id not in state.runs
@@ -247,6 +249,26 @@ class WorkflowCoordinator:
             or manifest.run_id != state.active_run_id
         ):
             raise StateConflict("Review manifest provenance mismatch")
+        return manifest
+
+    async def read_failure_manifest(self, state: EpisodeState) -> StageManifest:
+        p = state.failure_manifest
+        if p is None or state.status != S.FAILED:
+            raise StateConflict("No committed failure diagnostic")
+        raw = await self.artifacts.get_bytes(p.key)
+        if len(raw) != p.size or sha256_hex(raw) != p.sha256:
+            raise StateConflict("Failure manifest hash mismatch")
+        manifest = StageManifest.model_validate_json(raw)
+        if (
+            manifest.episode_id != state.episode_id
+            or manifest.revision != state.revision
+            or manifest.status != "failed"
+            or manifest.stage != state.next_stage
+            or manifest.inputs != state.stage_manifests
+            or manifest.key != p.key
+            or manifest.run_id != state.active_run_id
+        ):
+            raise StateConflict("Failure manifest provenance mismatch")
         return manifest
 
     async def assert_stage_owner(
@@ -289,11 +311,11 @@ class WorkflowCoordinator:
         manifest = StageManifest.model_validate(manifest.model_dump())
         initial = (await self.state.read(manifest.episode_id)).state
         # Recheck before storage I/O, and again inside final transaction.
-        prior = (
-            initial.review_manifest
-            if manifest.status == "needs_review"
-            else initial.stage_manifests.get(manifest.stage)
-        )
+        prior = {
+            "needs_review": initial.review_manifest,
+            "failed": initial.failure_manifest,
+            "ready": initial.stage_manifests.get(manifest.stage),
+        }[manifest.status]
         if prior is not None:
             # Idempotent checkpoint retry only by the still-active claimed execution.
             _replay_allowed(initial, manifest, claim_id)
@@ -323,11 +345,18 @@ class WorkflowCoordinator:
             if (
                 state.stage_manifests.get(manifest.stage) == pointer
                 or state.review_manifest == pointer
+                or state.failure_manifest == pointer
             ):
                 _replay_allowed(state, manifest, claim_id)
                 return
             run = _claimed(state, manifest.revision, manifest.run_id, claim_id)
             self._stage_guard(state, manifest, claim_id)
+            if manifest.status == "failed":
+                _transition(state, S.FAILED)
+                state.failure_manifest = pointer
+                state.safe_error = manifest.failure_reason
+                run.phase = RunPhase.FAILED
+                return
             if manifest.status == "needs_review":
                 _transition(state, S.NEEDS_REVIEW)
                 state.review_manifest = pointer

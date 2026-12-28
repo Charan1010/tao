@@ -1415,11 +1415,37 @@ async def run_audio_pipeline(
         raise AudioFailed(str(exc)) from exc
     omni = speech_model == OMNI_MODEL
     script_json_bytes = await asyncio.to_thread(script_json_path.read_bytes)
-    script_context = _read_json(script_context_path)
-    script_report = _read_json(script_report_path)
-    storyboard_context = _read_json(storyboard_context_path)
-    storyboard = _read_json(storyboard_json_path)
-    storyboard_report = _read_json(storyboard_report_path)
+    (
+        script_context,
+        script_report,
+        storyboard_context,
+        storyboard,
+        storyboard_report,
+    ) = await asyncio.gather(
+        *(
+            asyncio.to_thread(_read_json, path)
+            for path in (
+                script_context_path,
+                script_report_path,
+                storyboard_context_path,
+                storyboard_json_path,
+                storyboard_report_path,
+            )
+        )
+    )
+    source_hashes = await asyncio.gather(
+        *(
+            asyncio.to_thread(_sha256_file, path)
+            for path in (
+                script_json_path,
+                script_context_path,
+                script_report_path,
+                storyboard_json_path,
+                storyboard_context_path,
+                storyboard_report_path,
+            )
+        )
+    )
     context = prepare_audio_context(
         script_json_bytes=script_json_bytes,
         script_context=script_context,
@@ -1440,13 +1466,13 @@ async def run_audio_pipeline(
         locale=capabilities(normalized_voice)["locale"] if omni else DEFAULT_LOCALE,
         voice_capabilities=capabilities(normalized_voice) if omni else None,
         source_file_hashes={
-            "script_json_sha256": _sha256_file(script_json_path),
-            "script_context_sha256": _sha256_file(script_context_path),
-            "script_report_sha256": _sha256_file(script_report_path),
-            "storyboard_json_sha256": _sha256_file(storyboard_json_path),
-            "storyboard_context_sha256": _sha256_file(storyboard_context_path),
-            "storyboard_report_sha256": _sha256_file(storyboard_report_path),
-            "storyboard_sha256": _sha256_file(storyboard_json_path),
+            "script_json_sha256": source_hashes[0],
+            "script_context_sha256": source_hashes[1],
+            "script_report_sha256": source_hashes[2],
+            "storyboard_json_sha256": source_hashes[3],
+            "storyboard_context_sha256": source_hashes[4],
+            "storyboard_report_sha256": source_hashes[5],
+            "storyboard_sha256": source_hashes[3],
         },
     )
     context = AudioContext.model_validate(
