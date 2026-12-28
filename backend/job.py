@@ -15,9 +15,10 @@ import os
 import sys
 import uuid
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
-from backend.core.config import StorageKind, StudioMode, get_settings
+from backend.core.config import Settings, StorageKind, StudioMode, get_settings
 from backend.core.logs import configure_logging, log_context
 from backend.core.models import EpisodeStatus, JobMode
 from backend.storage.local import LocalArtifactStore
@@ -95,9 +96,6 @@ async def job_main(
     produce_runtime: ProductionRuntime | None = None,
 ) -> int:
     settings = get_settings()
-    if settings.studio_storage != StorageKind.LOCAL:
-        log.error("Azure state/artifact adapters are not implemented yet")
-        return EXIT_CONFIG
     if run.demo_replay and settings.studio_mode != StudioMode.DEMO:
         log.error("Offline replay is unavailable in live mode")
         return EXIT_CONFIG
@@ -105,8 +103,34 @@ async def job_main(
     if injected is None and settings.studio_mode == StudioMode.DEMO and not run.demo_replay:
         log.error("Demo job requires an explicit offline replay runtime")
         return EXIT_CONFIG
-    store = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
-    coordinator = WorkflowCoordinator(store, LocalArtifactStore(settings.studio_data_dir))
+    async with AsyncExitStack() as stack:
+        if settings.studio_storage == StorageKind.AZURE:
+            from backend.storage.azure_runtime import azure_storage_runtime
+
+            azure = await stack.enter_async_context(azure_storage_runtime(settings))
+            coordinator = azure.coordinator
+        else:
+            store = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
+            coordinator = WorkflowCoordinator(store, LocalArtifactStore(settings.studio_data_dir))
+        return await _execute(
+            run,
+            settings,
+            coordinator,
+            runtime=runtime,
+            produce_runtime=produce_runtime,
+            injected=injected,
+        )
+
+
+async def _execute(
+    run: RunArgs,
+    settings: Settings,
+    coordinator: WorkflowCoordinator,
+    *,
+    runtime: DraftRuntime | None,
+    produce_runtime: ProductionRuntime | None,
+    injected: DraftRuntime | ProductionRuntime | None,
+) -> int:
     if run.demo_replay:
         from backend.workflows.offline_replay import (
             corpus_for_question,
@@ -114,7 +138,7 @@ async def job_main(
             production_replay,
         )
 
-        state = (await store.read(uuid.UUID(run.episode_id))).state
+        state = (await coordinator.state.read(uuid.UUID(run.episode_id))).state
         if state.input.mode != "demo" or injected is not None:
             log.error("Conflicting offline replay mode")
             return EXIT_CONFIG
