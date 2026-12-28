@@ -207,3 +207,17 @@ The user's approval and explicit paid opt-in remain required for live
 production. The local Azurite integration is opt-in and never uses cloud
 credentials: `TAO_TEST_AZURITE=1 uv run pytest tests/test_azure_storage.py`
 with Azurite 3.38.0 listening on loopback ports 10000 and 10002.
+
+Build the three local container targets (no registry push):
+
+```bash
+for role in api draft produce; do
+  docker build --target "$role" --tag "tao-ci-$role" .
+done
+bash scripts/check_container_images.sh tao-ci
+```
+
+The test runs actual independent draft and produce containers, then verifies
+the final private reel through the lean API image. Its local volume and silent
+demo audio are test fixtures only. Production uses managed Azure storage and
+Azure Jobs.
