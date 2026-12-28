@@ -193,3 +193,29 @@ def test_environment_blank_defaults_and_endpoint_validation(monkeypatch):
     ):
         with pytest.raises(ValueError):
             deploy.https_url(url, suffixes=(".azure.com",))
+
+
+def test_job_dispatch_assignments_required_before_enable(monkeypatch):
+    subscription = "00000000-0000-0000-0000-000000000000"
+    rg = "tao-rg"
+    principal = OWNER
+    role_id = f"/subscriptions/{subscription}/providers/Microsoft.Authorization/roleDefinitions/r"
+    boot = {"dispatchRoleId": role_id}
+    params = {"prefix": "tao"}
+    missing = False
+
+    def az(*args, **kwargs):
+        if args[:2] == ("identity", "show"):
+            return principal
+        if args[:3] == ("role", "assignment", "list"):
+            scope = args[args.index("--scope") + 1]
+            if missing and scope.endswith("produce"):
+                return []
+            return [{"principalId": principal, "roleDefinitionId": role_id, "scope": scope}]
+        pytest.fail("Unexpected Azure operation")
+
+    monkeypatch.setattr(deploy, "az", az)
+    deploy.assert_job_dispatch_roles(subscription, rg, boot, params)
+    missing = True
+    with pytest.raises(SystemExit):
+        deploy.assert_job_dispatch_roles(subscription, rg, boot, params)

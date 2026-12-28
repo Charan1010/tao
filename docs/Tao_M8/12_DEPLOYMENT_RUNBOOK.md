@@ -5,15 +5,12 @@ compiled and tested offline. No live Azure resources are provisioned by this
 work. The manual deployment workflow is prepared but must not be dispatched
 until Charan approves the subscription, region, cost and identity choices.
 
-## 1. Review and merge the stack
+## 1. Review the exact main commit and CI
 
-Review the pull requests in dependency order (#62 onward). Use merge commits
-to retain their exact parent history; after merging one, retarget the next to
-`main` if GitHub has not already done so. Do not delete a base branch before
-its dependent PR is retargeted. If using squash/rebase, first inspect and
-repair the remaining stack with the new base; don't merge duplicate changes.
-The deployment runner checks the exact **main** commit passed the five main
-CI jobs including actual container replay and Bicep compilation.
+The M8 recovery landed as individually reviewed PRs on main. Never merge the
+superseded stack. New code and infrastructure changes use separate reviewed
+pull requests targeting main directly. The deployment runner checks the exact
+main commit passed the five main CI jobs including container replay and Bicep.
 
 ## 2. Choose the deployment and verify cost (before any Azure write)
 
@@ -53,7 +50,8 @@ deployment. Ensure approval is explicit before any real generation.
    Do not rotate or expose existing GitHub secrets just to perform this setup.
 3. Create a distinct **deployment** service principal (or managed identity)
    with a GitHub OIDC federated credential. Scope trust to
-   `repo:Charan1010/tao:environment:tao-azure-deploy`, audience
+   the exact GitHub signed subject for `tao-azure-deploy` (including immutable
+   owner/repository IDs if present in the real token), audience
    `api://AzureADTokenExchange`. Configure a GitHub environment named
    **tao-azure-deploy**, restrict deployment branches to main, require owner
    review, and prevent unreviewed deployment. If the GitHub plan cannot enforce
@@ -151,6 +149,18 @@ the actual ACA FQDN against that value. Sign in as the one authorized owner
 in your browser. A successful platform login should reach the intentional
 studio-locked response (HTTP 503) rather than permit any episode operation.
 Do not unlock until the owner confirms this step.
+
+First-time job dispatch permissions: Contributor cannot assign Azure roles.
+The routine release template leaves `assignJobDispatchRoles=false`. After
+the initial locked release creates the two jobs, an owner must grant the API
+managed identity the custom bootstrap dispatch role on the **exact two job
+resource IDs**, not on the whole resource group. Retrieve the role ID from
+the bootstrap deployment output, and principal ID from `tao-api-mi`.
+Check existing assignments first; create only missing exact-scope assignments.
+Alternatively, an owner-run first locked template deployment may explicitly
+set `assignJobDispatchRoles=true` after plan review. Later Contributor
+releases must leave it false. The enable action refuses to unlock until both
+job-level assignments are verified. No elevated deployment identity is needed.
 
 The enable step reads platform auth configuration and checks exact issuer,
 app audience, owner allowlist and HTTPS. Plain and forged owner-shaped

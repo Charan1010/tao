@@ -73,6 +73,9 @@ def check(bootstrap: dict, studio: dict) -> None:
     assert ingress["allowInsecure"] is False and ingress["targetPort"] == 8000
     assert api["template"]["scale"]["maxReplicas"] == 1
     assert studio["parameters"]["enableStudio"]["defaultValue"] is False
+    assert studio["parameters"]["assignJobDispatchRoles"]["defaultValue"] is False
+    dispatch = one(studio, "Microsoft.Authorization/roleAssignments")
+    assert "assignJobDispatchRoles" in dispatch["condition"]
     assert studio["parameters"]["apiMinReplicas"]["defaultValue"] == 0
     api_secrets = api["configuration"]["secrets"]
     assert len(api_secrets) == 1 and api_secrets[0]["name"] == "entra-client-secret"
