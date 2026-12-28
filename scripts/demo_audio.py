@@ -269,6 +269,8 @@ async def _run_single(
     llm_kind: str,
     performance_detail: Literal["sentence", "phrase"] = "sentence",
     speech_model: str = "classic",
+    recitation_voice: str | None = None,
+    recitation_delivery: str = "solemn",
 ) -> dict[str, Any]:
     voice = _normalize_voice(voice)
     base = Path(row["base_dir"])
@@ -288,6 +290,17 @@ async def _run_single(
         if live
         else FakeSpeechSynthesizer(voice=voice)
     )
+    verse_synth = None
+    if recitation_voice:
+        verse_synth = (
+            AzureSpeechSynthesizer(
+                subscription_key=os.environ["AZURE_SPEECH_KEY"],
+                region=os.environ["AZURE_SPEECH_REGION"],
+                voice=recitation_voice,
+            )
+            if live
+            else FakeSpeechSynthesizer(voice=recitation_voice)
+        )
     started = time.perf_counter()
     run_metadata = {
         "source": row.get("source") or {},
@@ -316,6 +329,9 @@ async def _run_single(
             llm=llm_for_episode,
             performance_detail=performance_detail,
             speech_model=speech_model,
+            recitation_voice=recitation_voice,
+            recitation_delivery=recitation_delivery,
+            recitation_synthesizer=verse_synth,
         )
     except AudioFailed as exc:
         failure_keys = await persist_audio_failure(
@@ -396,6 +412,15 @@ async def main_async(args: argparse.Namespace) -> int:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     performance_detail = getattr(args, "performance_detail", "sentence")
+    recitation_voice = getattr(args, "recitation_voice", "") or None
+    if recitation_voice == "off":
+        recitation_voice = None
+    recitation_delivery = getattr(args, "recitation_delivery", "solemn")
+    if recitation_voice:
+        from backend.agents.verse_recitation import VERSE_VOICES
+
+        if speech_model != "dragon_omni" or recitation_voice not in VERSE_VOICES:
+            raise SystemExit("Recitation requires dragon_omni and a registered Hindi male voice")
     out_root = _resolve_path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     store = LocalArtifactStore(out_root)
@@ -423,12 +448,16 @@ async def main_async(args: argparse.Namespace) -> int:
                 llm_kind=args.llm,
                 performance_detail=performance_detail,
                 speech_model=speech_model,
+                recitation_voice=recitation_voice,
+                recitation_delivery=recitation_delivery,
             )
         )
     run_doc = {
         "run_id": f"m5-{int(time.time())}",
         "input_mode": args.input_mode,
         "speech_model": speech_model,
+        "recitation_voice": recitation_voice,
+        "recitation_delivery": recitation_delivery,
         "performance_detail": performance_detail,
         "voice": normalized_voice,
         "live": bool(args.live),
@@ -500,6 +529,14 @@ def _parser() -> argparse.ArgumentParser:
         default="",
     )
     parser.add_argument("--speech-model", choices=["classic", "dragon_omni"], default="classic")
+    parser.add_argument(
+        "--recitation-voice",
+        default="",
+        help="Optional native hi-IN male voice for exact displayed verse; blank disables.",
+    )
+    parser.add_argument(
+        "--recitation-delivery", choices=["natural", "solemn", "deeper"], default="solemn"
+    )
     parser.add_argument("--live", action="store_true", help="Use Azure Speech instead of fake.")
     parser.add_argument("--authorize-paid-calls", action="store_true")
     return parser

@@ -25,7 +25,7 @@ export type Verse = {
   id: number; locus: string; work: string; sanskrit: string; english: string;
   translator: string; translation_license: string; source_url: string;
   start_sample: number; end_sample: number;
-  read_window: {start_sample: number; end_sample: number; rms_dbfs: number} | null;
+  read_window: {start_sample: number; end_sample: number; rms_dbfs: number; kind?: "spoken_recitation"} | null;
 };
 export type RenderPlan = {
   schema_version: string; episode: string; episode_id: string; fps: number;

@@ -136,6 +136,8 @@ def _fixture(root: Path, ep: str = EPISODES["gita"], revision: int = 1) -> tuple
     (p / "source" / "audio_timeline.json").write_bytes((a / "audio_timeline.json").read_bytes())
     v = {
         "locus": "test:1",
+        "evidence_id": "E01",
+        "receipt_id": "R01",
         "work": "Test source",
         "original_text": "कर्म ।",
         "english_translation": "Test translation.",
@@ -380,3 +382,46 @@ def test_ordinary_m6_requires_explicit_noncinematic_flag(tmp_path):
     report_path.write_text(json.dumps(report))
     with Snapshot(m5) as a, Snapshot(m6) as b, pytest.raises(VideoFailed):
         compile_episode(a, b, "gita", tmp_path / "blocked")
+
+
+def test_spoken_verse_window_is_verified_not_silence_inferred(tmp_path):
+    ep = "12345678-1234-4321-aaaa-123456789abc"
+    m5, m6 = _fixture(tmp_path, ep, 2)
+    timeline_path = next(m5.rglob("audio_timeline.json"))
+    timeline = json.loads(timeline_path.read_text())
+    timeline["recitations"] = [
+        {
+            "locus": "test:1",
+            "text": "कर्म ।",
+            "locale": "hi-IN",
+            "evidence_id": "E01",
+            "receipt_id": "R01",
+            "synthetic": False,
+            "start_sample": 30000,
+            "end_sample": 40000,
+            "pcm_sha256": digest(b"\0" * 20000),
+        }
+    ]
+    t_src = next(m6.rglob("audio_timeline.json"))
+
+    def write():
+        timeline_path.write_text(json.dumps(timeline))
+        t_src.write_bytes(timeline_path.read_bytes())
+        for p in m6.rglob("*.json"):
+            obj = json.loads(p.read_text())
+            if not isinstance(obj, dict) or "source" not in obj:
+                continue
+            if "sha256" not in obj["source"]:
+                continue
+            obj["source"]["sha256"]["audio_timeline.json"] = digest(t_src.read_bytes())
+            p.write_text(json.dumps(obj))
+
+    write()
+    with Snapshot(m5) as a, Snapshot(m6) as b:
+        plan = compile_episode(a, b, ep + "/2", tmp_path / "out")
+    assert plan["verse_groups"][0]["read_window"]["kind"] == "spoken_recitation"
+    assert plan["verse_groups"][0]["read_window"]["start_sample"] == 30000
+    timeline["recitations"][0]["text"] += "wrong"
+    write()
+    with Snapshot(m5) as a, Snapshot(m6) as b, pytest.raises(VideoFailed, match="differs"):
+        compile_episode(a, b, ep + "/2", tmp_path / "bad")

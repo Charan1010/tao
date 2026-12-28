@@ -31,6 +31,27 @@ on:
         description: "Optional exact voice; Indian Omni example: en-in-neerja:DragonHDOmniLatestNeural"
         required: false
         default: ""
+      recitation_voice:
+        description: "Optional spoken Sanskrit proxy voice (off=legacy; hi-IN-MadhurNeural recommended; Dragon Omni narration only)"
+        required: false
+        default: "off"
+        type: choice
+        options:
+          - "off"
+          - hi-IN-MadhurNeural
+          - hi-IN-ArjunNeural
+          - hi-IN-AaravNeural
+          - hi-IN-KunalNeural
+          - hi-IN-RehaanNeural
+      recitation_delivery:
+        description: "Verse delivery (solemn: deeper/slower with short line pause; deeper or natural alternatives)"
+        required: true
+        default: solemn
+        type: choice
+        options:
+          - solemn
+          - deeper
+          - natural
       director_mode:
         description: "Direction mode (deterministic or llm)."
         required: true
@@ -174,6 +195,8 @@ jobs:
             exit 1
           fi
       - name: Live Azure Speech smoke test (plain text + SSML)
+        env:
+          RECITATION_VOICE: ${{ inputs.recitation_voice }}
         run: |
           uv run python - <<'PY'
           import json
@@ -184,6 +207,10 @@ jobs:
           from backend.agents.audio_omni import capabilities, resolve_voice
 
           model = os.environ["TAO_SPEECH_MODEL"]
+          from backend.agents.verse_recitation import VERSE_VOICES
+          recitation = os.environ.get("RECITATION_VOICE", "off")
+          if recitation not in ("", "off") and (model != "dragon_omni" or recitation not in VERSE_VOICES):
+              raise SystemExit("Requested verse recitation requires Dragon Omni and a verified Hindi male voice")
           override = os.environ.get("AZURE_SPEECH_VOICE") or (
               os.environ.get("TAO_CLASSIC_VOICE") if model == "classic" else None
           )
@@ -267,6 +294,8 @@ jobs:
       - name: Run M5 narration synthesis (live Azure Speech)
         env:
           EPISODE_SELECTION: ${{ inputs.episode_selection }}
+          RECITATION_VOICE: ${{ inputs.recitation_voice }}
+          RECITATION_DELIVERY: ${{ inputs.recitation_delivery }}
         run: |
           mkdir -p runs
           NORMALIZED_VOICE="$(uv run python -c 'import os; from backend.agents.audio_omni import resolve_voice; model=os.environ["TAO_SPEECH_MODEL"]; print(resolve_voice(model, os.environ.get("AZURE_SPEECH_VOICE") or (os.environ.get("TAO_CLASSIC_VOICE") if model=="classic" else None)))')"
@@ -279,6 +308,8 @@ jobs:
             --director-mode "${{ inputs.director_mode }}" \
             --speech-model "${{ inputs.speech_model }}" \
             --performance-detail "${{ inputs.performance_detail }}" \
+            --recitation-voice "$RECITATION_VOICE" \
+            --recitation-delivery "$RECITATION_DELIVERY" \
             --llm "${{ inputs.llm_provider }}" \
             --model "${AZURE_OPENAI_DEPLOYMENT}" \
             --voice "${NORMALIZED_VOICE}" \
@@ -311,6 +342,8 @@ jobs:
       - name: Run explicit offline fixture mode
         env:
           EPISODE_SELECTION: ${{ inputs.episode_selection }}
+          RECITATION_VOICE: ${{ inputs.recitation_voice }}
+          RECITATION_DELIVERY: ${{ inputs.recitation_delivery }}
         run: |
           mkdir -p runs
           uv run python scripts/demo_audio.py \
@@ -319,6 +352,8 @@ jobs:
             --director-mode "${{ inputs.director_mode }}" \
             --speech-model "${{ inputs.speech_model }}" \
             --performance-detail "${{ inputs.performance_detail }}" \
+            --recitation-voice "$RECITATION_VOICE" \
+            --recitation-delivery "$RECITATION_DELIVERY" \
             --llm scripted \
             --model "" \
             --voice "${{ inputs.voice }}" \
