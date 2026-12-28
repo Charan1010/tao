@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
-from backend.workflows.contracts import EpisodeState, OwnerIdentity
+from backend.workflows.contracts import EpisodeState, OwnerIdentity, RunPhase, Stage
+from backend.workflows.events import MAX_EVENTS, EventKind, WorkflowEvent, new_event
 
 
 class StateNotFound(LookupError):
@@ -52,6 +53,21 @@ class StateStore(Protocol):
 
     async def list_owned(self, owner: OwnerIdentity, *, limit: int = 50) -> list[EpisodeState]: ...
 
+    async def append_event(
+        self,
+        episode_id: UUID,
+        revision: int,
+        run_id: UUID,
+        claim_id: UUID,
+        stage: Stage,
+        kind: EventKind,
+        payload: dict,
+    ) -> WorkflowEvent | None: ...
+
+    async def list_events(
+        self, episode_id: UUID, *, after: int = 0, limit: int = 100
+    ) -> list[WorkflowEvent]: ...
+
     async def compare_exchange(
         self, snapshot: VersionedState, state: EpisodeState
     ) -> VersionedState: ...
@@ -83,6 +99,14 @@ class LocalStateStore:
                     UNIQUE(owner_key, idempotency_key)
                 )
                 """
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS workflow_events (
+                    episode_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (episode_id, sequence)
+                )"""
             )
 
     @contextmanager
@@ -179,3 +203,72 @@ class LocalStateStore:
             if result.rowcount != 1:
                 raise VersionConflict("State was changed by another process")
         return VersionedState(state, str(int(snapshot.version) + 1))
+
+    async def append_event(
+        self,
+        episode_id: UUID,
+        revision: int,
+        run_id: UUID,
+        claim_id: UUID,
+        stage: Stage,
+        kind: EventKind,
+        payload: dict,
+    ) -> WorkflowEvent | None:
+        return await asyncio.to_thread(
+            self._append_event, episode_id, revision, run_id, claim_id, stage, kind, payload
+        )
+
+    def _append_event(
+        self,
+        episode_id: UUID,
+        revision: int,
+        run_id: UUID,
+        claim_id: UUID,
+        stage: Stage,
+        kind: EventKind,
+        payload: dict,
+    ) -> WorkflowEvent | None:
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM episodes WHERE episode_id=?", (str(episode_id),)
+            ).fetchone()
+            if row is None:
+                raise StateNotFound("Episode not found")
+            state = self._decode(row).state
+            if (
+                state.revision != revision
+                or state.active_run_id != run_id
+                or state.active_run.claim_id != claim_id
+                or state.active_run.phase != RunPhase.CLAIMED
+                or state.next_stage != stage
+            ):
+                raise StateConflict("Event producer no longer owns this active stage")
+            sequence = db.execute(
+                "SELECT COALESCE(MAX(sequence), 0)+1 FROM workflow_events WHERE episode_id=?",
+                (str(episode_id),),
+            ).fetchone()[0]
+            if sequence > MAX_EVENTS:
+                return None
+            event = new_event(sequence, episode_id, revision, run_id, stage, kind, payload)
+            db.execute(
+                "INSERT INTO workflow_events VALUES (?,?,?)",
+                (str(episode_id), sequence, event.model_dump_json()),
+            )
+            return event
+
+    async def list_events(
+        self, episode_id: UUID, *, after: int = 0, limit: int = 100
+    ) -> list[WorkflowEvent]:
+        if not 0 <= after <= MAX_EVENTS or not 1 <= limit <= 100:
+            raise ValueError("Invalid bounded event cursor")
+        return await asyncio.to_thread(self._list_events, episode_id, after, limit)
+
+    def _list_events(self, episode_id: UUID, after: int, limit: int) -> list[WorkflowEvent]:
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT payload FROM workflow_events WHERE episode_id=? AND sequence>? "
+                "ORDER BY sequence LIMIT ?",
+                (str(episode_id), after, limit),
+            ).fetchall()
+            return [WorkflowEvent.model_validate_json(row["payload"]) for row in rows]

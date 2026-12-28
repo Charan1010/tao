@@ -33,6 +33,7 @@ from backend.storage.workflow_state import StateConflict
 from backend.workflows.boundary import StageBoundary, guarded_model
 from backend.workflows.contracts import EpisodeState, Stage
 from backend.workflows.coordinator import WorkflowCoordinator
+from backend.workflows.events import source_projection
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ async def run_draft(
     state = await coordinator.claim(episode_id, revision, run_id, JobMode.DRAFT, claim_id)
     work = StageBoundary(coordinator, episode_id, revision, run_id, claim_id)
     try:
+        await work.start(Stage.M0)
         input_pointer = await work.json_pointer(
             work.key("input.json"),
             {
@@ -121,7 +123,7 @@ async def _research(
     runtime: DraftRuntime,
 ) -> EpisodeState:
     c = work.coordinator
-    state = await work.check(Stage.M1)
+    state = await work.start(Stage.M1)
     input_manifest = await c.read_manifest(state, Stage.M0, verify_outputs=True)
     episode_doc = await work.load_json(input_manifest.outputs["input"])
     # M0's committed inputs, not demo constants or filenames, determine the question and duration.
@@ -159,7 +161,7 @@ async def _research(
             catalog_outputs,
             warnings=index.document["warnings"],
         )
-        await work.check(Stage.M2)
+        await work.start(Stage.M2)
         catalog_manifest = await c.read_manifest(state, Stage.M1, verify_outputs=True)
         catalog = await work.load_json(catalog_manifest.outputs["catalog"])
         async with guarded_model(runtime.research_model(), work, Stage.M2) as llm:
@@ -172,7 +174,15 @@ async def _research(
             plan_pointer = await work.json_pointer(
                 work.key("research_plan.json"), plan.model_dump()
             )
-            ledger = ReceiptLedger(c.artifacts, str(work.episode_id), work.revision)
+
+            async def received(result, receipt):
+                await work.event(
+                    Stage.M2, "source_receipt", source_projection(result, receipt.receipt_id)
+                )
+
+            ledger = ReceiptLedger(
+                c.artifacts, str(work.episode_id), work.revision, observer=received
+            )
             limits = ResearchLimits(
                 max_rounds=settings.max_research_rounds, max_tool_calls=settings.max_research_calls
             )
@@ -213,7 +223,7 @@ async def _research(
 
 async def _script(work: StageBoundary, settings: Settings, runtime: DraftRuntime) -> EpisodeState:
     c = work.coordinator
-    state = await work.check(Stage.M3)
+    state = await work.start(Stage.M3)
     research = await c.read_manifest(state, Stage.M2, verify_outputs=True)
     evidence = await work.load_json(research.outputs["evidence"])
     receipt_index = await work.load_json(research.outputs["receipt_index"])

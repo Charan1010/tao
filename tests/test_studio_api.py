@@ -95,6 +95,21 @@ def test_actual_http_to_independent_draft_subprocess(tmp_path):
             client.get(script["url"].replace("/revisions/1/", "/revisions/7/")).status_code == 404
         )
         assert client.get("/api/episodes").json()[0]["episode_id"] == eid
+        collected = client.get(f"/api/episodes/{eid}/events").json()
+        rows = collected["events"]
+        assert [e["stage"] for e in rows if e["kind"] == "stage_started"] == [
+            "M0",
+            "M1",
+            "M2",
+            "M3",
+        ]
+        assert any(e["payload"].get("edges") for e in rows)
+        assert (
+            client.get(f"/api/episodes/{eid}/events?after={collected['cursor']}").json()["events"]
+            == []
+        )
+        assert client.get(f"/api/episodes/{uuid4()}/events").status_code == 404
+        assert client.get(f"/api/episodes/{eid}/events?limit=101").status_code == 422
 
 
 def test_duplicate_create_and_approval_do_not_launch_twice(tmp_path):

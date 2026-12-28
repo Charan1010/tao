@@ -73,6 +73,22 @@ def main() -> None:
         final = poll(client, eid, "complete", 600)
         assert all(s["status"] == "complete" for s in final["stages"])
         assert final["approved"] and final["publication"] == "private_review_only"
+        events = client.get(f"/api/episodes/{eid}/events").json()["events"]
+        assert [e["stage"] for e in events if e["kind"] == "stage_started"] == [
+            f"M{i}" for i in range(8)
+        ]
+        receipt_events = [e for e in events if e["kind"] == "source_receipt"]
+        assert any(e["payload"]["edges"] for e in receipt_events)
+        assert any(e["kind"] == "speech_generated" for e in events)
+        assert any(e["kind"] == "image_candidate" for e in events)
+        assert {e["run_id"] for e in events} == {draft_id, approve.json()["active_run_id"]}
+        m5 = final["stages"][5]
+        envelope = next(a for a in m5["artifacts"] if a["role"] == "waveform")
+        wave_doc = client.get(envelope["url"]).json()
+        assert len(wave_doc["peaks"]) == 180 and max(wave_doc["peaks"]) == 0
+        assert wave_doc["source_sha256"] == next(
+            a["sha256"] for a in m5["artifacts"] if a["role"] == "narration_master"
+        )
         m7 = final["stages"][-1]
         video = next(a for a in m7["artifacts"] if a["role"] == "video")
         report = next(a for a in m7["artifacts"] if a["role"] == "render_report")
