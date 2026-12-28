@@ -1,0 +1,118 @@
+name: Tao Azure deployment (owner gated)
+
+# Deliberately no push, pull_request, schedule or workflow_call trigger.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "One reviewed deployment step (no jobs or model calls)"
+        required: true
+        type: choice
+        default: bootstrap-plan
+        options:
+          - bootstrap-plan
+          - bootstrap-apply
+          - publish-images
+          - release-plan
+          - release-locked
+          - enable-studio
+          - lock-studio
+      confirmation:
+        description: "Exact confirmation phrase from docs/Tao_M8/12_DEPLOYMENT_RUNBOOK.md"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: tao-azure-deployment
+  cancel-in-progress: false
+
+jobs:
+  deployment:
+    if: github.ref == 'refs/heads/main'
+    # Charan must configure this environment with required reviewers and only main.
+    # OIDC trust is scoped to this environment, never to arbitrary PR branches.
+    environment: tao-azure-deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      TAO_ACTION: ${{ inputs.action }}
+      TAO_CONFIRMATION: ${{ inputs.confirmation }}
+      AZURE_CORE_OUTPUT: none
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TAO_RESOURCE_GROUP: ${{ vars.TAO_RESOURCE_GROUP }}
+      TAO_PREFIX: ${{ vars.TAO_PREFIX }}
+      TAO_LOCATION: ${{ vars.TAO_LOCATION }}
+      TAO_REUSE_EXISTING_ENVIRONMENT: ${{ vars.TAO_REUSE_EXISTING_ENVIRONMENT }}
+      TAO_EXISTING_ENVIRONMENT_NAME: ${{ vars.TAO_EXISTING_ENVIRONMENT_NAME }}
+      TAO_EXISTING_ENVIRONMENT_RG: ${{ vars.TAO_EXISTING_ENVIRONMENT_RG }}
+      TAO_VAULT_NAME: ${{ vars.TAO_VAULT_NAME }}
+      TAO_VAULT_RG: ${{ vars.TAO_VAULT_RG }}
+      TAO_ENTRA_SECRET_NAME: ${{ vars.TAO_ENTRA_SECRET_NAME }}
+      TAO_OPENAI_SECRET_NAME: ${{ vars.TAO_OPENAI_SECRET_NAME }}
+      TAO_SPEECH_SECRET_NAME: ${{ vars.TAO_SPEECH_SECRET_NAME }}
+      TAO_FLUX_SECRET_NAME: ${{ vars.TAO_FLUX_SECRET_NAME }}
+      TAO_ACR_PUSH_OBJECT_ID: ${{ vars.TAO_ACR_PUSH_OBJECT_ID }}
+      TAO_ENTRA_CLIENT_ID: ${{ vars.TAO_ENTRA_CLIENT_ID }}
+      TAO_OWNER_TENANT_ID: ${{ vars.TAO_OWNER_TENANT_ID }}
+      TAO_OWNER_OBJECT_ID: ${{ vars.TAO_OWNER_OBJECT_ID }}
+      TAO_AZURE_OPENAI_BASE_URL: ${{ vars.TAO_AZURE_OPENAI_BASE_URL }}
+      TAO_AZURE_OPENAI_DEPLOYMENT: ${{ vars.TAO_AZURE_OPENAI_DEPLOYMENT }}
+      TAO_AZURE_SPEECH_REGION: ${{ vars.TAO_AZURE_SPEECH_REGION }}
+      TAO_AZURE_FLUX_URL: ${{ vars.TAO_AZURE_FLUX_URL }}
+      TAO_AZURE_FLUX_DEPLOYMENT: ${{ vars.TAO_AZURE_FLUX_DEPLOYMENT }}
+      TAO_MAX_TARGET_SECONDS: ${{ vars.TAO_MAX_TARGET_SECONDS }}
+      TAO_API_MIN_REPLICAS: ${{ vars.TAO_API_MIN_REPLICAS }}
+      TAO_COMPILED_INFRA_DIR: ${{ runner.temp }}/tao-infra
+      DOCKER_CONFIG: ${{ runner.temp }}/tao-docker
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate exact human confirmation before Azure login
+        run: |
+          python3 - <<'PY'
+          import os
+          from scripts.deploy_azure import require_confirmation, reviewed_sha
+          require_confirmation(os.environ["TAO_ACTION"], os.environ["TAO_CONFIRMATION"])
+          reviewed_sha()
+          PY
+      - name: Require verified main CI for this exact commit
+        if: inputs.action != 'lock-studio'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=completed"             --jq '[.workflow_runs[] | select(.conclusion=="success" and .head_branch=="main")][0].id // empty')"
+          test -n "$run_id" || { echo "The exact main commit has no successful CI run."; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/tao-ci-jobs.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "tao-ci-jobs.json").read_text())
+          results = {j["name"]: j["conclusion"] for j in data["jobs"]}
+          required = {"lint-and-test", "remotion-check", "container-check", "bicep-check", "mcp-smoke"}
+          assert all(results.get(j) == "success" for j in required), results
+          print("Exact reviewed main CI verified.")
+          PY
+      - name: Compile and verify infrastructure offline
+        if: inputs.action != 'lock-studio'
+        run: bash scripts/build_infra.sh "$TAO_COMPILED_INFRA_DIR"
+      - name: Authenticate via GitHub OIDC (no client secret)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Execute only the owner-approved step
+        run: |
+          mkdir -p "$DOCKER_CONFIG"
+          python3 scripts/deploy_azure.py --action "$TAO_ACTION" --confirmation "$TAO_CONFIRMATION"
+      - name: Clear ephemeral Docker credentials
+        if: always()
+        run: rm -rf "$DOCKER_CONFIG"

@@ -1,0 +1,195 @@
+"""Only mocked deployment runner tests. Never authenticate or call Azure here."""
+
+from __future__ import annotations
+
+import copy
+import json
+from urllib.error import HTTPError
+
+import pytest
+
+from scripts import deploy_azure as deploy
+
+OWNER = "3a111111-1111-4111-8111-111111111111"
+TENANT = "3a222222-2222-4222-8222-222222222222"
+CLIENT = "3a333333-3333-4333-8333-333333333333"
+PARAMS = {"ownerTenantId": TENANT, "ownerObjectId": OWNER, "entraClientId": CLIENT}
+
+
+@pytest.mark.parametrize("action,phrase", deploy.CONFIRMATIONS.items())
+def test_exact_confirmation(action, phrase):
+    deploy.require_confirmation(action, phrase)
+    with pytest.raises(SystemExit):
+        deploy.require_confirmation(action, phrase.lower())
+    with pytest.raises(SystemExit):
+        deploy.require_confirmation(action, "")
+
+
+def test_no_provision_before_confirmation(monkeypatch):
+    monkeypatch.setattr(deploy, "azure_context", lambda: pytest.fail("Azure must not be contacted"))
+    with pytest.raises(SystemExit):
+        deploy.main("bootstrap-apply", "yes")
+
+
+def test_main_exact_checkout(monkeypatch):
+    sha = "a" * 40
+    monkeypatch.setenv("GITHUB_SHA", sha)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setattr(deploy, "run", lambda *a: sha)
+    assert deploy.reviewed_sha() == sha
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/feature")
+    with pytest.raises(SystemExit):
+        deploy.reviewed_sha()
+
+
+def test_what_if_rejects_delete_unsupported_and_missing():
+    plan = {"changes": [{"resourceId": "/tao/job", "changeType": "Create", "sensitive": "x"}]}
+    assert deploy.checked_plan(plan) == [{"resourceId": "/tao/job", "changeType": "Create"}]
+    for kind in ("Delete", "Unsupported"):
+        with pytest.raises(SystemExit):
+            deploy.checked_plan({"changes": [{"resourceId": "/tao/job", "changeType": kind}]})
+    with pytest.raises(ValueError):
+        deploy.checked_plan({})
+
+
+def auth_doc():
+    return {
+        "properties": {
+            "platform": {"enabled": True},
+            "globalValidation": {
+                "unauthenticatedClientAction": "RedirectToLoginPage",
+                "redirectToProvider": "azureactivedirectory",
+                "excludedPaths": [],
+            },
+            "httpSettings": {"requireHttps": True},
+            "identityProviders": {
+                "azureActiveDirectory": {
+                    "enabled": True,
+                    "registration": {
+                        "openIdIssuer": f"https://login.microsoftonline.com/{TENANT}/v2.0",
+                        "clientId": CLIENT,
+                        "clientSecretSettingName": "entra-client-secret",
+                    },
+                    "validation": {
+                        "allowedAudiences": [CLIENT],
+                        "defaultAuthorizationPolicy": {
+                            "allowedPrincipals": {"identities": [OWNER]}
+                        },
+                    },
+                }
+            },
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "change", ["anonymous", "excluded", "owner", "tenant", "https", "disabled"]
+)
+def test_auth_config_must_match_owner_exactly(change):
+    original = auth_doc()
+    deploy.check_auth(original, PARAMS)
+    bad = copy.deepcopy(original)
+    p = bad["properties"]
+    aad = p["identityProviders"]["azureActiveDirectory"]
+    if change == "anonymous":
+        p["globalValidation"]["unauthenticatedClientAction"] = "AllowAnonymous"
+    elif change == "excluded":
+        p["globalValidation"]["excludedPaths"] = ["/api/*"]
+    elif change == "owner":
+        aad["validation"]["defaultAuthorizationPolicy"]["allowedPrincipals"]["identities"].append(
+            CLIENT
+        )
+    elif change == "tenant":
+        aad["registration"]["openIdIssuer"] = f"https://login.microsoftonline.com/{CLIENT}/v2.0"
+    elif change == "https":
+        p["httpSettings"]["requireHttps"] = False
+    else:
+        p["platform"]["enabled"] = False
+    with pytest.raises(SystemExit):
+        deploy.check_auth(bad, PARAMS)
+
+
+def test_forged_header_rejected_at_https_ingress(monkeypatch):
+    seen = []
+
+    class Opener:
+        def open(self, request, timeout):
+            seen.append(request)
+            raise HTTPError(
+                request.full_url, 302, "challenge", {"Location": "/.auth/login/aad"}, None
+            )
+
+    monkeypatch.setattr(deploy, "build_opener", lambda *_: Opener())
+    deploy.assert_ingress_auth("https://studio.example", PARAMS)
+    assert len(seen) == 2 and not seen[0].headers
+    assert seen[1].get_header("X-ms-client-principal")
+
+    class Unauthenticated:
+        def open(self, request, timeout):
+            raise HTTPError(request.full_url, 503, "locked app not auth", {}, None)
+
+    monkeypatch.setattr(deploy, "build_opener", lambda *_: Unauthenticated())
+    with pytest.raises(SystemExit):
+        deploy.assert_ingress_auth("https://studio.example", PARAMS)
+
+
+def test_existing_sha_tag_never_overwritten(monkeypatch):
+    rev = "a" * 40
+    seen = []
+
+    def az(*args, **kwargs):
+        seen.append(args)
+        if args[:3] == ("acr", "repository", "list"):
+            return ["tao/produce"]
+        if args[:3] == ("acr", "repository", "show-tags"):
+            return [rev]
+        pytest.fail(f"Unexpected Azure write {args}")
+
+    monkeypatch.setattr(deploy, "az", az)
+    monkeypatch.setattr(deploy, "run", lambda *a, **kw: pytest.fail("Docker must not run"))
+    with pytest.raises(SystemExit):
+        deploy.publish_images(
+            {"registryName": "taoacr", "registryLoginServer": "taoacr.azurecr.io"}, rev
+        )
+    assert len(seen) == 2
+
+
+def test_three_role_digests_are_confirmed_after_push(monkeypatch):
+    rev = "b" * 40
+    seen = []
+    boot = {"registryName": "taoacr", "registryLoginServer": "taoacr.azurecr.io"}
+    digest = "sha256:" + "c" * 64
+
+    def az(*args, **kwargs):
+        if args[:3] == ("acr", "repository", "list"):
+            return []
+        if args[:2] == ("acr", "login"):
+            return ""
+        if args[:3] == ("acr", "repository", "show"):
+            return digest
+        pytest.fail(f"Unexpected call {args}")
+
+    def run(*args, **kw):
+        seen.append(args)
+        if args[:3] == ("docker", "image", "inspect"):
+            return json.dumps([args[3].split(":")[0] + "@" + digest])
+        return ""
+
+    monkeypatch.setattr(deploy, "az", az)
+    monkeypatch.setattr(deploy, "run", run)
+    deploy.publish_images(boot, rev)
+    assert sum(a[:2] == ("docker", "build") for a in seen) == 3
+    assert sum(a[:2] == ("docker", "push") for a in seen) == 3
+
+
+def test_environment_blank_defaults_and_endpoint_validation(monkeypatch):
+    monkeypatch.setenv("TAO_PREFIX", "")
+    assert deploy.env("TAO_PREFIX", "tao") == "tao"
+    for url in (
+        "http://x.openai.azure.com",
+        "https://evil.example",
+        "https://x.openai.azure.com/?key=abc",
+        "https://a:b@x.openai.azure.com",
+    ):
+        with pytest.raises(ValueError):
+            deploy.https_url(url, suffixes=(".azure.com",))
