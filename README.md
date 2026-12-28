@@ -25,7 +25,7 @@ and FFmpeg decisions in the original handoff. Azure resources are not provisione
 | M5 — narration context, LLM expressive direction, SSML + measured timeline contract | Andrew Dragon HD Omni and measured Madhur Sanskrit accepted (run 52225453608) |
 | M6 — visual director, FLUX still-image generation, references, review and asset manifest | Cinematic visual sequences approved (run 52227443566) |
 | M7 — Remotion creative editor | Approved private Gita/Katha previews, measured Sanskrit timing |
-| M8 — deployment / studio | Durable local state and actual draft/produce job orchestration with explicit offline replay; API/UI/Azure adapters pending |
+| M8 — deployment / studio | Durable draft/produce orchestration, private async HTTP API, independent local worker processes and offline replay; studio UI, Azure storage and deployment pending |
 | M9 — deployed live validation | Not started. |
 
 ## Prerequisites (Windows PowerShell)
@@ -155,3 +155,17 @@ snapshots and optional exact M5 timing snapshot; use `allow_paid_calls=YES` only
 Set existing `AZURE_FLUX_URL`, `AZURE_FLUX_DEPLOYMENT` variables and `AZURE_FLUX_API_KEY` secret.
 The separate smoke mode calls FLUX once. M6 distinguishes technical readiness from human
 approval. No video rendering, generated text, audio or automatic publishing in M6.
+
+### M8 local studio API (offline, explicit samples)
+
+Start with `STUDIO_MODE=demo`, `STUDIO_STORAGE=local`, `STUDIO_EXECUTOR=local`, and
+`STUDIO_AUTH=local`. Bind Uvicorn only to loopback (no public ingress):
+`uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers`.
+The API uses the real job entry point in separate OS processes. Demo accepts only the
+two exact recorded sample questions listed by `GET /api/config`; outputs are marked
+synthetic where applicable. A different question requires explicit live mode and
+configured providers; no hidden fallback. The local production job needs installed
+Remotion packages, actual Chromium and ffmpeg/ffprobe. Use the full offline HTTP
+smoke in Remotion CI to verify the two-child-process lifecycle without paying for
+inference. Azure hosting will use distinct Job resource IDs and Entra-protected
+ingress, not the loopback development auth policy.

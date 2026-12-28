@@ -1,17 +1,176 @@
-"""FastAPI application. HTTP handlers never run research or rendering (01 §3)."""
+"""FastAPI: authenticated request/approval/inspection; finite jobs run in other processes."""
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated
+from uuid import UUID
 
-from backend.core.config import APP_VERSION, Settings, StudioMode, get_settings
+from fastapi import FastAPI, Header, HTTPException, Path, Query, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import Field
+
+from backend.api.auth import owner_for, require_mutation_origin
+from backend.api.execution import JobStarter, LocalJobStarter
+from backend.api.studio import (
+    ArtifactDelivery,
+    LocalArtifactDelivery,
+    episode_summary,
+    episode_view,
+    resolve_artifact,
+)
+from backend.core.config import (
+    APP_VERSION,
+    ExecutorKind,
+    Settings,
+    StorageKind,
+    StudioMode,
+    get_settings,
+)
 from backend.core.logs import configure_logging
+from backend.core.models import JobMode, StrictModel
+from backend.storage.interface import ArtifactNotFound
+from backend.storage.local import LocalArtifactStore
+from backend.storage.workflow_state import LocalStateStore, StateConflict, StateNotFound
+from backend.workflows.contracts import EpisodeInput, EpisodeState, RunPhase, Stage
+from backend.workflows.coordinator import WorkflowCoordinator
+
+log = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+class ApproveInput(StrictModel):
+    revision: int = Field(ge=1, le=9999)
+    script_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    authorize_paid_calls: bool = False
+
+
+async def _launch(c: WorkflowCoordinator, starter: JobStarter, state: EpisodeState) -> None:
+    try:
+        result = await starter.start(state)
+    except Exception as exc:
+        # An error/timeout is not proof the external job failed to start.
+        log.warning("Job launch outcome unknown (%s)", type(exc).__name__)
+        await c.mark_start_unknown(state.episode_id, state.revision, state.active_run_id)
+        return
+    if result.outcome == "accepted":
+        assert result.execution_ref
+        await c.record_execution(
+            state.episode_id, state.revision, state.active_run_id, result.execution_ref
+        )
+    elif result.outcome == "rejected":
+        await c.mark_launch_failed(state.episode_id, state.revision, state.active_run_id)
+    else:
+        if result.operation_ref:
+            await c.record_operation(
+                state.episode_id, state.revision, state.active_run_id, result.operation_ref
+            )
+        await c.mark_start_unknown(state.episode_id, state.revision, state.active_run_id)
+
+
+async def _reconcile_exit(
+    coordinator: WorkflowCoordinator, starter: JobStarter, state: EpisodeState
+) -> EpisodeState:
+    run = state.active_run
+    if run.phase not in {RunPhase.RESERVED, RunPhase.START_UNKNOWN, RunPhase.CLAIMED}:
+        return state
+    if run.operation_ref and not run.execution_ref:
+        resolved = await starter.resolve_execution(state)
+        if resolved:
+            state = await coordinator.record_execution(
+                state.episode_id, state.revision, run.run_id, resolved
+            )
+    code = await starter.observed_exit_code(state)
+    if code is None:
+        return state  # not proof of failure; never automatically re-dispatch
+    # Re-read exact state after observed process exit. A successfully completed job may
+    # have committed its final status while the caller was reading the earlier snapshot.
+    latest = await coordinator.read_owned(state.episode_id, state.owner)
+    if latest.active_run_id != run.run_id or latest.revision != state.revision:
+        return latest
+    phase = latest.active_run.phase
+    if phase in {RunPhase.RESERVED, RunPhase.START_UNKNOWN}:
+        return await coordinator.mark_launch_failed(latest.episode_id, latest.revision, run.run_id)
+    if phase == RunPhase.CLAIMED and latest.active_run.claim_id is not None:
+        try:
+            return await coordinator.fail(
+                latest.episode_id,
+                latest.revision,
+                run.run_id,
+                latest.active_run.claim_id,
+                safe_error="job_exited_before_checkpoint",
+            )
+        except StateConflict:
+            return await coordinator.read_owned(latest.episode_id, latest.owner)
+    return latest
+
+
+def _validate_request(settings: Settings, inputs: EpisodeInput) -> None:
+    if inputs.mode != settings.studio_mode.value:
+        raise HTTPException(409, "Request mode does not match configured studio mode")
+    if settings.studio_mode == StudioMode.DEMO:
+        from backend.workflows.offline_replay import corpus_for_question
+
+        try:
+            corpus_for_question(inputs.question)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+    elif settings.missing_settings_for("draft"):
+        raise HTTPException(503, "Draft provider is not configured")
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    coordinator: WorkflowCoordinator | None = None,
+    job_starter: JobStarter | None = None,
+    artifact_delivery: ArtifactDelivery | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
-    app = FastAPI(title="Tao", version=APP_VERSION, docs_url="/api/docs")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # This gate has a local adapter only. Cloud mode never silently uses local state/launch.
+        if (
+            settings.studio_storage != StorageKind.LOCAL
+            or settings.studio_executor != ExecutorKind.LOCAL
+        ):
+            if not (coordinator and job_starter and artifact_delivery):
+                raise RuntimeError("Azure mode requires explicit durable Azure adapters")
+            if settings.studio_auth != "entra":
+                raise RuntimeError("Azure studio requires Entra authentication")
+        if coordinator is None:
+            state = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
+            blob = await asyncio.to_thread(LocalArtifactStore, settings.studio_data_dir)
+            app.state.coordinator = WorkflowCoordinator(state, blob)
+        else:
+            app.state.coordinator = coordinator
+        app.state.starter = job_starter or await asyncio.to_thread(LocalJobStarter, settings)
+        if artifact_delivery:
+            app.state.delivery = artifact_delivery
+        elif isinstance(app.state.coordinator.artifacts, LocalArtifactStore):
+            app.state.delivery = LocalArtifactDelivery(app.state.coordinator.artifacts)
+        else:
+            raise RuntimeError("No authorized artifact delivery adapter")
+        yield
+
+    app = FastAPI(title="Tao", version=APP_VERSION, docs_url="/api/docs", lifespan=lifespan)
+
+    @app.exception_handler(StateNotFound)
+    @app.exception_handler(ArtifactNotFound)
+    async def not_found(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": "Episode or artifact not found"}, status_code=404)
+
+    @app.exception_handler(StateConflict)
+    async def conflict(_request: Request, exc: StateConflict) -> JSONResponse:
+        # Internal storage diagnostics can include keys; only a safe actionable message here.
+        log.info("Studio state conflict (%s)", type(exc).__name__)
+        return JSONResponse(
+            {"detail": "State conflict; refresh the episode and verify the revision"},
+            status_code=409,
+        )
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
@@ -23,10 +182,105 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "storage": settings.studio_storage.value,
             "executor": settings.studio_executor.value,
             "demo": settings.studio_mode is StudioMode.DEMO,
-            # Setting names only, never values.
             "live_ready": {mode: not names for mode, names in missing.items()},
             "live_missing_settings": missing,
         }
+
+    @app.get("/api/config")
+    async def config(request: Request) -> dict:
+        owner_for(request, settings)
+        samples = []
+        if settings.studio_mode == StudioMode.DEMO:
+            from backend.workflows.offline_replay import QUESTIONS
+
+            samples = list(QUESTIONS.values())
+        return {
+            "mode": settings.studio_mode.value,
+            "demo_questions": samples,
+            "max_duration_seconds": min(180, settings.max_target_seconds),
+            "private_review_only": True,
+        }
+
+    @app.post("/api/episodes", status_code=202)
+    async def create(
+        request: Request,
+        inputs: EpisodeInput,
+        idempotency_key: Annotated[str, Header(min_length=1, max_length=128)],
+    ) -> dict:
+        owner = owner_for(request, settings)
+        require_mutation_origin(request, settings)
+        _validate_request(settings, inputs)
+        if inputs.target_seconds > settings.max_target_seconds:
+            raise HTTPException(422, "Requested duration exceeds configured budget")
+        c: WorkflowCoordinator = request.app.state.coordinator
+        starter: JobStarter = request.app.state.starter
+        try:
+            reservation = await c.create_episode(owner, inputs, idempotency_key=idempotency_key)
+        except ValueError:
+            raise HTTPException(400, "Invalid idempotency key or input") from None
+        if reservation.should_start:
+            await _launch(c, starter, reservation.state)
+        state = await c.read_owned(reservation.state.episode_id, owner)
+        return episode_summary(state)
+
+    @app.get("/api/episodes")
+    async def episodes(
+        request: Request, limit: Annotated[int, Query(ge=1, le=100)] = 30
+    ) -> list[dict]:
+        owner = owner_for(request, settings)
+        c: WorkflowCoordinator = request.app.state.coordinator
+        states = await c.state.list_owned(owner, limit=limit)
+        return [episode_summary(s) for s in states]
+
+    @app.get("/api/episodes/{episode_id}")
+    async def episode(request: Request, episode_id: UUID) -> dict:
+        owner = owner_for(request, settings)
+        c: WorkflowCoordinator = request.app.state.coordinator
+        state = await c.read_owned(episode_id, owner)
+        state = await _reconcile_exit(c, request.app.state.starter, state)
+        return await episode_view(c, state)
+
+    @app.post("/api/episodes/{episode_id}/approve", status_code=202)
+    async def approve(request: Request, episode_id: UUID, body: ApproveInput) -> dict:
+        owner = owner_for(request, settings)
+        require_mutation_origin(request, settings)
+        c: WorkflowCoordinator = request.app.state.coordinator
+        state = await c.read_owned(episode_id, owner)
+        if state.input.mode != settings.studio_mode.value:
+            raise HTTPException(409, "Episode mode does not match configured studio mode")
+        if settings.studio_mode == StudioMode.LIVE:
+            if not body.authorize_paid_calls:
+                raise HTTPException(400, "Explicit paid production approval required")
+            if settings.missing_settings_for(JobMode.PRODUCE.value):
+                raise HTTPException(503, "Production provider is not configured")
+        approved = await c.approve(
+            episode_id,
+            owner,
+            body.revision,
+            body.script_sha256,
+            authorize_paid_calls=body.authorize_paid_calls,
+        )
+        await _launch(c, request.app.state.starter, approved)
+        return episode_summary(await c.read_owned(episode_id, owner))
+
+    @app.api_route(
+        "/api/episodes/{episode_id}/revisions/{revision}/stages/{stage}/artifacts/{role}",
+        methods=["GET", "HEAD"],
+    )
+    async def artifact(
+        request: Request,
+        episode_id: UUID,
+        revision: int,
+        stage: Stage,
+        role: Annotated[str, Path(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")],
+    ) -> Response:
+        owner = owner_for(request, settings)
+        c: WorkflowCoordinator = request.app.state.coordinator
+        state = await c.read_owned(episode_id, owner)
+        if revision != state.revision:
+            raise StateNotFound("Artifact not found")
+        pointer = await resolve_artifact(c, state, stage, role)
+        return await request.app.state.delivery.respond(request, pointer)
 
     return app
 

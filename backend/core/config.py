@@ -7,6 +7,7 @@ import sys
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
+from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -54,6 +55,10 @@ class Settings(BaseSettings):
     studio_executor: ExecutorKind = ExecutorKind.LOCAL
     studio_data_dir: Path = Field(default_factory=default_data_dir)
     log_level: str = "INFO"
+    studio_auth: str = "local"
+    studio_owner_tenant_id: UUID | None = None
+    studio_owner_object_id: UUID | None = None
+    studio_allowed_origin: str | None = None
 
     visvarupa_mcp_url: str = DEFAULT_MCP_URL
     mcp_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
@@ -103,9 +108,15 @@ class Settings(BaseSettings):
     azure_storage_account: str | None = None
     azure_blob_container: str = "episodes"
     azure_table_name: str = "Episodes"
-    azure_job_resource_id: str | None = None
+    azure_job_resource_id: str | None = None  # Deprecated; never used for dispatch.
+    azure_draft_job_resource_id: str | None = None
+    azure_produce_job_resource_id: str | None = None
+    azure_job_container_name: str = "worker"
 
     @field_validator(
+        "studio_owner_tenant_id",
+        "studio_owner_object_id",
+        "studio_allowed_origin",
         "azure_openai_base_url",
         "azure_flux_url",
         "azure_speech_region",
@@ -113,6 +124,8 @@ class Settings(BaseSettings):
         "azure_video_deployment",
         "azure_storage_account",
         "azure_job_resource_id",
+        "azure_draft_job_resource_id",
+        "azure_produce_job_resource_id",
         "music_file",
         "azure_openai_api_key",
         "azure_flux_api_key",
@@ -140,10 +153,29 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _cloud_settings_complete(self) -> Settings:
         missing: list[str] = []
+        if self.studio_auth not in {"local", "entra"}:
+            raise ValueError("STUDIO_AUTH must be local or entra")
+        if self.studio_auth == "entra":
+            if not self.studio_owner_tenant_id:
+                missing.append("STUDIO_OWNER_TENANT_ID")
+            if not self.studio_owner_object_id:
+                missing.append("STUDIO_OWNER_OBJECT_ID")
+        if bool(self.studio_owner_tenant_id) != bool(self.studio_owner_object_id):
+            raise ValueError("Configure both owner identity fields or neither")
         if self.studio_storage is StorageKind.AZURE and not self.azure_storage_account:
             missing.append("AZURE_STORAGE_ACCOUNT")
-        if self.studio_executor is ExecutorKind.AZURE and not self.azure_job_resource_id:
-            missing.append("AZURE_JOB_RESOURCE_ID")
+        if self.studio_executor is ExecutorKind.AZURE:
+            if not self.azure_draft_job_resource_id:
+                missing.append("AZURE_DRAFT_JOB_RESOURCE_ID")
+            if not self.azure_produce_job_resource_id:
+                missing.append("AZURE_PRODUCE_JOB_RESOURCE_ID")
+            if (
+                self.azure_draft_job_resource_id
+                and self.azure_produce_job_resource_id
+                and self.azure_draft_job_resource_id.lower()
+                == self.azure_produce_job_resource_id.lower()
+            ):
+                raise ValueError("Draft and produce must use distinct Azure Jobs")
         if missing:
             raise ValueError(f"Missing required settings for cloud mode: {', '.join(missing)}")
         return self
@@ -157,7 +189,10 @@ class Settings(BaseSettings):
             return {"GEMINI_MODEL": self.gemini_model, "GEMINI_API_KEY": self.gemini_api_key}
         if self.llm_provider is LlmProvider.XAI:
             return {"XAI_MODEL": self.xai_model, "XAI_API_KEY": self.xai_api_key}
-        return {"AZURE_OPENAI_BASE_URL": self.azure_openai_base_url}
+        return {
+            "AZURE_OPENAI_BASE_URL": self.azure_openai_base_url,
+            "AZURE_OPENAI_API_KEY": self.azure_openai_api_key,
+        }
 
     def missing_settings_for(self, mode: str) -> list[str]:
         """Settings a live job of ``mode`` needs (06 C3). Demo mode needs none.
@@ -169,8 +204,13 @@ class Settings(BaseSettings):
         if mode == "draft":
             required["VISVARUPA_MCP_URL"] = self.visvarupa_mcp_url
         elif mode == "produce":
+            # Actual M6/M7 always use the Azure director and require both URL and key.
+            required["AZURE_OPENAI_BASE_URL"] = self.azure_openai_base_url
+            required["AZURE_OPENAI_API_KEY"] = self.azure_openai_api_key
             required["AZURE_SPEECH_REGION"] = self.azure_speech_region
+            required["AZURE_SPEECH_KEY"] = self.azure_speech_key
             required["AZURE_FLUX_URL"] = self.azure_flux_url
+            required["AZURE_FLUX_API_KEY"] = self.azure_flux_api_key
             if self.enable_animation:
                 required["AZURE_VIDEO_BASE_URL"] = self.azure_video_base_url
                 required["AZURE_VIDEO_DEPLOYMENT"] = self.azure_video_deployment

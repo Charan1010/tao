@@ -164,6 +164,50 @@ class WorkflowCoordinator:
 
         return await self._mutate(episode_id, change)
 
+    async def record_execution(
+        self, episode_id: UUID, revision: int, run_id: UUID, execution_ref: str
+    ) -> EpisodeState:
+        """Record accepted dispatch without regressing a concurrently claimed/finished run."""
+        if (
+            not execution_ref
+            or len(execution_ref) > 512
+            or any(ch in execution_ref for ch in "\r\n")
+        ):
+            raise ValueError("Invalid execution reference")
+
+        def change(state: EpisodeState) -> None:
+            if state.revision != revision or run_id not in state.runs:
+                raise StateConflict("Execution reference belongs to a stale or foreign run")
+            run = state.runs[run_id]
+            if run.execution_ref is not None and run.execution_ref != execution_ref:
+                raise StateConflict("Run already has a different accepted execution reference")
+            if run.execution_ref is None:
+                run.execution_ref = execution_ref
+                run.launch_recorded_at = _now()
+
+        return await self._mutate(episode_id, change)
+
+    async def record_operation(
+        self, episode_id: UUID, revision: int, run_id: UUID, operation_ref: str
+    ) -> EpisodeState:
+        """Record an ARM accepted-but-pending reference, never a fabricated execution ID."""
+        if (
+            not operation_ref.startswith("https://management.azure.com/")
+            or len(operation_ref) > 1024
+        ):
+            raise ValueError("Invalid ARM operation reference")
+
+        def change(state: EpisodeState) -> None:
+            if state.revision != revision or run_id not in state.runs:
+                raise StateConflict("Operation reference belongs to stale or foreign run")
+            run = state.runs[run_id]
+            if run.operation_ref not in {None, operation_ref}:
+                raise StateConflict("Run already has another operation reference")
+            if run.operation_ref is None:
+                run.operation_ref = operation_ref
+
+        return await self._mutate(episode_id, change)
+
     async def claim(
         self,
         episode_id: UUID,
