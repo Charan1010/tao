@@ -86,6 +86,7 @@ class EntityCatalogue:
     ) -> None:
         self._store = store
         self._source_url = source_url
+        self._owns_http = http_client is None
         self._http = http_client or httpx2.AsyncClient()
         self._snapshot_key = revision_key(
             episode_id, revision, "catalog", "entity_index_snapshot.json"
@@ -100,11 +101,16 @@ class EntityCatalogue:
         obj._store = None
         obj._source_url = str(document.get("source_url") or ENTITY_INDEX_URL)
         obj._http = None
+        obj._owns_http = False
         obj._snapshot_key = ""
         obj._loaded = True
         obj._matches = obj._parse_matches(document.get("index") or {})
         obj._metadata = dict(document.get("metadata") or {})
         return obj
+
+    async def aclose(self) -> None:
+        if self._owns_http and self._http is not None:
+            await self._http.aclose()
 
     async def ensure_loaded(self) -> None:
         if self._loaded:
