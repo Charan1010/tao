@@ -44,12 +44,13 @@ on:
           - hi-IN-KunalNeural
           - hi-IN-RehaanNeural
       recitation_delivery:
-        description: "Verse delivery (solemn: deeper/slower with short line pause; deeper or natural alternatives)"
+        description: "Verse delivery (measured: original pitch, solemn cadence; solemn/deeper/natural remain available)"
         required: true
         default: solemn
         type: choice
         options:
           - solemn
+          - measured
           - deeper
           - natural
       director_mode:

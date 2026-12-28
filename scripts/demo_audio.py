@@ -535,7 +535,9 @@ def _parser() -> argparse.ArgumentParser:
         help="Optional native hi-IN male voice for exact displayed verse; blank disables.",
     )
     parser.add_argument(
-        "--recitation-delivery", choices=["natural", "solemn", "deeper"], default="solemn"
+        "--recitation-delivery",
+        choices=["natural", "solemn", "measured", "deeper"],
+        default="solemn",
     )
     parser.add_argument("--live", action="store_true", help="Use Azure Speech instead of fake.")
     parser.add_argument("--authorize-paid-calls", action="store_true")
