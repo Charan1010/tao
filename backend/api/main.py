@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path as FilePath
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import FastAPI, Header, HTTPException, Path, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import Field
 
 from backend.api.auth import owner_for, require_mutation_origin
@@ -297,6 +298,41 @@ def create_app(
             raise StateNotFound("Artifact not found")
         pointer = await resolve_artifact(c, state, stage, role)
         return await request.app.state.delivery.respond(request, pointer)
+
+    # Same-origin build, no third-party scripts/CDN and no filesystem path from a client.
+    studio_dist = FilePath(__file__).resolve().parents[2] / "frontend" / "dist"
+    asset_names = {"studio.js": "text/javascript", "studio.css": "text/css"}
+    studio_headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": (
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            "img-src 'self'; media-src 'self'; connect-src 'self'; "
+            "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+        ),
+        "Referrer-Policy": "no-referrer",
+    }
+
+    @app.get("/", include_in_schema=False)
+    async def studio_page(request: Request) -> Response:
+        owner_for(request, settings)
+        page = studio_dist / "index.html"
+        if not await asyncio.to_thread(page.is_file):
+            return JSONResponse(
+                {"detail": "Studio not built. Run npm ci and npm run build in frontend."},
+                status_code=503,
+            )
+        return FileResponse(page, media_type="text/html", headers=studio_headers)
+
+    @app.get("/studio-assets/{asset_name}", include_in_schema=False)
+    async def studio_asset(request: Request, asset_name: str) -> Response:
+        owner_for(request, settings)
+        if asset_name not in asset_names:
+            raise HTTPException(404, "Studio asset not found")
+        path = studio_dist / "assets" / asset_name
+        if not await asyncio.to_thread(path.is_file):
+            raise HTTPException(404, "Studio asset not found")
+        return FileResponse(path, media_type=asset_names[asset_name], headers=studio_headers)
 
     return app
 
