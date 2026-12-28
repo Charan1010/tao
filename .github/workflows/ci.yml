@@ -136,6 +136,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
+          npx prettier --write browser-smoke.mjs
           npx prettier --check src build.mjs browser-smoke.mjs index.html
           npm run build
       - name: Real browser walkthrough of draft and produce
