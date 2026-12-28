@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from backend.storage.interface import put_json, revision_key, sha256_hex
 from backend.storage.workflow_state import StateConflict
 from backend.workflows.contracts import BlobPointer, EpisodeState, Stage, StageManifest
 from backend.workflows.coordinator import WorkflowCoordinator
+from backend.workflows.events import EventKind
 
 
 class GuardedModel:
@@ -72,6 +74,29 @@ class StageBoundary:
         return await self.coordinator.assert_stage_owner(
             self.episode_id, self.revision, self.run_id, self.claim_id, stage
         )
+
+    async def event(self, stage: Stage, kind: EventKind, payload: dict | None = None) -> None:
+        # A telemetry outage does not invalidate an otherwise valid artifact. Stale ownership,
+        # however, must still stop the worker. Stage manifests remain the completion authority.
+        try:
+            await self.coordinator.state.append_event(
+                self.episode_id,
+                self.revision,
+                self.run_id,
+                self.claim_id,
+                stage,
+                kind,
+                payload or {},
+            )
+        except StateConflict:
+            raise
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Public event unavailable (%s)", type(exc).__name__)
+
+    async def start(self, stage: Stage) -> EpisodeState:
+        state = await self.check(stage)
+        await self.event(stage, "stage_started")
+        return state
 
     async def pointer(self, key: str, content_type: str = "application/json") -> BlobPointer:
         raw = await self.coordinator.artifacts.get_bytes(key)

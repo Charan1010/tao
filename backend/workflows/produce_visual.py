@@ -72,12 +72,23 @@ class _GuardedImageProvider:
 
     async def generate(self, request: ImageRequest) -> ImageResult:
         await self._work.check(Stage.M6)
-        return await self._inner.generate(request)
+        result = await self._inner.generate(request)
+        await self._work.event(
+            Stage.M6,
+            "image_candidate",
+            {
+                "asset_id": request.asset_id,
+                "provider": result.provider,
+                "synthetic": result.synthetic,
+                "bytes": len(result.data),
+            },
+        )
+        return result
 
 
 async def _source_inputs(work: StageBoundary) -> tuple[EpisodeState, VisualContext]:
     c = work.coordinator
-    state = await work.check(Stage.M6)
+    state = await work.start(Stage.M6)
     m2 = await c.read_manifest(state, Stage.M2, verify_outputs=True)
     m3 = await c.read_manifest(state, Stage.M3, verify_outputs=True)
     m4 = await c.read_manifest(state, Stage.M4, verify_outputs=True)

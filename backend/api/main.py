@@ -240,6 +240,22 @@ def create_app(
         state = await _reconcile_exit(c, request.app.state.starter, state)
         return await episode_view(c, state)
 
+    @app.get("/api/episodes/{episode_id}/events")
+    async def events(
+        request: Request,
+        episode_id: UUID,
+        after: Annotated[int, Query(ge=0, le=2000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    ) -> dict:
+        owner = owner_for(request, settings)
+        c: WorkflowCoordinator = request.app.state.coordinator
+        await c.read_owned(episode_id, owner)
+        rows = await c.state.list_events(episode_id, after=after, limit=limit)
+        return {
+            "events": [event.model_dump(mode="json") for event in rows],
+            "cursor": rows[-1].sequence if rows else after,
+        }
+
     @app.post("/api/episodes/{episode_id}/approve", status_code=202)
     async def approve(request: Request, episode_id: UUID, body: ApproveInput) -> dict:
         owner = owner_for(request, settings)

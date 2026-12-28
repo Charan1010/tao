@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -371,12 +372,15 @@ class ReceiptLedger:
         episode_id: str,
         revision: int,
         existing: list[ToolReceipt] | None = None,
+        *,
+        observer: Callable[[ToolCallResult, ToolReceipt], Awaitable[None]] | None = None,
     ) -> None:
         self._store = store
         self._episode_id = episode_id
         self._revision = revision
         self.receipts: list[ToolReceipt] = list(existing or [])
         self.raw: dict[str, bytes] = {}
+        self._observer = observer
 
     def _next_id(self) -> str:
         return f"R{len(self.receipts) + 1:02d}"
@@ -401,6 +405,8 @@ class ReceiptLedger:
         )
         self.receipts.append(receipt)
         self.raw[receipt_id] = result.raw_response
+        if self._observer is not None:
+            await self._observer(result, receipt)
         return receipt
 
     async def raw_bytes(self, receipt: ToolReceipt) -> bytes:
