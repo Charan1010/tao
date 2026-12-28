@@ -221,3 +221,16 @@ The test runs actual independent draft and produce containers, then verifies
 the final private reel through the lean API image. Its local volume and silent
 demo audio are test fixtures only. Production uses managed Azure storage and
 Azure Jobs.
+
+The Azure infrastructure templates are in `infra/`. Validate them without
+Azure credentials:
+
+```bash
+bash scripts/build_infra.sh
+```
+
+This downloads a pinned official Bicep compiler, verifies its hash, compiles
+the bootstrap and studio templates, and checks key security invariants.
+Review `docs/Tao_M8/07_AZURE_DEPLOYMENT.md` before any resource provisioning.
+The example parameter files contain placeholders, not working credentials
+or deployment targets.

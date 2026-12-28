@@ -117,7 +117,7 @@ def _validate_request(settings: Settings, inputs: EpisodeInput) -> None:
             corpus_for_question(inputs.question)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-    elif settings.missing_settings_for("draft"):
+    elif settings.studio_executor == ExecutorKind.LOCAL and settings.missing_settings_for("draft"):
         raise HTTPException(503, "Draft provider is not configured")
 
 
@@ -205,7 +205,14 @@ def create_app(
                     raise RuntimeError("No authorized artifact delivery adapter")
             yield
 
-    app = FastAPI(title="Tao", version=APP_VERSION, docs_url="/api/docs", lifespan=lifespan)
+    cloud = settings.studio_executor == ExecutorKind.AZURE
+    app = FastAPI(
+        title="Tao",
+        version=APP_VERSION,
+        docs_url=None if cloud else "/api/docs",
+        openapi_url=None if cloud else "/openapi.json",
+        lifespan=lifespan,
+    )
 
     @app.exception_handler(StateNotFound)
     @app.exception_handler(ArtifactNotFound)
@@ -223,7 +230,13 @@ def create_app(
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
-        missing = {mode: settings.missing_settings_for(mode) for mode in ("draft", "produce")}
+        # In Azure the API deliberately has no inference keys. The exact deployed job
+        # template is validated before dispatch, then the worker checks its own settings.
+        missing = (
+            {}
+            if cloud
+            else {mode: settings.missing_settings_for(mode) for mode in ("draft", "produce")}
+        )
         return {
             "status": "ok",
             "version": APP_VERSION,
@@ -231,7 +244,9 @@ def create_app(
             "storage": settings.studio_storage.value,
             "executor": settings.studio_executor.value,
             "demo": settings.studio_mode is StudioMode.DEMO,
-            "live_ready": {mode: not names for mode, names in missing.items()},
+            "live_ready": None if cloud else {mode: not names for mode, names in missing.items()},
+            "provider_readiness": "validated_at_job_dispatch" if cloud else "local_credentials",
+            "serving_enabled": settings.studio_serving_enabled,
             "live_missing_settings": missing,
         }
 
@@ -316,7 +331,9 @@ def create_app(
         if settings.studio_mode == StudioMode.LIVE:
             if not body.authorize_paid_calls:
                 raise HTTPException(400, "Explicit paid production approval required")
-            if settings.missing_settings_for(JobMode.PRODUCE.value):
+            if settings.studio_executor == ExecutorKind.LOCAL and settings.missing_settings_for(
+                JobMode.PRODUCE.value
+            ):
                 raise HTTPException(503, "Production provider is not configured")
         approved = await c.approve(
             episode_id,
