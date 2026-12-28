@@ -44,3 +44,26 @@ calls, or implement HTTP routes. The state tests use synthetic per-role artifact
 to verify the state/ownership/integrity contract, not a claim of a rendered real video.
 Revision regeneration, heartbeat/reconciliation, actual stage events and Azure Table/Blob
 adapters are subsequent gates; the original manual CI pipelines still work unchanged.
+
+## PR B1 — actual draft execution (M0–M3)
+
+The local job entry point now runs the real catalog, planner, ResearchAgent, ReceiptLedger,
+evidence verification and Scriptwriter. It uses the caller's reserved episode UUID, revision,
+question and duration; no historical GitHub run ID or corpus-family routing. M0/M1/M2 output
+manifests are persisted before each next stage reads them, and M3 revalidates saved receipt
+hashes and exact quotations. Model calls recheck ownership before every request. A source
+or script review failure retains a private diagnostic manifest without advancing the stage
+or enabling production. Job 1 exits at awaiting_approval or needs_review.
+
+Read-only live MCP exploration on 28 December returned actual discovered entities and exact
+loci outside the original demos: Yoga Sutras `yoga:concept/chitta` → `ys:1.2`, Vedic
+Saṃhitās `veda:concept/rita` → `rv:1.1.8`. Captured raw search/network/verse responses
+are attributed to Viśvarūpa and retained with hashes in the test fixture. Two tests replay
+those exact graph responses through the real entry point with explicitly scripted LLM
+responses, proving both source types can reach M3 review. Additional tests prove insufficient
+evidence/invalid script cannot reach approval and demo cannot silently call live services.
+These offline replays do not claim a new paid live film or full arbitrary-corpus editorial quality.
+
+No Azure provisioning, paid model request or automatic publishing. Local state is used
+until adapter gate. Production job (M4–M7), reconciliation, UI event projection and actual
+deployment remain separate subsequent changes.

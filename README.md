@@ -5,6 +5,12 @@ build contract: [docs/architecture/README.md](docs/architecture/README.md) (read
 [06_REVIEW_AND_CHANGELOG.md](docs/architecture/06_REVIEW_AND_CHANGELOG.md) last; it records every
 change to the original design).
 
+## Deployment design (M8)
+
+See [M8 deployment design](docs/Tao_M8/00_READ_ME_FIRST.md): two separately sized jobs, private
+Blob/Table, ACR and a stage-by-stage studio. This design supersedes the historical one-job
+and FFmpeg decisions in the original handoff. Azure resources are not provisioned yet.
+
 ## Status
 
 | Milestone | State |
@@ -16,9 +22,11 @@ change to the original design).
 | M2 follow-up — planner/research redesign, semantic catalog, provider-neutral LLM (Azure/Ollama/Groq/xAI) | Done, tested offline |
 | M3 — scriptwriter (curation, grounded beat draft, quote hydration, report persistence) | Done, fixture-validated offline |
 | M4 — storyboard planner (director draft + deterministic validation/hydration + artifacts) | Implemented and fixture-validated offline; manual paid Azure workflow ready |
-| M5 — narration context, LLM expressive direction, SSML + measured timeline contract | Live phrase-level Neerja accepted (run 51999856065) |
-| M6 — visual director, FLUX still-image generation, references, review and asset manifest | Offline fixture validated; explicit paid workflow provided; creative live audition pending |
-| M7–M9 | Not started. |
+| M5 — narration context, LLM expressive direction, SSML + measured timeline contract | Andrew Dragon HD Omni and measured Madhur Sanskrit accepted (run 52225453608) |
+| M6 — visual director, FLUX still-image generation, references, review and asset manifest | Cinematic visual sequences approved (run 52227443566) |
+| M7 — Remotion creative editor | Approved private Gita/Katha previews, measured Sanskrit timing |
+| M8 — deployment / studio | Durable local state and real draft runner; produce/API/UI/Azure adapters pending |
+| M9 — deployed live validation | Not started. |
 
 ## Prerequisites (Windows PowerShell)
 
@@ -89,7 +97,8 @@ uv run python scripts/demo_research.py --llm gemini --authorize-paid-calls --que
 uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1
 #   then open http://127.0.0.1:8000/api/health (per-mode live readiness)
 uv run python -m backend.job --episode-id <uuid> --mode draft --revision 1 --run-id <uuid>
-#   exit codes: 2 usage, 3 workflow not implemented yet (job wiring arrives in M3), 4 live settings missing for mode
+#   requires a reserved episode in local workflow state; draft runner is wired
+#   exit codes: 2 usage, 3 produce not yet wired, 4 config or explicit replay missing
 ```
 
 ### Maintaining the MCP contract

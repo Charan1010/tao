@@ -63,3 +63,14 @@ The existing production client successfully initialized against the actual MCP e
 | [Yoga Sūtras](https://visvarupa.pages.dev/explore/yoga-sutras) | 195 | 302 |
 
 The source reports graph data under CC BY 4.0 with verse locus/link attribution. Original verse/translation rights and eligibility must still be checked individually by existing verifiers. These counts are not fixed assumptions downstream. Source: [Viśvarūpa](https://visvarupa.pages.dev/), live MCP canon metadata. Only actual future retrieved records can be cited in a video.
+
+### Additional verified source exploration
+Read-only calls on December 28, 2026 discovered `veda:concept/rita` at `rv:1.1.8`
+and `yoga:concept/chitta` at `ys:1.2`; both network expansion and exact get_verse
+succeeded. The source attributes Sanskrit transcription to Wikisource (CC BY-SA 4.0,
+underlying text public domain), the Vedic English study rendering to Viśvarūpa (CC BY 4.0,
+review status), and the Yoga English translation to Vivekananda (1896, public domain).
+Tests preserve source links, response hashes and license metadata; allow the verifier
+to decide quote eligibility, never a topic-specific rule. The fixture includes actual
+responses, not a reconstructed verse. A scripted LLM replay tests the pipeline, not
+the editorial quality of a live generated answer.

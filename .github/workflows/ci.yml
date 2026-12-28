@@ -4,7 +4,8 @@ on:
   push:
     branches: [main, 'feature/**', 'hotfix/**']
   pull_request:
-    branches: [main]
+    # Stacked M8 PRs must validate against their immediate parent before main.
+    branches: [main, 'm8-*']
 
 permissions:
   contents: read
@@ -130,8 +131,10 @@ jobs:
           fetch-depth: 0
 
       - name: Check commit messages (Conventional Commits)
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          bad=$(git log --format=%s --no-merges origin/${{ github.base_ref }}..HEAD | \
+          bad=$(git log --format=%s --no-merges "origin/$BASE_REF..HEAD" | \
             grep -vE '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore)(\(.+\))?!?: .+' || true)
           if [ -n "$bad" ]; then
             echo "Non-conventional commit messages:"; echo "$bad"; exit 1
@@ -139,8 +142,10 @@ jobs:
           echo "Commit messages look good"
 
       - name: PR size check
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          LINES=$(git diff --shortstat origin/${{ github.base_ref }}...HEAD -- . \
+          LINES=$(git diff --shortstat "origin/$BASE_REF...HEAD" -- . \
             ':(exclude)uv.lock' ':(exclude)tests/fixtures/**' | awk '{print $4+$6}')
           echo "Changed lines (excluding lockfile/fixtures): ${LINES:-0}"
           if [ "${LINES:-0}" -gt 800 ]; then

@@ -98,7 +98,8 @@ class StageManifest(StrictModel):
     run_id: UUID
     stage: Stage
     attempt: int = Field(default=1, ge=1, le=9999)
-    status: Literal["ready"] = "ready"
+    status: Literal["ready", "needs_review"] = "ready"
+    review_reason: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,99}$")
     inputs: dict[Stage, BlobPointer] = Field(default_factory=dict)
     outputs: dict[str, BlobPointer] = Field(min_length=1)
     warnings: list[str] = Field(default_factory=list, max_length=100)
@@ -116,10 +117,18 @@ class StageManifest(StrictModel):
 
     @model_validator(mode="after")
     def _owned_complete(self) -> StageManifest:
-        missing = REQUIRED_OUTPUTS[self.stage] - self.outputs.keys()
+        required = REQUIRED_OUTPUTS[self.stage]
+        if self.status == "needs_review":
+            if self.stage not in {Stage.M2, Stage.M3} or not self.review_reason:
+                raise ValueError("Only M2/M3 may publish a bounded review outcome with a reason")
+            if self.stage == Stage.M3:
+                required = frozenset({"review"})
+        elif self.review_reason is not None:
+            raise ValueError("Ready stage cannot have a review reason")
+        missing = required - self.outputs.keys()
         if missing:
             raise ValueError(f"Missing required outputs for {self.stage}: {sorted(missing)}")
-        for role in REQUIRED_OUTPUTS[self.stage]:
+        for role in required:
             expected_type = {"narration_master": "audio/wav", "video": "video/mp4"}.get(
                 role, "application/json"
             )
@@ -182,6 +191,7 @@ class EpisodeState(StrictModel):
     active_run_id: UUID
     runs: dict[UUID, WorkflowRun]
     stage_manifests: dict[Stage, BlobPointer] = Field(default_factory=dict)
+    review_manifest: BlobPointer | None = None
     candidate_script: BlobPointer | None = None
     approval: Approval | None = None
     safe_error: str | None = None

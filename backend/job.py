@@ -17,9 +17,13 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from backend.core.config import StudioMode, get_settings
+from backend.core.config import StorageKind, StudioMode, get_settings
 from backend.core.logs import configure_logging, log_context
-from backend.core.models import JobMode
+from backend.core.models import EpisodeStatus, JobMode
+from backend.storage.local import LocalArtifactStore
+from backend.storage.workflow_state import LocalStateStore
+from backend.workflows.coordinator import WorkflowCoordinator
+from backend.workflows.draft import DraftRuntime, run_draft
 
 log = logging.getLogger("backend.job")
 
@@ -80,10 +84,35 @@ def parse_args(argv: Sequence[str] | None = None) -> RunArgs:
         parser.error(str(exc))
 
 
-async def job_main(run: RunArgs) -> int:
-    # Draft (M2–M3) and produce (M4–M6) workflows are not implemented yet.
-    log.error("Job mode %s is not implemented yet", run.mode.value)
-    return EXIT_NOT_IMPLEMENTED
+async def job_main(run: RunArgs, *, runtime: DraftRuntime | None = None) -> int:
+    settings = get_settings()
+    if run.mode == JobMode.PRODUCE:
+        log.error("Produce job wiring is not implemented yet")
+        return EXIT_NOT_IMPLEMENTED
+    if settings.studio_storage != StorageKind.LOCAL:
+        log.error("Azure state/artifact adapters are not implemented yet")
+        return EXIT_CONFIG
+    # Local-only initial implementation. Demo needs explicitly injected replay data,
+    # never a live MCP/model or a canned answer presented as a new question.
+    if runtime is None and settings.studio_mode == StudioMode.DEMO:
+        log.error("Demo draft requires an explicit offline replay runtime")
+        return EXIT_CONFIG
+    store = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
+    coordinator = WorkflowCoordinator(store, LocalArtifactStore(settings.studio_data_dir))
+    state = await run_draft(
+        coordinator,
+        episode_id=uuid.UUID(run.episode_id),
+        revision=run.revision,
+        run_id=uuid.UUID(run.run_id),
+        settings=settings,
+        runtime=runtime or DraftRuntime.live(settings),
+    )
+    # needs_review is a deliberate bounded business outcome, not a retryable crash.
+    return (
+        EXIT_OK
+        if state.status in {EpisodeStatus.AWAITING_APPROVAL, EpisodeStatus.NEEDS_REVIEW}
+        else EXIT_FAILED
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

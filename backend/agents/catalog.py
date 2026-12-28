@@ -448,9 +448,11 @@ async def persist_context_index(
     index: PlannerContextIndex,
 ) -> dict[str, str]:
     """Per-revision snapshot: raw resource bytes + the exact index the models were shown."""
-    for content in builder.resources:
+    resources: dict[str, str] = {}
+    for i, content in enumerate(builder.resources, start=1):
         key = revision_key(episode_id, revision, "catalog", _resource_key_name(content.uri))
         await store.put_bytes(key, content.raw_response, content_type="application/json")
+        resources[f"catalog_resource_{i:02d}"] = key
     snapshot_key = revision_key(episode_id, revision, "catalog_snapshot.json")
     await put_json(store, snapshot_key, index.document)
-    return {"catalog_snapshot": snapshot_key}
+    return {"catalog_snapshot": snapshot_key, **resources}

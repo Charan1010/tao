@@ -220,16 +220,19 @@ def test_job_cli_invalid_env_is_usage_error(monkeypatch, overrides):
     assert job.main([]) == job.EXIT_USAGE
 
 
-def test_live_job_checks_only_its_mode_settings(monkeypatch):
+def test_live_job_checks_only_its_mode_settings(monkeypatch, tmp_path):
     _set_job_env(monkeypatch, JOB_MODE="draft")
     live = demo_settings(studio_mode="live")
     monkeypatch.setattr(job, "get_settings", lambda: live)
     assert job.main([]) == job.EXIT_CONFIG
     llm_only = demo_settings(
-        studio_mode="live", azure_openai_base_url="https://r.openai.azure.com/openai/v1/"
+        studio_mode="live",
+        azure_openai_base_url="https://r.openai.azure.com/openai/v1/",
+        studio_data_dir=tmp_path,
     )
     monkeypatch.setattr(job, "get_settings", lambda: llm_only)
-    assert job.main([]) == job.EXIT_NOT_IMPLEMENTED  # draft not blocked by media settings
+    # No reserved episode, so the real draft entry point safely refuses before provider calls.
+    assert job.main([]) == job.EXIT_FAILED  # draft not blocked by media settings
     monkeypatch.setenv("JOB_MODE", "produce")
     assert job.main([]) == job.EXIT_CONFIG
 
