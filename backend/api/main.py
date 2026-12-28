@@ -301,13 +301,17 @@ def create_app(
 
     # Same-origin build, no third-party scripts/CDN and no filesystem path from a client.
     studio_dist = FilePath(__file__).resolve().parents[2] / "frontend" / "dist"
-    asset_names = {"studio.js": "text/javascript", "studio.css": "text/css"}
+    asset_names = {
+        "studio.js": "text/javascript",
+        "studio.css": "text/css",
+        "devanagari.woff2": "font/woff2",
+    }
     studio_headers = {
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": (
             "default-src 'none'; script-src 'self'; style-src 'self'; "
-            "img-src 'self'; media-src 'self'; connect-src 'self'; "
+            "img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'self'; "
             "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
         ),
         "Referrer-Policy": "no-referrer",

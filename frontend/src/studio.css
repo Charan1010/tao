@@ -1,3 +1,9 @@
+@font-face {
+  font-family: "Tao Devanagari";
+  src: url("/studio-assets/devanagari.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
 :root {
   font-family:
     Inter,
@@ -990,4 +996,28 @@ audio {
     scroll-behavior: auto !important;
     transition: none !important;
   }
+}
+
+.verse-text .sanskrit {
+  font-family: "Tao Devanagari", sans-serif;
+  font-size: 25px;
+  line-height: 1.65;
+  color: #f2e8c9;
+  white-space: pre-wrap;
+}
+.verse-text .transliteration {
+  font-style: italic;
+  font-size: 13px;
+  color: var(--muted);
+}
+.verse-text .translation {
+  font-size: 16px;
+  color: var(--text);
+}
+.json {
+  font-family: ui-monospace, "Tao Devanagari", monospace;
+}
+.logo {
+  font-family: Georgia, serif;
+  font-weight: 700;
 }
