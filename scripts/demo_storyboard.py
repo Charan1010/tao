@@ -31,6 +31,10 @@ from backend.providers.azure_llm import (  # noqa: E402
     scripted_json,
 )
 from backend.providers.llm_factory import build_language_model  # noqa: E402
+from backend.storage.episode_selection import (  # noqa: E402
+    legacy_episode_alias,
+    select_episode_rows,
+)
 from backend.storage.interface import put_json, revision_key  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
 
@@ -166,7 +170,6 @@ def _load_snapshot(
         if not path.exists():
             raise SystemExit(f"Missing required M3 snapshot file: {path}")
     script_bytes = script_path.read_bytes()
-    script_doc = json.loads(script_bytes)
     script_context = json.loads(context_path.read_text(encoding="utf-8"))
     script_report = json.loads(report_path.read_text(encoding="utf-8"))
     episode_id, revision, revision_token = _episode_revision_from_script_attempt_dir(
@@ -179,7 +182,7 @@ def _load_snapshot(
         script_report=script_report,
     )
     return {
-        "family": _classify_family(script_doc, script_context),
+        "family": legacy_episode_alias(episode_id) or "unknown",
         "script_bytes": script_bytes,
         "script_context": script_context,
         "script_report": script_report,
@@ -201,45 +204,10 @@ def _select_workloads(
     *,
     episode_selection: str,
 ) -> list[dict[str, Any]]:
-    if episode_selection == "all":
-        return snapshots
-    need = {"gita", "katha"} if episode_selection == "both" else {episode_selection}
-    load_error_rows = [row for row in snapshots if "load_error" in row]
-    selected: dict[str, list[dict[str, Any]]] = {family: [] for family in need}
-    for row in snapshots:
-        family = str(row.get("family") or "unknown")
-        if family in need:
-            selected[family].append(row)
-    missing = sorted(need - set(selected.keys()))
-    ambiguous = sorted(family for family in need if len(selected[family]) > 1)
-    if ambiguous:
-        details = []
-        for family in ambiguous:
-            ids = [f"{item.get('episode_id')}@{item.get('revision')}" for item in selected[family]]
-            details.append(f"{family}: {ids}")
-        raise SystemExit(
-            "Ambiguous episode selection; multiple snapshots match requested families: "
-            + "; ".join(details)
-        )
-    missing = sorted(family for family in need if not selected[family])
-    if missing:
-        if load_error_rows:
-            ordered = [
-                selected[key][0] for key in ("gita", "katha") if key in selected and selected[key]
-            ]
-            seen = {(row.get("episode_id"), row.get("revision")) for row in ordered}
-            for row in load_error_rows:
-                marker = (row.get("episode_id"), row.get("revision"))
-                if marker in seen:
-                    continue
-                ordered.append(row)
-                seen.add(marker)
-            return ordered
-        raise SystemExit(
-            "Requested episode_selection "
-            f"{episode_selection}, but missing episodes: {', '.join(missing)}"
-        )
-    return [selected[key][0] for key in ("gita", "katha") if key in selected]
+    try:
+        return select_episode_rows(snapshots, episode_selection)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _visual_role(idx: int, total: int, beat: StoryboardBeatContext) -> str:
@@ -590,7 +558,7 @@ async def run(args: argparse.Namespace) -> int:
     if args.fixture_mode:
         if args.llm != "scripted":
             raise SystemExit("--fixture-mode requires --llm scripted")
-        fixtures = ["gita", "katha"] if args.fixture == "both" else [args.fixture]
+        fixtures = ["gita", "katha"] if args.fixture in {"both", "all"} else [args.fixture]
         for name in fixtures:
             loaded = _load_fixture(name)
             script_doc = json.loads(loaded["script_bytes"])
@@ -659,7 +627,7 @@ async def run(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fixture", choices=["both", "gita", "katha"], default="both")
+    parser.add_argument("--fixture", choices=["all", "both", "gita", "katha"], default="both")
     parser.add_argument(
         "--llm",
         choices=["scripted", "azure", "ollama", "groq", "gemini", "xai"],
@@ -689,9 +657,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--episode-selection",
-        choices=["both", "gita", "katha", "all"],
-        default="both",
-        help="which episodes to select from M3 artifact mode",
+        default="all",
+        help="all, UUID[/revision], or legacy both/gita/katha",
     )
     parser.add_argument("--aspect-ratio", choices=["9:16", "16:9"], default="9:16")
     parser.add_argument(

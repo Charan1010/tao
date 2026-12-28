@@ -94,3 +94,69 @@ def test_resolve_workloads_from_index_rejects_conflicting_embedded_source_run(tm
             evidence_rel="attempts/research-01/evidence.json",
             receipts_index_rel="attempts/research-01/mcp_receipts_index.json",
         )
+
+
+def test_m2_index_all_keeps_unknown_multiple_ids_and_revisions(tmp_path):
+    episode_a = "5e80aa54-5f2b-4b42-8fed-191bb97c2100"
+    episode_b = "13e09fc1-ea01-4aae-b435-5ae1daa9bc1a"
+    rows = []
+    # Rebase test-only fixture identity to exercise non-demo episode IDs and titles.
+    for episode, rev, topic in (
+        (episode_a, 2, "What is wisdom in the Vedas?"),
+        (episode_a, 7, "How does a Vedic seeker learn?"),
+        (episode_b, 9, "What is the role of silence?"),
+    ):
+        revision_dir = tmp_path / "artifacts" / episode / "revisions" / f"{rev:04d}"
+        attempt = revision_dir / "attempts/research-01"
+        attempt.mkdir(parents=True)
+        (attempt / "evidence.json").write_text(
+            json.dumps({"episode_id": episode, "question": topic, "evidence": []})
+        )
+        (attempt / "mcp_receipts_index.json").write_text('{"receipts":[]}')
+        rows.append(
+            json.dumps(
+                {
+                    "episode_id": episode,
+                    "question": topic,
+                    "path": str(revision_dir.relative_to(tmp_path)),
+                }
+            )
+        )
+    index = tmp_path / "index.jsonl"
+    index.write_text("\n".join(rows + rows[:1]) + "\n")
+
+    def resolve(selector):
+        return _resolve_workloads_from_index(
+            index,
+            episode_selection=selector,
+            expected_source_run=None,
+            evidence_rel="attempts/research-01/evidence.json",
+            receipts_index_rel="attempts/research-01/mcp_receipts_index.json",
+        )
+
+    found = resolve("all")
+    assert {(r[4]["episode_id"], r[4]["research_revision"]) for r in found} == {
+        (episode_a, 2),
+        (episode_a, 7),
+        (episode_b, 9),
+    }
+    assert all(r[0] is None for r in found)
+    assert resolve(episode_a + "/0007")[0][4]["research_revision"] == 7
+    assert resolve(episode_b)[0][4]["research_revision"] == 9
+    with pytest.raises(SystemExit, match="Ambiguous"):
+        resolve(episode_a)
+    with pytest.raises(SystemExit, match="Revision"):
+        resolve(episode_a + "/../2")
+
+
+def test_m2_index_rejects_revision_path_traversal(tmp_path):
+    index = tmp_path / "index.jsonl"
+    index.write_text(json.dumps({"path": "../artifacts/xyz/revisions/0001"}))
+    with pytest.raises(SystemExit, match="Invalid research revision path"):
+        _resolve_workloads_from_index(
+            index,
+            episode_selection="all",
+            expected_source_run=None,
+            evidence_rel="attempts/research-01/evidence.json",
+            receipts_index_rel="attempts/research-01/mcp_receipts_index.json",
+        )

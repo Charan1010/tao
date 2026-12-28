@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from backend.providers.azure_image import (  # noqa: E402
 )
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json  # noqa: E402
 from backend.providers.llm_factory import build_language_model  # noqa: E402
+from backend.storage.episode_selection import select_episode_rows  # noqa: E402
 from backend.storage.local import LocalArtifactStore  # noqa: E402
 
 FIXTURE_M34 = ROOT / "docs" / "Tao_M5" / "fixtures"
@@ -45,7 +47,33 @@ def _read_files(directory: Path, names: tuple[str, ...]) -> dict[str, bytes]:
 
 
 def _selected_families(selection: str) -> list[str]:
-    return ["gita", "katha"] if selection == "both" else [selection]
+    if selection in {"both", "all"}:
+        return ["gita", "katha"]
+    if selection not in {"gita", "katha"}:
+        raise VisualFailed("Fixture mode supports all, both, gita or katha only")
+    return [selection]
+
+
+def _safe_read(root: Path, path: Path) -> bytes:
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise VisualFailed("Artifact path escapes snapshot root")
+    return path.read_bytes()
+
+
+def _discover_storyboards(root: Path, selection: str) -> list[tuple[str, str, Path]]:
+    discovered = []
+    for path in sorted(root.glob("artifacts/*/revisions/*/attempts/storyboard-01")):
+        episode, revision = path.parents[3].name, path.parents[1].name
+        if not re.fullmatch(r"[0-9]{4}", revision) or int(revision) == 0:
+            raise VisualFailed("Invalid revision in M4 artifact")
+        if not path.resolve().is_relative_to(root.resolve()) or not path.is_dir():
+            raise VisualFailed("Unsafe storyboard artifact path")
+        discovered.append({"episode_id": episode, "revision": int(revision), "path": path})
+    try:
+        selected = select_episode_rows(discovered, selection)
+    except ValueError as exc:
+        raise VisualFailed(str(exc)) from exc
+    return [(r["episode_id"], f"{r['revision']:04d}", r["path"]) for r in selected]
 
 
 def fixture_context(family: str) -> VisualContext:
@@ -104,42 +132,31 @@ def artifact_contexts(args: argparse.Namespace) -> list[VisualContext]:
         raise VisualFailed("Explicit M2, M3 and M4 snapshot roots required")
     if bool(args.m5_snapshot_root) != bool(args.m5_run_id):
         raise VisualFailed("Optional M5 run and snapshot root must be supplied together")
-    paths = sorted(args.m4_snapshot_root.glob("artifacts/*/revisions/*/attempts/storyboard-01"))
     contexts = []
-    seen = set()
-    expected_families = set(_selected_families(args.episode_selection))
-    for path in paths:
-        episode, revision = path.parents[3].name, path.parents[1].name
-        if len(revision) != 4 or not revision.isdigit():
-            raise VisualFailed("Invalid revision in M4 artifact")
-        storyboard_ctx = read_object((path / "storyboard_context.json").read_bytes())
-        title = str(storyboard_ctx["source"].get("script_title", "")).lower()
-        family = (
-            "katha"
-            if "katha" in title or "upanishad" in title
-            else "gita"
-            if "gita" in title
-            else "unknown"
-        )
-        if family not in expected_families:
-            continue
-        if family in seen:
-            raise VisualFailed("Ambiguous selected episode/revision in M4 snapshot")
-        seen.add(family)
+    for episode, revision, path in _discover_storyboards(
+        args.m4_snapshot_root, args.episode_selection
+    ):
         m2 = _snapshot_path(args.m2_snapshot_root, episode, revision, "research")
         m3 = _snapshot_path(args.m3_snapshot_root, episode, revision, "script")
         raw = {
-            "m2_evidence.json": (m2 / "evidence.json").read_bytes(),
-            "m2_mcp_receipts_index.json": (m2 / "mcp_receipts_index.json").read_bytes(),
-            "m2_research_plan.json": (m2.parents[1] / "research_plan.json").read_bytes(),
-            **_read_files(m3, M3_FILES),
-            **_read_files(path, M4_FILES),
+            "m2_evidence.json": _safe_read(args.m2_snapshot_root, m2 / "evidence.json"),
+            "m2_mcp_receipts_index.json": _safe_read(
+                args.m2_snapshot_root, m2 / "mcp_receipts_index.json"
+            ),
+            "m2_research_plan.json": _safe_read(
+                args.m2_snapshot_root, m2.parents[1] / "research_plan.json"
+            ),
+            **{name: _safe_read(args.m3_snapshot_root, m3 / name) for name in M3_FILES},
+            **{name: _safe_read(args.m4_snapshot_root, path / name) for name in M4_FILES},
         }
         if args.m5_snapshot_root:
             m5 = _snapshot_path(args.m5_snapshot_root, episode, revision, "audio")
-            raw.update(_read_files(m5, M5_FILES))
+            raw.update({name: _safe_read(args.m5_snapshot_root, m5 / name) for name in M5_FILES})
             tl = read_object(raw["audio_timeline.json"])
-            if sha256((m5 / "narration.wav").read_bytes()) != tl["audio"]["sha256"]:
+            if (
+                sha256(_safe_read(args.m5_snapshot_root, m5 / "narration.wav"))
+                != tl["audio"]["sha256"]
+            ):
                 raise VisualFailed("M5 WAV hash mismatch")
         contexts.append(
             prepare_visual_context(
@@ -152,8 +169,6 @@ def artifact_contexts(args: argparse.Namespace) -> list[VisualContext]:
                 m5_run_id=args.m5_run_id,
             )
         )
-    if seen != expected_families:
-        raise VisualFailed("Missing selected M4 episode(s): " + ", ".join(expected_families - seen))
     return contexts
 
 
@@ -235,7 +250,7 @@ async def run(args: argparse.Namespace) -> int:
                     context, previous, provider, run_id=args.resume_run_id, mode=args.director_mode
                 )
                 if existing is not None:
-                    resumes[context.episode_id] = existing
+                    resumes[(context.episode_id, context.revision)] = existing
         if args.cinematic_refine:
             if args.director_mode != "llm" or args.review_mode == "human":
                 raise VisualFailed("Cinematic generation requires LLM direction and review")
@@ -245,8 +260,8 @@ async def run(args: argparse.Namespace) -> int:
         # Existing cached candidates do not consume a new image submission.
         if (
             sum(
-                len(c.assets) - len(resumes[c.episode_id].records)
-                if c.episode_id in resumes
+                len(c.assets) - len(resumes[(c.episode_id, c.revision)].records)
+                if (c.episode_id, c.revision) in resumes
                 else len(c.assets)
                 for c in contexts
             )
@@ -294,14 +309,16 @@ async def run(args: argparse.Namespace) -> int:
                 )
             # Keep enough budget reserved for the rest of the selected episodes.
             reserve = sum(
-                len(c.assets) - len(resumes[c.episode_id].records)
-                if c.episode_id in resumes
+                len(c.assets) - len(resumes[(c.episode_id, c.revision)].records)
+                if (c.episode_id, c.revision) in resumes
                 else len(c.assets)
                 for c in contexts[i + 1 :]
             )
             if args.cinematic_refine and args.review_mode == "llm_repair":
                 current_base = len(context.assets) - (
-                    len(resumes[context.episode_id].records) if context.episode_id in resumes else 0
+                    len(resumes[(context.episode_id, context.revision)].records)
+                    if (context.episode_id, context.revision) in resumes
+                    else 0
                 )
                 # Later episodes keep up to two optional repairs each after
                 # all their mandatory base stills are reserved.
@@ -320,13 +337,13 @@ async def run(args: argparse.Namespace) -> int:
                     max_images=limit, max_repairs=2 if args.review_mode == "llm_repair" else 0
                 ),
                 attempt=args.attempt,
-                resume=resumes.get(context.episode_id),
+                resume=resumes.get((context.episode_id, context.revision)),
                 cinematic_refine=args.cinematic_refine,
             )
             remaining -= result.report.get("attempted_images", 0)
             summary["results"].append(result.report)
             print(
-                f"M6 {context.episode_id}: {result.report['status']}; "
+                f"M6 {context.episode_id}/{context.revision:04d}: {result.report['status']}; "
                 f"ready={result.report.get('ready_count', 0)}/{len(context.assets)}, "
                 f"new={result.report.get('new_images', 0)}, "
                 f"cache={result.report.get('cache_hits', 0)}"
@@ -379,7 +396,11 @@ async def run(args: argparse.Namespace) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input-mode", choices=["fixture", "artifact", "smoke"], default="fixture")
-    p.add_argument("--episode-selection", choices=["both", "gita", "katha"], default="both")
+    p.add_argument(
+        "--episode-selection",
+        default="all",
+        help="all, legacy both/gita/katha, or canonical UUID[/revision]",
+    )
     p.add_argument("--director-mode", choices=["deterministic", "llm"], default="llm")
     p.add_argument("--llm", choices=["scripted", "azure"], default="scripted")
     p.add_argument("--model")

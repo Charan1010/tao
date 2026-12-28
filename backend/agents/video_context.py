@@ -11,10 +11,13 @@ import re
 import unicodedata
 import wave
 import zipfile
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath
 
 from PIL import Image
+
+from backend.storage.episode_selection import LEGACY_EPISODES, select_episode_rows
 
 PINS = {
     "m2": "51771934367",
@@ -24,10 +27,7 @@ PINS = {
     "m6": "52104854600",
 }
 FPS = 30
-EPISODES = {
-    "gita": "2a002002-f531-454a-9e23-5c430c187efa",
-    "katha": "32c49301-caa4-4a89-a1fb-1494fb999312",
-}
+EPISODES = LEGACY_EPISODES
 
 
 class VideoFailed(ValueError):
@@ -71,11 +71,76 @@ class Snapshot:
             raise VideoFailed("Artifact item exceeds safety limit")
         return target.read_bytes()
 
+    def episode_revisions(self, stage: str) -> set[tuple[str, int]]:
+        """Inventory only canonical manifest paths; never follow arbitrary ZIP paths."""
+        if stage == "audio":
+            manifest = "audio_timeline.json"
+        elif stage == "visual":
+            manifest = "visual_context.json"
+        else:
+            raise VideoFailed("Unknown manifest stage")
+        pattern = re.compile(
+            rf"artifacts/({UUID_PATTERN})/revisions/([0-9]{{4}})/attempts/{stage}-01/{manifest}"
+        )
+        if self.archive:
+            paths = self.archive.namelist()
+        else:
+            paths = [
+                f.relative_to(self.path).as_posix()
+                for f in self.path.glob(f"artifacts/*/revisions/*/attempts/{stage}-01/{manifest}")
+            ]
+        found = set()
+        for path in paths:
+            match = pattern.fullmatch(path)
+            if match is None:
+                continue
+            episode, rev = match.groups()
+            revision = int(rev)
+            if revision < 1 or rev != f"{revision:04d}":
+                raise VideoFailed("Noncanonical manifest revision")
+            pair = (episode, revision)
+            if pair in found:
+                raise VideoFailed("Duplicate episode/revision manifest")
+            found.add(pair)
+        return found
+
     def json(self, name: str) -> dict:
         obj = json.loads(self.get(name))
         if not isinstance(obj, dict):
             raise VideoFailed("Expected JSON object")
         return obj
+
+
+UUID_PATTERN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+
+@dataclass(frozen=True)
+class EpisodeSelection:
+    episode_id: str
+    revision: int
+
+    @property
+    def output_name(self) -> str:
+        if self.revision == 1:
+            for name, episode in EPISODES.items():
+                if episode == self.episode_id:
+                    return name
+        return f"{self.episode_id}-r{self.revision:04d}"
+
+
+def select_episodes(m5: Snapshot, m6: Snapshot, selector: str = "all") -> list[EpisodeSelection]:
+    """Use the visual snapshot inventory; every chosen visual must match accepted audio."""
+    audio = m5.episode_revisions("audio")
+    visual = m6.episode_revisions("visual")
+    rows = [{"episode_id": ep, "revision": rev} for ep, rev in sorted(visual)]
+    try:
+        selected = select_episode_rows(rows, selector)
+    except ValueError as exc:
+        raise VideoFailed(str(exc)) from exc
+    pairs = [(row["episode_id"], row["revision"]) for row in selected]
+    if any(pair not in audio for pair in pairs):
+        raise VideoFailed("M5/M6 episode/revision manifest mismatch")
+    return [EpisodeSelection(*p) for p in pairs]
 
 
 def frame_boundary(sample: int, rate: int, fps: int = FPS) -> int:
@@ -262,18 +327,80 @@ def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def sequence_for_m7(
+    m6: Snapshot, prefix: str, timeline: dict, report: dict, shots: dict, storyboard: dict
+) -> dict:
+    """Cinematic runs require their sequence manifest; ordinary M6 has one cue per shot."""
+    if report.get("cinematic_refine") is not False:
+        sequence = m6.json(prefix + "cinematic_sequence_manifest.json")
+        if sequence["visual_cues"] != shots["visual_cues"]:
+            raise VideoFailed("M6 cue manifests differ")
+        return sequence
+    if shots.get("timing_kind") != "measured":
+        raise VideoFailed("Noncinematic M6 must use accepted measured M5 timing")
+    rows = shots["shots"]
+    approved = storyboard["shots"]
+    measured = timeline["shots"]
+    if not (
+        [s["shot_id"] for s in rows]
+        == [s["shot_id"] for s in approved]
+        == [s["shot_id"] for s in measured]
+    ):
+        raise VideoFailed("Noncinematic M6/M4/M5 shot order differs")
+    cues = []
+    for row, sh, timed in zip(rows, approved, measured, strict=True):
+        # M6 cannot revise approved creative/timing inputs in this ordinary path.
+        for field in ("asset_id", "narration_text_exact", "verse_overlay", "motion", "transition"):
+            if row.get(field) != sh.get(field):
+                raise VideoFailed(f"Noncinematic M6 shot differs from approved M4: {field}")
+        cues.append(
+            {
+                "cue_id": row["shot_id"],
+                "parent_shot_id": row["shot_id"],
+                "asset_id": row["asset_id"],
+                "asset_sha256": row["asset_sha256"],
+                "asset_status": row["asset_status"],
+                "start_sample": timed["start_sample"],
+                "end_sample": timed["end_sample"],
+                "sample_rate_hz": timeline["audio"]["sample_rate_hz"],
+                "motion": row["motion"],
+                "transition": row["transition"],
+                "verse_overlay": row["verse_overlay"],
+            }
+        )
+    return {
+        "source": shots["source"],
+        "visual_style": shots["visual_style"],
+        "visual_cues": cues,
+        "assessment": None,
+    }
+
+
 def compile_episode(
-    m5: Snapshot, m6: Snapshot, name: str, out: Path, pins: dict[str, str] | None = None
+    m5: Snapshot,
+    m6: Snapshot,
+    name: str | EpisodeSelection,
+    out: Path,
+    pins: dict[str, str] | None = None,
 ) -> dict:
     """Materialize only selected verified bytes into a dedicated local render directory."""
     pins = pins or PINS
-    episode = EPISODES[name]
-    base = f"artifacts/{episode}/revisions/0001/attempts/"
+    selector = name if isinstance(name, str) else f"{name.episode_id}/{name.revision}"
+    selections = select_episodes(m5, m6, selector)
+    if len(selections) != 1:
+        raise VideoFailed("Compile requires exactly one episode/revision")
+    selected = selections[0]
+    name = selected.output_name
+    episode = selected.episode_id
+    revision = selected.revision
+    base = f"artifacts/{episode}/revisions/{revision:04d}/attempts/"
     p, a = base + "visual-01/", base + "audio-01/"
     ctx = m6.json(p + "visual_context.json")
     source = ctx["source"]
-    if source["episode_id"] != episode or any(
-        str(source[f"{k}_run_id"]) != pins[k] for k in ("m2", "m3", "m4", "m5")
+    if (
+        source["episode_id"] != episode
+        or source["revision"] != revision
+        or any(str(source[f"{k}_run_id"]) != pins[k] for k in ("m2", "m3", "m4", "m5"))
     ):
         raise VideoFailed("Pinned source mismatch")
     required = {
@@ -293,7 +420,10 @@ def compile_episode(
         raise VideoFailed("M5/M6 timing bytes differ")
     if timeline.get("synthetic") or timeline["status"] != "ready":
         raise VideoFailed("M5 timeline is not accepted live audio")
-    if timeline["source"]["episode_id"] != episode:
+    if (
+        timeline["source"]["episode_id"] != episode
+        or timeline["source"].get("revision") != revision
+    ):
         raise VideoFailed("M5 episode mismatch")
     raw_wav = m5.get(a + "narration.wav")
     rate, total, pcm = _wave(raw_wav, timeline["audio"])
@@ -302,23 +432,22 @@ def compile_episode(
     report = m6.json(p + "visual_report.json")
     manifest = m6.json(p + "asset_manifest.json")
     shots = m6.json(p + "shot_visual_manifest.json")
-    seq = m6.json(p + "cinematic_sequence_manifest.json")
     sb = m6.json(p + "source/storyboard.json")
     script = m6.json(p + "source/script.json")
     direction = m6.json(p + "source/audio_direction.json")
     evidence = m6.json(p + "source/m2_evidence.json")["evidence"]
+    noncinematic = report.get("cinematic_refine") is False
     if (
         report.get("synthetic")
         or not report.get("technical_handoff_ready")
-        or not shots.get("technical_handoff_ready")
+        or (not noncinematic and not shots.get("technical_handoff_ready"))
     ):
         raise VideoFailed("M6 technical handoff is not ready")
+    seq = sequence_for_m7(m6, p, timeline, report, shots, sb)
     for value in (manifest, shots, seq):
         if value["source"] != source or value.get("visual_style") != report["visual_style"]:
             raise VideoFailed("M6 source or style envelopes differ")
-    if shots["visual_cues"] != seq["visual_cues"]:
-        raise VideoFailed("M6 cue manifests differ")
-    cues = shots["visual_cues"]
+    cues = seq["visual_cues"]
     _validate_intervals(timeline["shots"], total, "shot_id")
     _validate_intervals(cues, total, "cue_id")
     timed = {s["shot_id"]: s for s in timeline["shots"]}
@@ -487,7 +616,9 @@ def compile_episode(
         unmatched += sum(w["start_sample"] is None for w in tokens)
         captions.extend(_caption_pages(tokens, t["start_sample"], t["end_sample"], rate))
     warnings = list(report.get("quality_warnings", []))
-    if not seq.get("assessment"):
+    if noncinematic:
+        warnings.append({"reason": "noncinematic_M6_no_sequence_assessment_conservative_camera"})
+    elif not seq.get("assessment"):
         warnings.append({"reason": "missing_M6_sequence_assessment_conservative_camera"})
     if unmatched:
         warnings.append({"reason": "caption_unmatched_tokens_static_fallback", "count": unmatched})

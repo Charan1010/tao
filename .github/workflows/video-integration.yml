@@ -24,10 +24,9 @@ on:
         default: "52104854600"
         required: true
       episode_selection:
-        description: "Episode(s)"
-        type: choice
-        options: [both, gita, katha]
-        default: both
+        description: "all, legacy both/gita/katha, UUID, or UUID/revision"
+        type: string
+        default: all
       editor_mode:
         description: "Deterministic baseline or LLM cinematic direction"
         type: choice

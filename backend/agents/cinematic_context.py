@@ -14,7 +14,7 @@ from pathlib import Path
 from PIL import Image
 from pydantic import ValidationError
 
-from backend.agents.video_context import Snapshot, VideoFailed, digest
+from backend.agents.video_context import Snapshot, VideoFailed, digest, sequence_for_m7
 from backend.agents.visual_cinematic import Geometry, Transition
 
 
@@ -79,7 +79,14 @@ def build_editor_context(m6: Snapshot, plan: dict, out: Path) -> tuple[dict, lis
     timeline = m6.json(prefix + "source/audio_timeline.json")
     direction = m6.json(prefix + "source/audio_direction.json")
     visual = m6.json(prefix + "visual_direction_applied.json")
-    sequence = m6.json(prefix + "cinematic_sequence_manifest.json")
+    sequence = sequence_for_m7(
+        m6,
+        prefix,
+        timeline,
+        m6.json(prefix + "visual_report.json"),
+        m6.json(prefix + "shot_visual_manifest.json"),
+        m6.json(prefix + "source/storyboard.json"),
+    )
     manifest = m6.json(prefix + "asset_manifest.json")
     if sequence["source"] != source or manifest["source"] != source:
         raise VideoFailed("M7 editor source envelopes differ")

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend.agents.cinematic_editor import direct_episode  # noqa: E402
-from backend.agents.video_context import EPISODES, PINS, Snapshot, compile_episode  # noqa: E402
+from backend.agents.video_context import PINS, Snapshot, compile_episode, select_episodes  # noqa: E402
 from backend.agents.video_qc import verify_video  # noqa: E402
 from backend.core.config import LlmProvider, get_settings  # noqa: E402
 from backend.providers.azure_llm import ScriptedLanguageModel, scripted_json  # noqa: E402
@@ -24,7 +24,11 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--m5-artifact", type=Path, required=True)
     p.add_argument("--m6-artifact", type=Path, required=True)
-    p.add_argument("--episode-selection", choices=["both", *EPISODES], default="both")
+    p.add_argument(
+        "--episode-selection",
+        default="all",
+        help="all, legacy both/gita/katha, UUID, or UUID/revision",
+    )
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--scale", type=float, choices=[0.25, 0.5, 1.0], default=0.5)
     p.add_argument("--concurrency", type=int, choices=range(1, 9), default=3)
@@ -55,13 +59,13 @@ def main() -> int:
     pins = {stage: getattr(args, f"{stage}_run_id") for stage in PINS}
     if not all(x.isdigit() for x in pins.values()):
         p.error("Pinned workflow IDs must be numeric")
-    names = list(EPISODES) if args.episode_selection == "both" else [args.episode_selection]
     args.out_dir.mkdir(parents=True, exist_ok=True)
     plans = []
     with Snapshot(args.m5_artifact) as m5, Snapshot(args.m6_artifact) as m6:
-        for name in names:
+        for selected in select_episodes(m5, m6, args.episode_selection):
+            name = selected.output_name
             out = args.out_dir / name
-            plan = compile_episode(m5, m6, name, out, pins)
+            plan = compile_episode(m5, m6, selected, out, pins)
             if adaptive:
                 if args.editor_fixture_dir:
                     payload = json.loads((args.editor_fixture_dir / f"{name}.json").read_text())
