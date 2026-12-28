@@ -1,0 +1,126 @@
+"""Shared job stage boundary: exact committed inputs and guarded provider calls."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from backend.providers.azure_llm import LanguageModel, LlmResponse, Message
+from backend.storage.interface import put_json, revision_key, sha256_hex
+from backend.storage.workflow_state import StateConflict
+from backend.workflows.contracts import BlobPointer, EpisodeState, Stage, StageManifest
+from backend.workflows.coordinator import WorkflowCoordinator
+
+
+class GuardedModel:
+    """Recheck ownership before each planner/research/script model call, including retries."""
+
+    def __init__(self, inner: LanguageModel, boundary: StageBoundary, stage: Stage) -> None:
+        self._inner_model = inner
+        self._boundary = boundary
+        self._stage = stage
+
+    def __getattr__(self, name: str) -> Any:
+        # Existing Usage/provider/model introspection remains available.
+        return getattr(self._inner_model, name)
+
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[dict[str, Any]] | None = None,
+        response_schema: tuple[str, dict[str, Any]] | None = None,
+        max_output_tokens: int | None = None,
+    ) -> LlmResponse:
+        await self._boundary.check(self._stage)
+        return await self._inner_model.complete(
+            messages,
+            tools=tools,
+            response_schema=response_schema,
+            max_output_tokens=max_output_tokens,
+        )
+
+
+@asynccontextmanager
+async def guarded_model(
+    model: LanguageModel, work: StageBoundary, stage: Stage
+) -> AsyncIterator[GuardedModel]:
+    try:
+        yield GuardedModel(model, work, stage)
+    finally:
+        close = getattr(model, "aclose", None)
+        if close is not None:
+            await close()
+
+
+@dataclass
+class StageBoundary:
+    coordinator: WorkflowCoordinator
+    episode_id: UUID
+    revision: int
+    run_id: UUID
+    claim_id: UUID
+
+    def key(self, *parts: str) -> str:
+        return revision_key(str(self.episode_id), self.revision, *parts)
+
+    async def check(self, stage: Stage) -> EpisodeState:
+        return await self.coordinator.assert_stage_owner(
+            self.episode_id, self.revision, self.run_id, self.claim_id, stage
+        )
+
+    async def pointer(self, key: str, content_type: str = "application/json") -> BlobPointer:
+        raw = await self.coordinator.artifacts.get_bytes(key)
+        return BlobPointer(
+            key=key, sha256=sha256_hex(raw), size=len(raw), content_type=content_type
+        )
+
+    async def publish(
+        self,
+        stage: Stage,
+        outputs: dict[str, BlobPointer],
+        *,
+        warnings: list[str] | None = None,
+        review_reason: str | None = None,
+        failure_reason: str | None = None,
+    ) -> EpisodeState:
+        state = await self.check(stage)
+        return await self.coordinator.publish_stage(
+            StageManifest(
+                episode_id=self.episode_id,
+                revision=self.revision,
+                run_id=self.run_id,
+                stage=stage,
+                inputs=state.stage_manifests,
+                outputs=outputs,
+                warnings=warnings or [],
+                status="failed"
+                if failure_reason
+                else ("needs_review" if review_reason else "ready"),
+                review_reason=review_reason,
+                failure_reason=failure_reason,
+            ),
+            self.claim_id,
+        )
+
+    async def json_pointer(self, key: str, payload: Any) -> BlobPointer:
+        ref = await put_json(self.coordinator.artifacts, key, payload)
+        return BlobPointer(
+            key=ref.key, sha256=ref.sha256, size=ref.size, content_type=ref.content_type
+        )
+
+    async def load_bytes(self, pointer: BlobPointer) -> bytes:
+        raw = await self.coordinator.artifacts.get_bytes(pointer.key)
+        if len(raw) != pointer.size or sha256_hex(raw) != pointer.sha256:
+            raise StateConflict("Committed input bytes changed")
+        return raw
+
+    async def load_json(self, pointer: BlobPointer) -> dict[str, Any]:
+        doc = json.loads(await self.load_bytes(pointer))
+        if not isinstance(doc, dict):
+            raise StateConflict("Stage JSON artifact is not an object")
+        return doc

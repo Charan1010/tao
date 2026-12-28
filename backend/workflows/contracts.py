@@ -98,8 +98,9 @@ class StageManifest(StrictModel):
     run_id: UUID
     stage: Stage
     attempt: int = Field(default=1, ge=1, le=9999)
-    status: Literal["ready", "needs_review"] = "ready"
+    status: Literal["ready", "needs_review", "failed"] = "ready"
     review_reason: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,99}$")
+    failure_reason: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,99}$")
     inputs: dict[Stage, BlobPointer] = Field(default_factory=dict)
     outputs: dict[str, BlobPointer] = Field(min_length=1)
     warnings: list[str] = Field(default_factory=list, max_length=100)
@@ -123,8 +124,14 @@ class StageManifest(StrictModel):
                 raise ValueError("Only M2/M3 may publish a bounded review outcome with a reason")
             if self.stage == Stage.M3:
                 required = frozenset({"review"})
-        elif self.review_reason is not None:
-            raise ValueError("Ready stage cannot have a review reason")
+        elif self.status == "failed":
+            if not self.failure_reason or self.review_reason is not None:
+                raise ValueError("Failed manifest requires a failure reason")
+            required = frozenset({"diagnostic"})
+        elif self.review_reason is not None or self.failure_reason is not None:
+            raise ValueError("Ready stage cannot have a diagnostic reason")
+        if self.status != "failed" and self.failure_reason is not None:
+            raise ValueError("Only failed manifest can have a failure reason")
         missing = required - self.outputs.keys()
         if missing:
             raise ValueError(f"Missing required outputs for {self.stage}: {sorted(missing)}")
@@ -192,6 +199,7 @@ class EpisodeState(StrictModel):
     runs: dict[UUID, WorkflowRun]
     stage_manifests: dict[Stage, BlobPointer] = Field(default_factory=dict)
     review_manifest: BlobPointer | None = None
+    failure_manifest: BlobPointer | None = None
     candidate_script: BlobPointer | None = None
     approval: Approval | None = None
     safe_error: str | None = None

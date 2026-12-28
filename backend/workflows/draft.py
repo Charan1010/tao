@@ -7,12 +7,10 @@ silently calls live inference or substitutes a known-topic script for a differen
 
 from __future__ import annotations
 
-import json
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID, uuid4
 
 from backend.agents.catalog import CatalogBuilder, build_context_index, persist_context_index
@@ -28,12 +26,12 @@ from backend.agents.scriptwriter import (
 )
 from backend.core.config import Settings, StudioMode
 from backend.core.models import EpisodeStatus, JobMode
-from backend.providers.azure_llm import LanguageModel, LlmResponse, Message
+from backend.providers.azure_llm import LanguageModel
 from backend.providers.llm_factory import build_language_model
 from backend.providers.visvarupa_mcp import VisvarupaClient
-from backend.storage.interface import put_json, revision_key, sha256_hex
 from backend.storage.workflow_state import StateConflict
-from backend.workflows.contracts import BlobPointer, EpisodeState, Stage, StageManifest
+from backend.workflows.boundary import StageBoundary, guarded_model
+from backend.workflows.contracts import EpisodeState, Stage
 from backend.workflows.coordinator import WorkflowCoordinator
 
 log = logging.getLogger(__name__)
@@ -67,109 +65,6 @@ class DraftRuntime:
         )
 
 
-class _GuardedModel:
-    """Recheck ownership before each planner/research/script model call, including retries."""
-
-    def __init__(self, inner: LanguageModel, boundary: _DraftBoundary, stage: Stage) -> None:
-        self._inner_model = inner
-        self._boundary = boundary
-        self._stage = stage
-
-    def __getattr__(self, name: str) -> Any:
-        # Existing Usage/provider/model introspection remains available.
-        return getattr(self._inner_model, name)
-
-    async def complete(
-        self,
-        messages: Sequence[Message],
-        *,
-        tools: Sequence[dict[str, Any]] | None = None,
-        response_schema: tuple[str, dict[str, Any]] | None = None,
-        max_output_tokens: int | None = None,
-    ) -> LlmResponse:
-        await self._boundary.check(self._stage)
-        return await self._inner_model.complete(
-            messages,
-            tools=tools,
-            response_schema=response_schema,
-            max_output_tokens=max_output_tokens,
-        )
-
-
-@asynccontextmanager
-async def _model(
-    model: LanguageModel, work: _DraftBoundary, stage: Stage
-) -> AsyncIterator[_GuardedModel]:
-    try:
-        yield _GuardedModel(model, work, stage)
-    finally:
-        close = getattr(model, "aclose", None)
-        if close is not None:
-            await close()
-
-
-@dataclass
-class _DraftBoundary:
-    coordinator: WorkflowCoordinator
-    episode_id: UUID
-    revision: int
-    run_id: UUID
-    claim_id: UUID
-
-    def key(self, *parts: str) -> str:
-        return revision_key(str(self.episode_id), self.revision, *parts)
-
-    async def check(self, stage: Stage) -> EpisodeState:
-        return await self.coordinator.assert_stage_owner(
-            self.episode_id, self.revision, self.run_id, self.claim_id, stage
-        )
-
-    async def pointer(self, key: str, content_type: str = "application/json") -> BlobPointer:
-        raw = await self.coordinator.artifacts.get_bytes(key)
-        return BlobPointer(
-            key=key, sha256=sha256_hex(raw), size=len(raw), content_type=content_type
-        )
-
-    async def publish(
-        self,
-        stage: Stage,
-        outputs: dict[str, BlobPointer],
-        *,
-        warnings: list[str] | None = None,
-        review_reason: str | None = None,
-    ) -> EpisodeState:
-        state = await self.check(stage)
-        return await self.coordinator.publish_stage(
-            StageManifest(
-                episode_id=self.episode_id,
-                revision=self.revision,
-                run_id=self.run_id,
-                stage=stage,
-                inputs=state.stage_manifests,
-                outputs=outputs,
-                warnings=warnings or [],
-                status="needs_review" if review_reason else "ready",
-                review_reason=review_reason,
-            ),
-            self.claim_id,
-        )
-
-    async def json_pointer(self, key: str, payload: Any) -> BlobPointer:
-        ref = await put_json(self.coordinator.artifacts, key, payload)
-        return BlobPointer(
-            key=ref.key, sha256=ref.sha256, size=ref.size, content_type=ref.content_type
-        )
-
-    async def load_json(self, pointer: BlobPointer) -> dict[str, Any]:
-        raw = await self.coordinator.artifacts.get_bytes(pointer.key)
-        if len(raw) != pointer.size or sha256_hex(raw) != pointer.sha256:
-            raise StateConflict("Committed input bytes changed")
-        doc = json.loads(raw)
-        if not isinstance(doc, dict):
-            raise StateConflict("Stage JSON artifact is not an object")
-        return doc
-
-
 async def run_draft(
     coordinator: WorkflowCoordinator,
     *,
@@ -187,7 +82,7 @@ async def run_draft(
         raise StateConflict("Draft does not authorize billed calls")
     claim_id = uuid4()
     state = await coordinator.claim(episode_id, revision, run_id, JobMode.DRAFT, claim_id)
-    work = _DraftBoundary(coordinator, episode_id, revision, run_id, claim_id)
+    work = StageBoundary(coordinator, episode_id, revision, run_id, claim_id)
     try:
         input_pointer = await work.json_pointer(
             work.key("input.json"),
@@ -221,7 +116,7 @@ async def run_draft(
 
 
 async def _research(
-    work: _DraftBoundary,
+    work: StageBoundary,
     settings: Settings,
     runtime: DraftRuntime,
 ) -> EpisodeState:
@@ -267,7 +162,7 @@ async def _research(
         await work.check(Stage.M2)
         catalog_manifest = await c.read_manifest(state, Stage.M1, verify_outputs=True)
         catalog = await work.load_json(catalog_manifest.outputs["catalog"])
-        async with _model(runtime.research_model(), work, Stage.M2) as llm:
+        async with guarded_model(runtime.research_model(), work, Stage.M2) as llm:
             plan = await plan_episode(
                 llm,
                 question=question,
@@ -316,7 +211,7 @@ async def _research(
         )
 
 
-async def _script(work: _DraftBoundary, settings: Settings, runtime: DraftRuntime) -> EpisodeState:
+async def _script(work: StageBoundary, settings: Settings, runtime: DraftRuntime) -> EpisodeState:
     c = work.coordinator
     state = await work.check(Stage.M3)
     research = await c.read_manifest(state, Stage.M2, verify_outputs=True)
@@ -352,7 +247,7 @@ async def _script(work: _DraftBoundary, settings: Settings, runtime: DraftRuntim
                 }
             }
         )
-        async with _model(runtime.script_model(context), work, Stage.M3) as llm:
+        async with guarded_model(runtime.script_model(context), work, Stage.M3) as llm:
             result = await Scriptwriter(
                 llm, max_output_tokens=settings.llm_max_output_tokens
             ).write(context)
