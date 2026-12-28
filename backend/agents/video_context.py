@@ -579,6 +579,7 @@ def compile_episode(
         if (
             groups
             and groups[-1]["locus"] == s["locus"]
+            and groups[-1]["beat_id"] == approved[cue["parent_shot_id"]].get("beat_id")
             and groups[-1]["end_sample"] == cue["start_sample"]
         ):
             group = groups[-1]
@@ -587,6 +588,9 @@ def compile_episode(
             group = {
                 "id": len(groups),
                 "locus": s["locus"],
+                "beat_id": approved[cue["parent_shot_id"]].get("beat_id"),
+                "evidence_id": s.get("evidence_id"),
+                "receipt_id": s.get("receipt_id"),
                 "work": s["work"],
                 "sanskrit": s["original_text"],
                 "english": s["english_translation"],
@@ -598,10 +602,52 @@ def compile_episode(
             }
             groups.append(group)
         cc["verse_group"] = group["id"]
+    recitations = timeline.get("recitations", [])
+    if not isinstance(recitations, list):
+        raise VideoFailed("Invalid M5 recitation metadata")
+    consumed = set()
     for group in groups:
-        group["read_window"] = _read_window(
-            timeline["words"], group["start_sample"], group["end_sample"], rate, pcm
-        )
+        fits = [
+            (i, r)
+            for i, r in enumerate(recitations)
+            if isinstance(r, dict)
+            and r.get("locus") == group["locus"]
+            and isinstance(r.get("start_sample"), int)
+            and isinstance(r.get("end_sample"), int)
+            and group["start_sample"] <= r["start_sample"] < r["end_sample"] <= group["end_sample"]
+        ]
+        if len(fits) > 1:
+            raise VideoFailed("Multiple recitations for one verse card group")
+        if fits:
+            i, rec = fits[0]
+            a, b = rec["start_sample"], rec["end_sample"]
+            if (
+                not group["evidence_id"]
+                or not group["receipt_id"]
+                or rec.get("text") != group["sanskrit"]
+                or rec.get("evidence_id") != group["evidence_id"]
+                or rec.get("receipt_id") != group["receipt_id"]
+                or rec.get("locale") != "hi-IN"
+                or rec.get("synthetic") != timeline["synthetic"]
+                or hashlib.sha256(pcm[a:b].tobytes()).hexdigest() != rec.get("pcm_sha256")
+            ):
+                raise VideoFailed("M5 recitation differs from verified verse or measured PCM")
+            if any(w["start_sample"] < b and w["end_sample"] > a for w in timeline["words"]):
+                raise VideoFailed("English caption word overlaps measured recitation")
+            rms = math.sqrt(sum(v * v for v in pcm[a:b]) / (b - a)) / 32768
+            group["read_window"] = {
+                "start_sample": a,
+                "end_sample": b,
+                "rms_dbfs": round(20 * math.log10(max(rms, 1e-12)), 2),
+                "kind": "spoken_recitation",
+            }
+            consumed.add(i)
+        else:
+            group["read_window"] = _read_window(
+                timeline["words"], group["start_sample"], group["end_sample"], rate, pcm
+            )
+    if len(consumed) != len(recitations):
+        raise VideoFailed("M5 recitation not matched to a verified verse card")
     aliases = {}
     for span in direction["performance_spans"]:
         for pronunciation in span.get("pronunciation", []):

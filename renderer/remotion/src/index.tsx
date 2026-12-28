@@ -134,7 +134,7 @@ function VerseCard({verse,sample,rate,page,style='classic',caption='classic'}:{v
     </div>
     {r && sample>=r.start_sample && sample<r.end_sample?
       <div style={{position:'absolute',bottom:330,left:120,right:178,textAlign:'center',
-        color:'#d0b58d',fontSize:30,letterSpacing:2}}>READ THE VERSE</div>:
+        color:'#d0b58d',fontSize:30,letterSpacing:2}}>{r.kind==='spoken_recitation'?'LISTEN TO THE VERSE':'READ THE VERSE'}</div>:
       page?<Caption page={page} sample={sample} verse style={caption}/>:null}
   </AbsoluteFill>;
 }

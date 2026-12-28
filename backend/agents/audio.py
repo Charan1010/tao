@@ -1394,6 +1394,9 @@ async def run_audio_pipeline(
     llm: LanguageModel | None = None,
     performance_detail: Literal["sentence", "phrase"] = "sentence",
     speech_model: str = "classic",
+    recitation_voice: str | None = None,
+    recitation_delivery: str = "solemn",
+    recitation_synthesizer: SpeechSynthesizer | None = None,
 ) -> dict[str, Any]:
     from backend.agents.audio_omni import (
         OMNI_MODEL,
@@ -1450,6 +1453,32 @@ async def run_audio_pipeline(
         {**context.model_dump(), "performance_detail": performance_detail}
     )
     direction = build_audio_direction(context).model_copy(update={"voice": normalized_voice})
+    recitation_slots = []
+    if recitation_voice is not None:
+        if not omni:
+            raise AudioFailed("Spoken verse recitation currently requires Dragon Omni narration")
+        from backend.agents.verse_recitation import plan_recitations
+
+        try:
+            recitation_slots = plan_recitations(
+                context, direction, recitation_voice, recitation_delivery
+            )
+        except ValueError as exc:
+            raise AudioFailed(str(exc)) from exc
+        if recitation_slots and recitation_synthesizer is None:
+            if synthesizer is not None:
+                raise AudioFailed("Requested recitation synthesizer unavailable")
+            recitation_synthesizer = FakeSpeechSynthesizer(voice=recitation_voice)
+        context = context.model_copy(
+            update={
+                "source": {
+                    **context.source,
+                    "recitation_voice": recitation_voice,
+                    "recitation_delivery": recitation_delivery,
+                    "recitation_policy": "verified_displayed_sanskrit_spoken_hindi_proxy",
+                }
+            }
+        )
     if omni:
         context = context.model_copy(
             update={
@@ -1506,7 +1535,11 @@ async def run_audio_pipeline(
     )
     synth = synthesizer or FakeSpeechSynthesizer(voice=normalized_voice)
     if omni:
-        synth = OmniShotSynthesizer(synth)
+        synth = OmniShotSynthesizer(
+            synth,
+            recitation_delegate=recitation_synthesizer,
+            recitation_slots=recitation_slots,
+        )
     shot_plans = [
         ShotSynthesisPlan(
             shot_id=shot.shot_id,
@@ -1592,6 +1625,26 @@ async def run_audio_pipeline(
     )
     if omni:
         timeline["source"]["timing_boundary_source"] = "measured_pcm_assembly"
+    if recitation_voice is not None:
+        timeline["recitations"] = output.recitations
+        if len(output.recitations) != len(recitation_slots):
+            raise AudioFailed("Missing requested measured verse recitation")
+        for rec in output.recitations:
+            shot = next(s for s in timeline["shots"] if s["shot_id"] == rec["shot_id"])
+            if (
+                not shot["start_sample"]
+                <= rec["start_sample"]
+                < rec["end_sample"]
+                <= shot["end_sample"]
+            ):
+                raise AudioFailed("Measured verse recitation outside its owning shot")
+            for word in timeline["words"]:
+                if word["start_sample"] < rec["start_sample"] < word["end_sample"]:
+                    if word["end_source"] != "inferred_next_word":
+                        raise AudioFailed("Measured English word overlaps recitation")
+                    word["end_sample"] = rec["start_sample"]
+                if rec["start_sample"] <= word["start_sample"] < rec["end_sample"]:
+                    raise AudioFailed("English word emitted during recitation")
     if ssml_warnings:
         timeline["warnings"] = sorted(set(list(timeline.get("warnings") or []) + ssml_warnings))
     if timeline.get("status") != "ready":
@@ -1683,6 +1736,25 @@ async def persist_audio_result(
         content_type="application/ssml+xml",
     )
     await store.put_bytes(keys["narration_wav"], result["wav_bytes"], content_type="audio/wav")
+    # Preserve isolated exact verse clips as diagnostics, without a second synthesis.
+    for index, rec in enumerate(timeline.get("recitations") or [], 1):
+        with wave.open(io.BytesIO(result["wav_bytes"]), "rb") as original:
+            original.setpos(rec["start_sample"])
+            raw = original.readframes(rec["end_sample"] - rec["start_sample"])
+            if _sha256(raw) != rec["pcm_sha256"]:
+                raise AudioFailed("Recitation clip digest mismatch before persistence")
+            with io.BytesIO() as buf:
+                with wave.open(buf, "wb") as clip:
+                    clip.setparams(original.getparams())
+                    clip.writeframes(raw)
+                data = buf.getvalue()
+        name = f"recitation-{index:02d}"
+        keys[name + "_wav"] = revision_key(episode_id, revision, *base, name + ".wav")
+        keys[name + "_ssml"] = revision_key(episode_id, revision, *base, name + ".ssml")
+        await store.put_bytes(keys[name + "_wav"], data, content_type="audio/wav")
+        await store.put_bytes(
+            keys[name + "_ssml"], rec["ssml"].encode("utf-8"), content_type="application/ssml+xml"
+        )
     await put_json(store, keys["speech_events"], {"events": result.get("speech_events") or []})
     await put_json(store, keys["audio_timeline"], timeline)
     await store.put_bytes(
@@ -1712,6 +1784,7 @@ async def persist_audio_result(
             "status": status,
             "voice": direction.voice,
             "shot_count": len(timeline.get("shots") or []),
+            "recitation_count": len(timeline.get("recitations") or []),
             "duration_seconds": timeline.get("audio", {}).get("duration_seconds"),
             "source_hashes": context.source_hashes,
             "warnings": warnings,

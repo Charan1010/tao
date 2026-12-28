@@ -6,7 +6,7 @@ import asyncio
 import io
 import re
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -34,6 +34,7 @@ class SpeechSynthesisOutput:
     provider: str
     voice: str
     character_count: int
+    recitations: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -361,8 +362,16 @@ class OmniShotSynthesizer:
     are computed from the assembled sample offsets, not provider callbacks.
     """
 
-    def __init__(self, delegate: SpeechSynthesizer) -> None:
+    def __init__(
+        self,
+        delegate: SpeechSynthesizer,
+        *,
+        recitation_delegate: SpeechSynthesizer | None = None,
+        recitation_slots: list[Any] | None = None,
+    ) -> None:
         self._delegate = delegate
+        self._recitation_delegate = recitation_delegate
+        self._recitation_slots = {s.shot_id: s for s in recitation_slots or []}
 
     async def synthesize(
         self,
@@ -392,37 +401,27 @@ class OmniShotSynthesizer:
             if len(request.encode("utf-8")) > 64 * 1024:
                 raise SpeechSynthesisError(f"Omni SSML exceeds 64 KiB: {plan.shot_id}")
             requests.append((plan, request))
+        from backend.agents.verse_recitation import VERSE_DELIVERIES, pcm_sha256, verse_ssml
+
         pcm = bytearray()
         events: list[SpeechEvent] = []
+        recitations: list[dict[str, Any]] = []
         total_samples = 0
         total_chars = 0
         provider: str | None = None
         selected_voice: str | None = None
-        for plan, request in requests:
-            # Do not let even the offline delegate add holds. Timing is owned here.
-            output = await self._delegate.synthesize(
-                ssml=request,
-                shot_plans=[
-                    replace(
-                        plan,
-                        pause_seconds=0,
-                        quote_hold_seconds=0,
-                        extra_hold_seconds=0,
-                    )
-                ],
-            )
+
+        def read_pcm(output: SpeechSynthesisOutput, shot_id: str) -> tuple[int, bytes]:
             with wave.open(io.BytesIO(output.wav_bytes), "rb") as wav:
                 if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (24000, 1, 2):
-                    raise SpeechSynthesisError(f"Unexpected Omni WAV format: {plan.shot_id}")
+                    raise SpeechSynthesisError(f"Unexpected WAV format: {shot_id}")
                 count = wav.getnframes()
                 frames = wav.readframes(count)
                 if count <= 0 or len(frames) != 2 * count:
-                    raise SpeechSynthesisError(f"Empty or truncated Omni WAV: {plan.shot_id}")
-            if provider is not None and (
-                output.provider != provider or output.voice != selected_voice
-            ):
-                raise SpeechSynthesisError("Omni provider or voice changed during synthesis")
-            provider, selected_voice = output.provider, output.voice
+                    raise SpeechSynthesisError(f"Empty or truncated WAV: {shot_id}")
+            return count, frames
+
+        for plan, request in requests:
 
             def marker(label: str, sample: int, shot_id: str = plan.shot_id) -> SpeechEvent:
                 return SpeechEvent(
@@ -432,41 +431,142 @@ class OmniShotSynthesizer:
                     duration_ticks=None,
                 )
 
+            slot = self._recitation_slots.get(plan.shot_id)
+            original = ET.fromstring(request)
+            voice_element = original[0]
+            children = list(voice_element)
             events.append(marker("start", total_samples))
-            offset_ticks = _ticks_from_seconds(total_samples / 24000)
-            duration_ticks = _ticks_from_seconds(count / 24000)
-            for event in output.events:
-                if event.event_type != "word_boundary":
-                    continue
-                if not 0 <= event.offset_ticks <= duration_ticks:
-                    raise SpeechSynthesisError(f"Omni word event outside PCM: {plan.shot_id}")
-                if event.duration_ticks is not None and (
-                    event.duration_ticks < 0
-                    or event.offset_ticks + event.duration_ticks > duration_ticks + 500
-                ):
-                    raise SpeechSynthesisError(f"Omni word duration outside PCM: {plan.shot_id}")
-                events.append(
-                    replace(
-                        event,
-                        offset_ticks=event.offset_ticks + offset_ticks,
-                        # Provider text offset refers to one request's XML, not an
-                        # aggregate document; never invent a global character offset.
-                        text_offset=None,
-                    )
+            # Exact element boundary, no estimated word timing. For a combined
+            # prelude+quote shot, render two English fragments around the verse.
+            split = slot.insert_before_span if slot else len(children)
+            if not 0 <= split <= len(children):
+                raise SpeechSynthesisError(f"Invalid recitation span boundary: {plan.shot_id}")
+            if slot and slot.replace_extra_hold_ms > round(plan.extra_hold_seconds * 1000):
+                raise SpeechSynthesisError(
+                    f"Recitation hold exceeds approved extra hold: {plan.shot_id}"
                 )
-            pcm.extend(frames)
-            total_samples += count
-            events.append(marker("speech_end", total_samples))
+            chunks: list[tuple[str, int, int]] = (
+                [("english", 0, split), ("verse", 0, 0), ("english", split, len(children))]
+                if slot
+                else [("english", 0, len(children))]
+            )
+            english_end = total_samples
+            for kind, low, high in chunks:
+                if kind == "verse":
+                    if self._recitation_delegate is None:
+                        raise SpeechSynthesisError("Requested recitation synthesizer unavailable")
+                    ssml = verse_ssml(slot)
+                    verse_output = await self._recitation_delegate.synthesize(
+                        ssml=ssml,
+                        shot_plans=[
+                            ShotSynthesisPlan(
+                                plan.shot_id,
+                                slot.text,
+                                len(slot.text.split()) / 2.0,
+                                0,
+                                0,
+                                0,
+                            )
+                        ],
+                    )
+                    if verse_output.voice != slot.voice:
+                        raise SpeechSynthesisError("Recitation voice changed during synthesis")
+                    count, frames = read_pcm(verse_output, plan.shot_id)
+                    recitations.append(
+                        {
+                            "shot_id": plan.shot_id,
+                            "evidence_id": slot.evidence_id,
+                            "receipt_id": slot.receipt_id,
+                            "locus": slot.locus,
+                            "text": slot.text,
+                            "voice": slot.voice,
+                            "locale": "hi-IN",
+                            "pronunciation_policy": "hindi_proxy_unverified_sanskrit",
+                            "delivery": slot.delivery,
+                            "controls": VERSE_DELIVERIES[slot.delivery],
+                            "start_sample": total_samples,
+                            "end_sample": total_samples + count,
+                            "pcm_sha256": pcm_sha256(frames),
+                            "ssml_sha256": pcm_sha256(ssml.encode("utf-8")),
+                            "ssml": ssml,
+                            "replaced_extra_hold_ms": slot.replace_extra_hold_ms,
+                            "synthetic": verse_output.provider != "azure-speech",
+                        }
+                    )
+                    pcm.extend(frames)
+                    total_samples += count
+                    continue
+                if low == high:
+                    continue
+                if low == 0 and high == len(children):
+                    fragment = request
+                    text = plan.speech_text
+                else:
+                    partial = ET.Element(original.tag, original.attrib)
+                    voice = ET.SubElement(partial, voice_element.tag, voice_element.attrib)
+                    if low == 0:
+                        voice.text = voice_element.text
+                    for el in children[low:high]:
+                        voice.append(el)
+                    fragment = ET.tostring(partial, encoding="unicode")
+                    text = "".join(voice.itertext())
+                output = await self._delegate.synthesize(
+                    ssml=fragment,
+                    shot_plans=[
+                        replace(
+                            plan,
+                            speech_text=text,
+                            pause_seconds=0,
+                            quote_hold_seconds=0,
+                            extra_hold_seconds=0,
+                        )
+                    ],
+                )
+                count, frames = read_pcm(output, plan.shot_id)
+                if provider is not None and (
+                    output.provider != provider or output.voice != selected_voice
+                ):
+                    raise SpeechSynthesisError("Omni provider or voice changed during synthesis")
+                provider, selected_voice = output.provider, output.voice
+                offset_ticks = _ticks_from_seconds(total_samples / 24000)
+                duration_ticks = _ticks_from_seconds(count / 24000)
+                for event in output.events:
+                    if event.event_type != "word_boundary":
+                        continue
+                    if not 0 <= event.offset_ticks <= duration_ticks:
+                        raise SpeechSynthesisError(f"Omni word event outside PCM: {plan.shot_id}")
+                    if event.duration_ticks is not None and (
+                        event.duration_ticks < 0
+                        or event.offset_ticks + event.duration_ticks > duration_ticks + 500
+                    ):
+                        raise SpeechSynthesisError(
+                            f"Omni word duration outside PCM: {plan.shot_id}"
+                        )
+                    events.append(
+                        replace(
+                            event, offset_ticks=event.offset_ticks + offset_ticks, text_offset=None
+                        )
+                    )
+                pcm.extend(frames)
+                total_samples += count
+                english_end = total_samples
+            events.append(marker("speech_end", english_end))
             hold_samples = sum(
                 _samples_from_seconds(s, 24000)
                 for s in (plan.pause_seconds, plan.quote_hold_seconds, plan.extra_hold_seconds)
             )
+            if slot:
+                hold_samples -= slot.replace_extra_hold_ms * 24
             pcm.extend(b"\0\0" * hold_samples)
             total_samples += hold_samples
             events.append(marker("end", total_samples))
             total_chars += len(plan.speech_text)
         if provider is None or selected_voice is None:
             raise SpeechSynthesisError("No Omni shots synthesized")
+        if any(r["synthetic"] != (provider != "azure-speech") for r in recitations):
+            raise SpeechSynthesisError(
+                "Recitation provider live/offline status differs from narration"
+            )
         with io.BytesIO() as buffer:
             with wave.open(buffer, "wb") as wav:
                 wav.setnchannels(1)
@@ -485,4 +585,5 @@ class OmniShotSynthesizer:
             provider=provider,
             voice=selected_voice,
             character_count=total_chars,
+            recitations=recitations,
         )
