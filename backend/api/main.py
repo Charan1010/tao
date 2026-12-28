@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path as FilePath
 from typing import Annotated
 from uuid import UUID
@@ -133,29 +133,77 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # This gate has a local adapter only. Cloud mode never silently uses local state/launch.
-        if (
-            settings.studio_storage != StorageKind.LOCAL
-            or settings.studio_executor != ExecutorKind.LOCAL
-        ):
-            if not (coordinator and job_starter and artifact_delivery):
-                raise RuntimeError("Azure mode requires explicit durable Azure adapters")
-            if settings.studio_auth != "entra":
-                raise RuntimeError("Azure studio requires Entra authentication")
-        if coordinator is None:
-            state = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
-            blob = await asyncio.to_thread(LocalArtifactStore, settings.studio_data_dir)
-            app.state.coordinator = WorkflowCoordinator(state, blob)
-        else:
-            app.state.coordinator = coordinator
-        app.state.starter = job_starter or await asyncio.to_thread(LocalJobStarter, settings)
-        if artifact_delivery:
-            app.state.delivery = artifact_delivery
-        elif isinstance(app.state.coordinator.artifacts, LocalArtifactStore):
-            app.state.delivery = LocalArtifactDelivery(app.state.coordinator.artifacts)
-        else:
-            raise RuntimeError("No authorized artifact delivery adapter")
-        yield
+        async with AsyncExitStack() as stack:
+            cloud = (
+                settings.studio_storage == StorageKind.AZURE
+                or settings.studio_executor == ExecutorKind.AZURE
+            )
+            if cloud:
+                if (
+                    settings.studio_storage != StorageKind.AZURE
+                    or settings.studio_executor != ExecutorKind.AZURE
+                ):
+                    raise RuntimeError(
+                        "Azure studio requires both durable storage and independent Azure jobs"
+                    )
+                if settings.studio_auth != "entra":
+                    raise RuntimeError("Azure studio requires Entra authentication")
+                if coordinator or job_starter or artifact_delivery:
+                    if not (coordinator and job_starter and artifact_delivery):
+                        raise RuntimeError("All injected cloud adapters must be supplied together")
+                    app.state.coordinator = coordinator
+                    app.state.starter = job_starter
+                    app.state.delivery = artifact_delivery
+                else:
+                    import httpx2
+
+                    from backend.api.azure_delivery import AzureArtifactDelivery
+                    from backend.api.azure_execution import (
+                        ARM_SCOPE,
+                        AzureJobStarter,
+                        AzureJobTarget,
+                    )
+                    from backend.storage.azure_runtime import azure_storage_runtime
+
+                    runtime = await stack.enter_async_context(azure_storage_runtime(settings))
+                    arm = await stack.enter_async_context(
+                        httpx2.AsyncClient(trust_env=False, timeout=15)
+                    )
+
+                    async def arm_token() -> str:
+                        return (await runtime.credential.get_token(ARM_SCOPE)).token
+
+                    app.state.coordinator = runtime.coordinator
+                    app.state.delivery = AzureArtifactDelivery(runtime.artifacts)
+                    app.state.starter = AzureJobStarter(
+                        draft=AzureJobTarget(
+                            settings.azure_draft_job_resource_id or "",
+                            settings.azure_job_container_name,
+                        ),
+                        produce=AzureJobTarget(
+                            settings.azure_produce_job_resource_id or "",
+                            settings.azure_job_container_name,
+                        ),
+                        token_provider=arm_token,
+                        client=arm,
+                    )
+            else:
+                if coordinator is None:
+                    state = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
+                    blob = await asyncio.to_thread(LocalArtifactStore, settings.studio_data_dir)
+                    app.state.coordinator = WorkflowCoordinator(state, blob)
+                else:
+                    app.state.coordinator = coordinator
+                app.state.starter = job_starter or await asyncio.to_thread(
+                    LocalJobStarter, settings
+                )
+                if artifact_delivery:
+                    app.state.delivery = artifact_delivery
+                elif isinstance(app.state.coordinator.artifacts, LocalArtifactStore):
+                    app.state.delivery = LocalArtifactDelivery(app.state.coordinator.artifacts)
+                else:
+                    raise RuntimeError("No authorized artifact delivery adapter")
+            yield
 
     app = FastAPI(title="Tao", version=APP_VERSION, docs_url="/api/docs", lifespan=lifespan)
 

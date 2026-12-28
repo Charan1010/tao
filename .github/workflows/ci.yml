@@ -39,6 +39,22 @@ jobs:
       - name: Run offline tests (no network, no keys)
         run: uv run pytest -v --tb=short
 
+      - name: Verify real Azure SDK contracts against loopback-only Azurite
+        run: |
+          docker run -d --rm --name tao-azurite \
+            -p 127.0.0.1:10000:10000 -p 127.0.0.1:10002:10002 \
+            mcr.microsoft.com/azure-storage/azurite:3.38.0 \
+            azurite --blobHost 0.0.0.0 --tableHost 0.0.0.0 --disableTelemetry --inMemoryPersistence --silent
+          trap 'docker stop tao-azurite || true' EXIT
+          for port in 10000 10002; do
+            for n in $(seq 1 30); do
+              curl --noproxy '*' --silent --max-time 1 --output /dev/null "http://127.0.0.1:$port" && break
+              sleep 1
+            done
+            curl --noproxy '*' --silent --max-time 5 --output /dev/null "http://127.0.0.1:$port"
+          done
+          TAO_TEST_AZURITE=1 uv run pytest -v --tb=short tests/test_azure_storage.py
+
   remotion-check:
     runs-on: ubuntu-latest
     steps:

@@ -195,3 +195,15 @@ and persisted status. The source graph is a bounded projection of retrieved
 receipts, not invented tool activity. Audio waveform is measured from the exact
 narration WAV. Image sequence uses selected manifest-backed image bytes, and
 the final video is the validated private review MP4. No client-side API keys.
+
+Azure runtime adapters (M8): configure `STUDIO_STORAGE=azure`,
+`STUDIO_EXECUTOR=azure`, `STUDIO_AUTH=entra`, the two separate Job resource
+IDs, owner Entra tenant/object IDs, storage account/container/table names and
+optionally `AZURE_MANAGED_IDENTITY_CLIENT_ID` for a user-assigned identity.
+The account, table, container, managed identities, RBAC, API ingress
+authentication and job definitions must exist before running this configuration.
+There is no local-storage or account-key fallback in the Azure app mode.
+The user's approval and explicit paid opt-in remain required for live
+production. The local Azurite integration is opt-in and never uses cloud
+credentials: `TAO_TEST_AZURITE=1 uv run pytest tests/test_azure_storage.py`
+with Azurite 3.38.0 listening on loopback ports 10000 and 10002.
