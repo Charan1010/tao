@@ -314,8 +314,7 @@ def make_plan(base, target, operation, profile, minimum, maximum):
                 for row in collection(rid(base, target) + "/executions")
             ]
             if any(
-                s not in ("Succeeded", "Failed", "Stopped", "Canceled", "Cancelled")
-                for s in states
+                s not in ("Succeeded", "Failed", "Stopped", "Canceled", "Cancelled") for s in states
             ):
                 raise ValueError("Wait for all job executions to finish before changing profile.")
     else:
