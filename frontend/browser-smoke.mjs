@@ -122,6 +122,16 @@ try {
     await evaluate("document.querySelectorAll('#M2 .graph-node').length>0"),
   );
   await screenshot("M2");
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M3 .sanskrit')) && [...document.fonts].some(f=>f.family.includes('Tao Devanagari') && f.status==='loaded')",
+    ),
+  );
+  assert.ok(
+    await evaluate(
+      "document.querySelector('#M3 .sanskrit').textContent.length > 0",
+    ),
+  );
   await screenshot("M3");
   await evaluate("document.querySelector('#M3 .approval input').click()");
   await waitFor(() =>
@@ -146,6 +156,15 @@ try {
   );
   await screenshot("M5");
   await screenshot("M6");
+  await waitFor(() =>
+    evaluate("document.querySelector('#M7 video').readyState >= 1"),
+  );
+  await evaluate("document.querySelector('#M7 video').currentTime = 2");
+  await waitFor(() =>
+    evaluate(
+      "!document.querySelector('#M7 video').seeking && document.querySelector('#M7 video').readyState >= 2",
+    ),
+  );
   await screenshot("M7");
   // Responsive layout: narrow viewport still allows navigating the stage rail.
   await call("Emulation.setDeviceMetricsOverride", {
