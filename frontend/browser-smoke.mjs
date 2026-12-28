@@ -27,7 +27,7 @@ const recordedFrames = [];
 async function stopRecording() {
   recording = false;
   await captureLoop;
-  if (!recordedFrames.length) return;
+  if (!recordedFrames.length) throw Error("No browser frames captured");
   const entries = ["ffconcat version 1.0"];
   for (let i = 0; i < recordedFrames.length; i++) {
     const frame = recordedFrames[i];
@@ -119,6 +119,12 @@ try {
   });
   await mkdir(recordingDir, {recursive: true});
   await call("Page.navigate", { url: base });
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('select#question') && !document.querySelector('.new-episode button').disabled",
+    ),
+  );
+  assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
   recording = true;
   captureLoop = (async () => {
     while (recording && recordedFrames.length < 1000) {
@@ -127,16 +133,10 @@ try {
         const name = "frame-" + String(recordedFrames.length).padStart(5,"0") + ".jpg";
         await writeFile(join(recordingDir,name), Buffer.from(frame.data,"base64"));
         recordedFrames.push({name, ts: Date.now()});
-      } catch (err) { console.warn("Screen capture stopped", String(err)); recording = false; }
+      } catch (err) { console.warn("Screen capture retry", String(err)); }
       await new Promise(r => setTimeout(r, 200));
     }
   })();
-  await waitFor(() =>
-    evaluate(
-      "document.querySelector('select#question') && !document.querySelector('.new-episode button').disabled",
-    ),
-  );
-  assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
   await new Promise(r=>setTimeout(r,2000));
   await evaluate("document.querySelector('.new-episode button').click()");
   await waitFor(() =>
