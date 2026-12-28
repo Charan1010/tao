@@ -1,0 +1,40 @@
+name: Tao Azure Reader verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+jobs:
+  verify-reader:
+    if: github.ref == 'refs/heads/main'
+    environment: tao-azure-read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      AZURE_CORE_OUTPUT: none
+    steps:
+      - name: Verify identifiers are configured
+        env:
+          CLIENT: ${{ secrets.AZURE_CLIENT_ID }}
+          TENANT: ${{ secrets.AZURE_TENANT_ID }}
+          SUBSCRIPTION: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLIENT" || -z "$TENANT" || -z "$SUBSCRIPTION" ]]; then
+            echo "Configure the three identifier-only environment secrets on tao-azure-read."
+            exit 1
+          fi
+      - name: Authenticate with short-lived OIDC token
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify scoped read access without exposing resource details
+        run: |
+          set -euo pipefail
+          az group show --name tao-rg --only-show-errors --output none
+          az resource list --resource-group tao-rg --only-show-errors --output none
+          echo "Azure authentication and Tao resource group read access verified."
