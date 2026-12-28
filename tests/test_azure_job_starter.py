@@ -203,3 +203,48 @@ def test_cloud_configuration_requires_two_distinct_jobs():
             azure_draft_job_resource_id=DRAFT.resource_id,
             azure_produce_job_resource_id=DRAFT.resource_id,
         )
+
+
+@pytest.mark.parametrize("bad_secret", [False, True])
+async def test_live_dispatch_checks_named_worker_key_vault_references(tmp_path, bad_secret):
+    from backend.workflows.contracts import EpisodeInput
+
+    c = WorkflowCoordinator(LocalStateStore(tmp_path), LocalArtifactStore(tmp_path))
+    reserved = await c.create_episode(
+        owner(),
+        EpisodeInput(question="What is cosmic order?", mode="live", draft_paid_authorized=True),
+        idempotency_key="live-test",
+    )
+    cfg = configured_job(DRAFT, "live")
+    worker = cfg["properties"]["template"]["containers"][0]
+    worker["env"].extend(
+        [
+            {"name": "LLM_PROVIDER", "value": "azure"},
+            {"name": "AZURE_OPENAI_BASE_URL", "value": "https://fake.openai.azure.com/openai/v1/"},
+            {"name": "AZURE_OPENAI_DEPLOYMENT", "value": "gpt-4.1-mini"},
+            {"name": "VISVARUPA_MCP_URL", "value": "https://visvarupa.pages.dev/api/mcp"},
+        ]
+    )
+    cfg["properties"]["configuration"]["secrets"] = [
+        {
+            "name": "llm-key",
+            "keyVaultUrl": "https://taovault.vault.azure.net/secrets/gpt",
+            "identity": "/subscriptions/fake/identity",
+        }
+    ]
+    if bad_secret:
+        cfg["properties"]["configuration"]["secrets"][0].pop("keyVaultUrl")
+    sent = []
+
+    def handler(request):
+        sent.append(request.method)
+        if request.method == "GET":
+            return httpx2.Response(200, json=cfg)
+        return httpx2.Response(200, json={"id": EXECUTION})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        result = await AzureJobStarter(
+            draft=DRAFT, produce=PRODUCE, token_provider=token, client=client
+        ).start(reserved.state)
+    assert result.outcome == ("rejected" if bad_secret else "accepted")
+    assert sent == (["GET"] if bad_secret else ["GET", "POST"])

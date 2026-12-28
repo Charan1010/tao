@@ -27,6 +27,8 @@ _OBJECT_CLAIMS = {"oid", "http://schemas.microsoft.com/identity/claims/objectide
 
 
 def owner_for(request: Request, settings: Settings) -> OwnerIdentity:
+    if not settings.studio_serving_enabled:
+        raise HTTPException(503, "Studio is locked pending deployment authentication verification")
     if settings.studio_auth == "local":
         if request.client is None or request.client.host not in _LOOPBACK:
             raise HTTPException(403, "Local studio accepts loopback connections only")

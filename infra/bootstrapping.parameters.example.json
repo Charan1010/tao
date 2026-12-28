@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "prefix": {"value": "tao"},
+    "location": {"value": "centralindia"},
+    "reuseExistingEnvironment": {"value": false},
+    "existingEnvironmentName": {"value": ""},
+    "existingEnvironmentResourceGroup": {"value": "REPLACE_WITH_REVIEWED_RG"},
+    "vaultName": {"value": "REPLACE_WITH_RBAC_ENABLED_VAULT"},
+    "vaultResourceGroup": {"value": "REPLACE_WITH_VAULT_RG"},
+    "entraSecretName": {"value": "tao-entra-client-secret"},
+    "openAiSecretName": {"value": "tao-openai-key"},
+    "speechSecretName": {"value": "tao-speech-key"},
+    "fluxSecretName": {"value": "tao-flux-key"},
+    "registryPushPrincipalObjectId": {"value": ""}
+  }
+}

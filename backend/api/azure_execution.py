@@ -144,6 +144,33 @@ class AzureJobStarter:
             or env.get("STUDIO_STORAGE", {}).get("value") != "azure"
         ):
             raise ValueError("Deployed job mode/storage do not match the reservation")
+        if state.input.mode == "live":
+            # Cloud API must never hold provider credentials. Inspect only the deployed
+            # worker's environment and named Key Vault references; the worker verifies
+            # resolution and its real provider configuration before making billed calls.
+            plain = {"AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_DEPLOYMENT", "VISVARUPA_MCP_URL"}
+            secret_names = {"AZURE_OPENAI_API_KEY"}
+            if state.active_run.mode == JobMode.PRODUCE:
+                plain |= {"AZURE_SPEECH_REGION", "AZURE_FLUX_URL", "AZURE_FLUX_DEPLOYMENT"}
+                secret_names |= {"AZURE_SPEECH_KEY", "AZURE_FLUX_API_KEY"}
+            secret_refs = {item.get("name"): item for item in (config.get("secrets") or [])}
+            if any(not env.get(name, {}).get("value") for name in plain):
+                raise ValueError("Live worker configuration incomplete")
+            if env.get("LLM_PROVIDER", {}).get("value") != "azure":
+                raise ValueError("Azure deployment permits only configured Azure inference")
+            for name in secret_names:
+                entry = env.get(name, {})
+                ref = entry.get("secretRef")
+                secret = secret_refs.get(ref)
+                if not ref or entry.get("value") or not secret:
+                    raise ValueError("Live worker requires a configured Key Vault secret reference")
+                url = secret.get("keyVaultUrl", "")
+                if not re.fullmatch(
+                    r"https://[a-z0-9-]+\.vault\.azure\.net/secrets/[A-Za-z0-9-]+"
+                    r"(?:/[A-Za-z0-9]+)?",
+                    url,
+                ) or not secret.get("identity"):
+                    raise ValueError("Live worker secret reference is not a managed Key Vault URL")
         for name, value in {
             "EPISODE_ID": str(state.episode_id),
             "REVISION": str(state.revision),

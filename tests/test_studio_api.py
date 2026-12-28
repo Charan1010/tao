@@ -278,3 +278,38 @@ def test_studio_shell_same_origin_and_fixed_assets(tmp_path):
     with TestClient(app, client=("192.0.2.1", 50000)) as client:
         assert client.get("/").status_code == 403
         assert client.get("/studio-assets/studio.js").status_code == 403
+
+
+def test_cloud_api_locks_bootstrap_and_does_not_require_provider_keys(tmp_path):
+    from backend.api.studio import LocalArtifactDelivery
+    from tests.test_azure_storage import _cloud_config
+
+    config = _cloud_config(tmp_path, studio_mode="live")
+    identity = _principal(config.studio_owner_tenant_id, config.studio_owner_object_id)
+    c = WorkflowCoordinator(LocalStateStore(tmp_path), LocalArtifactStore(tmp_path))
+    starter = RecordedStarter()
+    for enabled in (False, True):
+        cfg = config.model_copy(update={"studio_serving_enabled": enabled})
+        app = create_app(
+            cfg,
+            coordinator=c,
+            job_starter=starter,
+            artifact_delivery=LocalArtifactDelivery(c.artifacts),
+        )
+        with TestClient(app) as client:
+            health = client.get("/api/health").json()
+            assert health["provider_readiness"] == "validated_at_job_dispatch"
+            assert health["live_ready"] is None and health["live_missing_settings"] == {}
+            hdr = {"x-ms-client-principal": identity, "Idempotency-Key": "valid-live-request"}
+            payload = {
+                "question": "What is cosmic order?",
+                "mode": "live",
+                "draft_paid_authorized": True,
+            }
+            received = client.post("/api/episodes", headers=hdr, json=payload)
+            assert received.status_code == (202 if enabled else 503), received.text
+            if not enabled:
+                assert client.get("/", headers=hdr).status_code == 503
+                assert not starter.calls
+            assert client.get("/openapi.json").status_code == 404
+    assert len(starter.calls) == 1
