@@ -443,6 +443,33 @@ function Graph({ events }: { events: Event[] }) {
     </div>
   );
 }
+function VerifiedVerse({ quote }: { quote: Doc }) {
+  return (
+    <div className="verse-text">
+      {quote.locus != null && (
+        <div className="eyebrow">{pretty(quote.locus)}</div>
+      )}
+      {typeof quote.original_text === "string" && (
+        <p lang="sa" className="sanskrit">
+          {quote.original_text}
+        </p>
+      )}
+      {typeof quote.original_text_iast === "string" && (
+        <p className="transliteration">{quote.original_text_iast}</p>
+      )}
+      {typeof (quote.english_excerpt ?? quote.english_translation) ===
+        "string" && (
+        <p className="translation">
+          {pretty(quote.english_excerpt ?? quote.english_translation)}
+        </p>
+      )}
+      <details>
+        <summary>Source and verified quotation metadata</summary>
+        <JsonValue value={quote} />
+      </details>
+    </div>
+  );
+}
 function Script({
   stage,
   episode,
@@ -480,7 +507,9 @@ function Script({
           {Boolean(beat.quote_reveal) && (
             <div className="quote">
               <span>VERIFIED VERSE REVEAL</span>
-              <JsonValue value={beat.hydrated_quote ?? beat.quote_reveal} />
+              <VerifiedVerse
+                quote={obj(beat.hydrated_quote ?? beat.quote_reveal)}
+              />
             </div>
           )}
         </article>
@@ -1051,7 +1080,9 @@ function App() {
     <main className="studio">
       <header>
         <div className="wordmark">
-          <span className="logo">道</span>
+          <span className="logo" aria-hidden="true">
+            T
+          </span>
           <div>
             <strong>TAO</strong>
             <small>PHILOSOPHY STUDIO</small>
@@ -1262,7 +1293,7 @@ function App() {
             ) : (
               <div className="welcome">
                 <div className="orbit">
-                  <span>道</span>
+                  <span aria-hidden="true">T</span>
                 </div>
                 <div className="eyebrow">THE STUDIO IS READY</div>
                 <h2>
