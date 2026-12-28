@@ -41,6 +41,7 @@ class RunArgs:
     mode: JobMode
     revision: int
     run_id: str
+    demo_replay: bool = False
 
 
 def _uuid(value: str) -> str:
@@ -67,6 +68,7 @@ def parse_args(argv: Sequence[str] | None = None) -> RunArgs:
     parser.add_argument("--mode", choices=[m.value for m in JobMode], default=env.get("JOB_MODE"))
     parser.add_argument("--revision", type=_revision, default=env.get("REVISION"))
     parser.add_argument("--run-id", type=_uuid, default=env.get("RUN_ID"))
+    parser.add_argument("--demo-replay", action="store_true")
     ns = parser.parse_args(argv)
     missing = [k for k in ("episode_id", "mode", "revision", "run_id") if getattr(ns, k) is None]
     if missing:
@@ -80,6 +82,7 @@ def parse_args(argv: Sequence[str] | None = None) -> RunArgs:
             mode=JobMode(ns.mode),
             revision=_revision(str(ns.revision)),
             run_id=_uuid(str(ns.run_id)),
+            demo_replay=ns.demo_replay,
         )
     except argparse.ArgumentTypeError as exc:
         parser.error(str(exc))
@@ -95,14 +98,31 @@ async def job_main(
     if settings.studio_storage != StorageKind.LOCAL:
         log.error("Azure state/artifact adapters are not implemented yet")
         return EXIT_CONFIG
+    if run.demo_replay and settings.studio_mode != StudioMode.DEMO:
+        log.error("Offline replay is unavailable in live mode")
+        return EXIT_CONFIG
     injected = runtime if run.mode == JobMode.DRAFT else produce_runtime
-    # Demo needs an explicitly supplied offline replay; never a live provider or a
-    # canned question-specific answer masquerading as a new user question.
-    if injected is None and settings.studio_mode == StudioMode.DEMO:
+    if injected is None and settings.studio_mode == StudioMode.DEMO and not run.demo_replay:
         log.error("Demo job requires an explicit offline replay runtime")
         return EXIT_CONFIG
     store = await asyncio.to_thread(LocalStateStore, settings.studio_data_dir)
     coordinator = WorkflowCoordinator(store, LocalArtifactStore(settings.studio_data_dir))
+    if run.demo_replay:
+        from backend.workflows.offline_replay import (
+            corpus_for_question,
+            draft_replay,
+            production_replay,
+        )
+
+        state = (await store.read(uuid.UUID(run.episode_id))).state
+        if state.input.mode != "demo" or injected is not None:
+            log.error("Conflicting offline replay mode")
+            return EXIT_CONFIG
+        corpus = corpus_for_question(state.input.question)
+        if run.mode == JobMode.DRAFT:
+            runtime = draft_replay(corpus)
+        else:
+            produce_runtime = production_replay()
     kwargs = {
         "episode_id": uuid.UUID(run.episode_id),
         "revision": run.revision,

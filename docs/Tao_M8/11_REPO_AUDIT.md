@@ -116,3 +116,41 @@ plan, but this cloud workspace's Chromium launcher points at an absent binary; m
 browser dependency download timed out. Do not claim local encoded video success. An actual
 complete short M0–M7 demo render is added to the existing Remotion CI job (working browser
 environment). No remote inference, cloud resource provisioning or publication.
+
+## PR C1 — private HTTP API, real local process dispatch and ARM adapter
+
+Implemented authenticated episode creation/list/inspection, exact M3 hash approval,
+idempotent create reservation, start receipts, owner-scoped semantic artifact retrieval
+(with range-friendly streaming), and stage manifest views. The HTTP event loop awaits
+only durable reservation and process/ARM start acceptance: actual research, Speech,
+FLUX and Remotion remain in the independent job process. Local Popen runs the existing
+job module in a detached session and writes private run logs. Confirmed process exit
+without a checkpoint is reconciled; uncertain start never causes automatic resubmission.
+Real HTTP test starts a separate offline Yoga draft process, waits for M3, and reads
+the actual script and byte range; concurrency tests verify duplicate create/approve
+only dispatch once and the health endpoint stays responsive during a delayed launch.
+
+Two explicitly recorded question choices are available in local demo mode; arbitrary
+questions are rejected rather than receiving a canned answer. Live accepts arbitrary
+supported questions only with configured providers and explicit billed-call approval.
+Local auth is loopback-only. The Azure adapter assumes mandatory Container Apps Easy Auth
+on the main ingress port, plus exact Entra tenant/object ID server-side; cloud mode
+cannot silently fall back to local state or anonymous auth.
+
+AzureJobStarter uses the documented 2025-07-01 ARM job start protocol, injected async
+managed-identity token acquisition, two distinct configured job resource IDs, and the
+trusted deployed job template. It refuses topology/retry drift, retains image/resources
+and secret references, overrides only opaque application IDs/mode, accepts the exact
+execution identifier or preserves a same-subscription 202 operation reference. One POST
+at most; no retries on ambiguous status. Mocked ARM tests validate the protocol and
+read-only reconciliation; no real Azure resource or operation was created. Actual
+Azure credential/storage wiring and deployment are still separate gates.
+
+Official contracts:
+- [Container Apps Jobs Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/jobs/start?view=rest-resource-manager-containerapps-2025-07-01)
+- [Jobs Get](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/jobs/get?view=rest-resource-manager-containerapps-2025-07-01)
+- [Container Apps authentication](https://learn.microsoft.com/en-us/azure/container-apps/authentication)
+
+Next: durable stage/process events including actual MCP relation direction, waveform and
+per-shot progress; then the polished React studio. The existing full Remotion offline
+CI replay is upgraded to use real HTTP and independent job child processes.

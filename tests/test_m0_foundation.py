@@ -17,6 +17,9 @@ CLEAN_ENV = [
     "STUDIO_STORAGE",
     "STUDIO_EXECUTOR",
     "AZURE_OPENAI_BASE_URL",
+    "AZURE_OPENAI_API_KEY",
+    "AZURE_SPEECH_KEY",
+    "AZURE_FLUX_API_KEY",
     "AZURE_FLUX_URL",
     "AZURE_SPEECH_REGION",
     "AZURE_STORAGE_ACCOUNT",
@@ -41,21 +44,32 @@ def demo_settings(**overrides) -> Settings:
 def test_demo_mode_starts_without_any_keys():
     settings = demo_settings()
     assert settings.studio_mode == "demo"
-    assert settings.missing_settings_for("draft") == ["AZURE_OPENAI_BASE_URL"]
+    assert settings.missing_settings_for("draft") == [
+        "AZURE_OPENAI_BASE_URL",
+        "AZURE_OPENAI_API_KEY",
+    ]
 
 
 def test_draft_readiness_does_not_need_media_credentials():
-    settings = demo_settings(azure_openai_base_url="https://r.openai.azure.com/openai/v1/")
+    settings = demo_settings(
+        azure_openai_base_url="https://r.openai.azure.com/openai/v1/",
+        azure_openai_api_key="fixture-key",
+    )
     assert settings.missing_settings_for("draft") == []
     assert set(settings.missing_settings_for("produce")) == {
         "AZURE_SPEECH_REGION",
+        "AZURE_SPEECH_KEY",
         "AZURE_FLUX_URL",
+        "AZURE_FLUX_API_KEY",
     }
 
 
 def test_produce_needs_video_provider_only_when_animation_enabled():
     base = dict(
         azure_openai_base_url="https://r.openai.azure.com/openai/v1/",
+        azure_openai_api_key="fixture-key",
+        azure_speech_key="fixture-key",
+        azure_flux_api_key="fixture-key",
         azure_speech_region="centralindia",
         azure_flux_url="https://r.api.cognitive.microsoft.com/providers/blackforestlabs/v1/x",
     )
@@ -228,6 +242,7 @@ def test_live_job_checks_only_its_mode_settings(monkeypatch, tmp_path):
     llm_only = demo_settings(
         studio_mode="live",
         azure_openai_base_url="https://r.openai.azure.com/openai/v1/",
+        azure_openai_api_key="fixture-key",
         studio_data_dir=tmp_path,
     )
     monkeypatch.setattr(job, "get_settings", lambda: llm_only)

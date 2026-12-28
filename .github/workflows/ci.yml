@@ -108,10 +108,10 @@ jobs:
             echo "Creative and template smoke frame are unexpectedly identical"; exit 1
           fi
 
-      - name: Complete local draft-to-approval-to-produce replay (new scripture)
+      - name: Complete local HTTP draft-to-approval-to-produce replay (new scripture)
         run: |
           export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
-          uv run python -m tests.m8_render_replay --out-dir runs/m8-offline-demo
+          uv run python -m tests.m8_http_replay --out-dir runs/m8-http-demo
 
   mcp-smoke:
     # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.

@@ -177,6 +177,9 @@ class WorkflowRun(StrictModel):
     phase: RunPhase = RunPhase.RESERVED
     created_at: datetime
     claim_id: UUID | None = None
+    execution_ref: str | None = Field(default=None, min_length=1, max_length=512)
+    launch_recorded_at: datetime | None = None
+    operation_ref: str | None = Field(default=None, min_length=1, max_length=1024)
 
 
 class Approval(StrictModel):

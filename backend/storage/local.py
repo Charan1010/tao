@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import time
 import uuid
@@ -50,6 +51,26 @@ class LocalArtifactStore:
 
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(self._path(key).is_file)
+
+    async def verified_file(self, key: str, size: int, expected_sha256: str) -> Path:
+        """Range-friendly local delivery: validate file hash without loading media into RAM."""
+
+        def verify() -> Path:
+            path = self._path(key)
+            digest = hashlib.sha256()
+            try:
+                with path.open("rb") as file:
+                    count = 0
+                    for block in iter(lambda: file.read(1024 * 1024), b""):
+                        count += len(block)
+                        digest.update(block)
+            except FileNotFoundError as exc:
+                raise ArtifactNotFound(key) from exc
+            if count != size or digest.hexdigest() != expected_sha256:
+                raise ArtifactNotFound(key)
+            return path
+
+        return await asyncio.to_thread(verify)
 
     @staticmethod
     def _write_once(path: Path, data: bytes) -> None:
