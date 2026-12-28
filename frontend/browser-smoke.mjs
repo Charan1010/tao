@@ -20,6 +20,24 @@ const chrome = spawn(
   { stdio: "ignore" },
 );
 let ws;
+let recording = false;
+let captureLoop;
+const recordingDir = "runs/studio-recording";
+const recordedFrames = [];
+async function stopRecording() {
+  recording = false;
+  await captureLoop;
+  if (!recordedFrames.length) return;
+  const entries = ["ffconcat version 1.0"];
+  for (let i = 0; i < recordedFrames.length; i++) {
+    const frame = recordedFrames[i];
+    entries.push("file '" + frame.name + "'");
+    const duration = i + 1 < recordedFrames.length ? (recordedFrames[i+1].ts - frame.ts) / 1000 : 1;
+    entries.push("duration " + Math.min(4, Math.max(0.04, duration)).toFixed(3));
+  }
+  entries.push("file '" + recordedFrames.at(-1).name + "'");
+  await writeFile(join(recordingDir, "frames.ffconcat"), entries.join("\n") + "\n");
+}
 async function waitFor(fn, ms = 120000) {
   const until = Date.now() + ms;
   let error;
@@ -83,7 +101,7 @@ try {
     await evaluate(
       `document.getElementById("${stage}").scrollIntoView({behavior:"instant",block:"start"})`,
     );
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 2000));
     const screen = await call("Page.captureScreenshot", { format: "png" });
     await mkdir("runs/studio-screenshots", { recursive: true });
     await writeFile(
@@ -99,13 +117,27 @@ try {
     deviceScaleFactor: 1,
     mobile: false,
   });
+  await mkdir(recordingDir, {recursive: true});
   await call("Page.navigate", { url: base });
+  recording = true;
+  captureLoop = (async () => {
+    while (recording && recordedFrames.length < 1000) {
+      try {
+        const frame = await call("Page.captureScreenshot", {format:"jpeg", quality:80});
+        const name = "frame-" + String(recordedFrames.length).padStart(5,"0") + ".jpg";
+        await writeFile(join(recordingDir,name), Buffer.from(frame.data,"base64"));
+        recordedFrames.push({name, ts: Date.now()});
+      } catch (err) { console.warn("Screen capture stopped", String(err)); recording = false; }
+      await new Promise(r => setTimeout(r, 200));
+    }
+  })();
   await waitFor(() =>
     evaluate(
       "document.querySelector('select#question') && !document.querySelector('.new-episode button').disabled",
     ),
   );
   assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
+  await new Promise(r=>setTimeout(r,2000));
   await evaluate("document.querySelector('.new-episode button').click()");
   await waitFor(() =>
     evaluate("Boolean(document.querySelector('#M3 .approval input'))"),
@@ -121,6 +153,8 @@ try {
   assert.ok(
     await evaluate("document.querySelectorAll('#M2 .graph-node').length>0"),
   );
+  await screenshot("M0");
+  await screenshot("M1");
   await screenshot("M2");
   await waitFor(() =>
     evaluate(
@@ -154,6 +188,7 @@ try {
   assert.ok(
     await evaluate("document.querySelectorAll('.badge.done').length===8"),
   );
+  await screenshot("M4");
   await screenshot("M5");
   await screenshot("M6");
   await waitFor(() =>
@@ -166,6 +201,8 @@ try {
     ),
   );
   await screenshot("M7");
+  await new Promise(r=>setTimeout(r,2000));
+  await stopRecording();
   // Responsive layout: narrow viewport still allows navigating the stage rail.
   await call("Emulation.setDeviceMetricsOverride", {
     width: 390,
@@ -187,6 +224,7 @@ try {
     await evaluate("document.querySelector('#M7 video').getAttribute('src')"),
   );
 } finally {
+  if (recording) await stopRecording();
   ws?.close();
   chrome.kill();
   await new Promise((r) => setTimeout(r, 500));
