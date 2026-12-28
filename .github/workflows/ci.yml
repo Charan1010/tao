@@ -47,7 +47,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: renderer/remotion/package-lock.json
+          cache-dependency-path: |
+            renderer/remotion/package-lock.json
+            frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: renderer/remotion
       - run: npm run typecheck
@@ -112,6 +114,33 @@ jobs:
         run: |
           export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
           uv run python -m tests.m8_http_replay --out-dir runs/m8-http-demo
+
+      - name: Build the private React studio
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npx prettier --check src build.mjs browser-smoke.mjs index.html
+          npm run build
+      - name: Real browser walkthrough of draft and produce
+        run: |
+          export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
+          export STUDIO_DATA_DIR="$PWD/runs/m8-browser-demo"
+          uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8138 --no-proxy-headers > /tmp/tao-browser-api.log 2>&1 &
+          server=$!
+          trap 'kill "$server" || true; cat /tmp/tao-browser-api.log' EXIT
+          for n in $(seq 1 50); do
+            curl --fail --silent http://127.0.0.1:8138/api/health && break
+            sleep 1
+          done
+          node frontend/browser-smoke.mjs
+      - name: Save studio screenshots (recorded demo)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-studio-screenshots
+          path: runs/studio-screenshots
+          if-no-files-found: ignore
 
   mcp-smoke:
     # Free, read-only check that the public Visvarupa MCP still matches the pinned contract.

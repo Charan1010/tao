@@ -177,3 +177,21 @@ images); completed stage outputs identify the selections. The waveform is
 computed from actual PCM master audio in the production worker, pinned to its
 SHA-256 and measured sample count. An offline silent replay therefore has a flat
 waveform. No fake activity animation is needed.
+
+### Studio frontend
+
+A small, separately locked React bundle is served by FastAPI from the same origin.
+No public app/API credentials, third-party scripts, or generated asset paths are
+trusted by the browser. Owner auth protects the HTML and two known bundle files;
+CSP restricts media, scripts, styles, and data to the service origin.
+
+The left rail is the workflow state; right panels scroll vertically and optionally
+follow the currently running stage. Click a stage to inspect it without taking
+control of processing. The only mutations are creation (stable request idempotency
+key through uncertain failures) and approval of the exact script hash shown.
+Live draft/produce opt-ins are separate; recorded-demo mode is clearly labelled.
+Polling uses one bounded cursor with cancellation when switching episodes; repeated
+polls never replay the jobs. JSON is displayed as text, not injected HTML.
+The browser smoke uses the actual private FastAPI service and two child jobs,
+checks the approval gate, real graph, waveform, image sequence and final video,
+then verifies a narrow responsive viewport. The demo produces no paid inference.
