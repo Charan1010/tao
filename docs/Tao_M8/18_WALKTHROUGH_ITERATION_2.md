@@ -48,7 +48,7 @@ The recorded Gita walkthrough (four minutes, repeated passes) and owner narratio
 ### M6 Image generation
 - Show storyboard + measured audio → GPT visual director → FLUX candidate → GPT review and any real repair/retry.
 - Reveal actual selected image frames and Sanskrit verse cards in horizontal order; retain the existing filmstrip and continuity behavior.
-- Never fabricate a retry or show unapproved images as approved.
+- Never fabricate a retry or show unapproved images as approved. Publish a bounded candidate-review verdict from the actual persisted image critic before a permitted repair, distinguish it from final asset selection, and use the actual shot mapping in the headline and filmstrip. Historical archives with final selected images but no recorded rejection receipt must not invent a failure.
 
 ### M7 Final reel
 - Show audio/image assembly → Remotion rendering → final reel. Keep the large video player and sidebar.

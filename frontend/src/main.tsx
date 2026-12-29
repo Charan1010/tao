@@ -1255,6 +1255,15 @@ function AudioStage({ stage, events }: { stage: Stage; events: Event[] }) {
     </>
   );
 }
+function candidateVerdict(event: Event | undefined) {
+  if (event?.kind !== "visual_candidate_review") return null;
+  const status = event.payload.status;
+  if (status === "critic_reject") return "Image rejected";
+  if (status === "critic_pass") return "Candidate passed review";
+  if (status === "synthetic_fixture") return "Demo candidate ready";
+  return "Human review needed";
+}
+
 function Images({
   stage,
   events,
@@ -1320,15 +1329,44 @@ function Images({
           const verse =
             shot.visual_role === "verse_card" ||
             shot.media_kind === "programmatic_card";
-          const hasCandidate = events.some(
-            (e) =>
-              e.kind === "image_candidate" &&
-              e.payload.asset_id === shot.asset_id,
+          const relevant = events.filter(
+            (e) => e.payload.asset_id === shot.asset_id,
           );
+          const latest = relevant.at(-1);
+          const candidateCount = relevant.filter(
+            (e) =>
+              e.kind === "model_activity" &&
+              e.payload.role === "image_generator" &&
+              e.payload.phase === "started",
+          ).length;
+          const hasCandidate = relevant.some(
+            (e) => e.kind === "image_candidate",
+          );
+          const verdict = candidateVerdict(latest);
+          const generating =
+            latest?.kind === "model_activity" &&
+            latest.payload.role === "image_generator" &&
+            latest.payload.phase === "started";
+          const rejected = verdict === "Image rejected";
+          const pending = rejected
+            ? "Image rejected"
+            : generating
+              ? candidateCount > 1
+                ? "Generating replacement"
+                : "Generating image"
+              : (verdict ??
+                (hasCandidate ? "Candidate returned" : "Awaiting image"));
           return (
             <article
               key={pretty(shot.shot_id) || i}
-              className={verse ? "verse-shot" : ""}
+              className={
+                (verse ? "verse-shot " : "") +
+                (rejected
+                  ? "candidate-rejected"
+                  : generating
+                    ? "candidate-generating"
+                    : "")
+              }
             >
               <div className="shot-label">
                 <strong>{String(i + 1).padStart(2, "0")}</strong>
@@ -1368,17 +1406,15 @@ function Images({
               ) : (
                 <div className="shot-pending">
                   <Glyph id="M6" />
-                  <strong>
-                    {hasCandidate
-                      ? "Candidate returned"
-                      : shot.asset_status
-                        ? pretty(shot.asset_status).replaceAll("_", " ")
-                        : "Awaiting image"}
-                  </strong>
+                  <strong>{pending}</strong>
                   <small>
-                    {hasCandidate
-                      ? "Selection / commit pending"
-                      : "Planned shot"}
+                    {rejected
+                      ? "GPT image validator rejected this candidate"
+                      : generating
+                        ? "FLUX is creating this shot"
+                        : hasCandidate
+                          ? "Selection / commit pending"
+                          : "Planned shot"}
                   </small>
                 </div>
               )}
@@ -1515,7 +1551,11 @@ function service(event?: Event): string | null {
   if (event.kind === "planner_ready") return "GPT";
   if (event.kind === "speech_generated") return "Azure Speech";
   if (event.kind === "image_candidate") return "FLUX";
-  if (event.kind === "visual_review") return "GPT";
+  if (
+    event.kind === "visual_review" ||
+    event.kind === "visual_candidate_review"
+  )
+    return "GPT";
   if (event.kind !== "model_activity") return null;
   const desc = [event.payload.role, event.payload.model, event.payload.provider]
     .join(" ")
@@ -1678,6 +1718,7 @@ function ActivityScene({
   outputReady,
   presentationStep,
   objectiveNumber,
+  shotLabel,
 }: {
   stage: StageId;
   events: Event[];
@@ -1685,6 +1726,7 @@ function ActivityScene({
   outputReady: boolean;
   presentationStep?: number;
   objectiveNumber?: number;
+  shotLabel?: string;
 }) {
   const recent = eventsFor(stage, events);
   const last = recent.at(-1);
@@ -1716,7 +1758,14 @@ function ActivityScene({
   if (last?.kind === "validation_activity")
     detail = `Python script validation · attempt ${last.payload.attempt ?? 1} · ${last.payload.phase === "failed" ? (last.payload.status === "retry" ? "needs correction; retrying" : "requires review") : last.payload.phase === "completed" ? "passed" : "checking schema and verified quotes"}`;
   if (last?.kind === "visual_review")
-    detail = `Image ${last.payload.asset_id ?? ""} · ${pretty(last.payload.status).replaceAll("_", " ")}`;
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${last.payload.status === "needs_review" ? "Selected candidate needs human review" : "Selected image ready for assembly"}`;
+  if (last?.kind === "visual_candidate_review")
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${candidateVerdict(last)}`;
+  if (
+    last?.kind === "model_activity" &&
+    last.payload.role === "visual_reviewer"
+  )
+    detail = `GPT image validator reviewing ${shotLabel ?? "candidate"}`;
   if (last?.kind === "source_receipt") {
     const tool = pretty(last.payload.tool);
     const action =
@@ -1741,7 +1790,24 @@ function ActivityScene({
     detail = `Evidence assessment · ${pretty(last.payload.status).replaceAll("_", " ")}`;
   if (last?.kind === "planner_ready") detail = "Research objectives created";
   if (last?.kind === "image_candidate")
-    detail = `Image ${last.payload.asset_id ?? "candidate"} · returned`;
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · FLUX candidate returned for review`;
+  if (
+    last?.kind === "model_activity" &&
+    last.payload.role === "image_generator" &&
+    last.payload.phase === "started"
+  ) {
+    const attempt = recent.filter(
+      (e) =>
+        e.kind === "model_activity" &&
+        e.payload.role === "image_generator" &&
+        e.payload.phase === "started" &&
+        e.payload.asset_id === last.payload.asset_id,
+    ).length;
+    detail =
+      attempt > 1
+        ? `FLUX generating replacement · ${shotLabel ?? last.payload.asset_id ?? "shot"}`
+        : `FLUX generating ${shotLabel ?? last.payload.asset_id ?? "image"}`;
+  }
   if (last?.kind === "speech_generated")
     detail = "Measured narration is available";
   if (outputReady && stage !== "M2") {
@@ -1806,7 +1872,8 @@ function ActivityScene({
             ? currentService === "FLUX"
               ? 2
               : last?.payload.role === "visual_reviewer" ||
-                  last?.kind === "visual_review"
+                  last?.kind === "visual_review" ||
+                  last?.kind === "visual_candidate_review"
                 ? 3
                 : currentService === "GPT"
                   ? 1
@@ -1912,7 +1979,23 @@ function StagePanel({
     )
       onDone();
   }, [active, stage.id, outputReady, recorded, archive.done, onDone]);
-  const last = eventsFor(stage.id, events).at(-1);
+  const stageEvents = eventsFor(stage.id, events);
+  const last = stageEvents.at(-1);
+  const boardStage = episode.stages.find((s) => s.id === "M4");
+  const boardDoc = useArtifact(
+    stage.id === "M6" && boardStage
+      ? getArt(boardStage, "storyboard")
+      : undefined,
+  );
+  const currentAsset = stageEvents.filter((e) => e.payload.asset_id).at(-1)
+    ?.payload.asset_id;
+  const matchingShots = arr(obj(boardDoc.doc).shots).flatMap((shot, i) =>
+    shot.asset_id === currentAsset ? [i + 1] : [],
+  );
+  const shotLabel =
+    currentAsset && matchingShots.length
+      ? `${matchingShots.length === 1 ? "Shot" : "Shots"} ${matchingShots.join(", ")}`
+      : currentAsset;
   let replayService: string | null = null;
   if (recorded && active) {
     if (["M1", "M3", "M4"].includes(stage.id) && !presentationComplete)
@@ -1978,6 +2061,7 @@ function StagePanel({
               (!archivePlayback || archive.step >= archiveCount - 1)
             }
             presentationStep={archivePlayback ? archive.step : undefined}
+            shotLabel={shotLabel}
           />
         )}
         {stage.id === "M0" ? (
@@ -2372,14 +2456,18 @@ function App() {
     }
     if (shownEvents < queuedEvents.length) {
       const next = queuedEvents[shownEvents];
+      const previous = queuedEvents[shownEvents - 1];
       const delay =
-        next.kind === "research_question_started"
-          ? 1250
-          : next.kind === "research_question_completed"
-            ? 1800
-            : next.kind === "source_receipt"
-              ? 850
-              : 1600;
+        previous?.kind === "visual_candidate_review" &&
+        previous.payload.status === "critic_reject"
+          ? 3000
+          : next.kind === "research_question_started"
+            ? 1250
+            : next.kind === "research_question_completed"
+              ? 1800
+              : next.kind === "source_receipt"
+                ? 850
+                : 1600;
       const timer = setTimeout(() => setShownEvents((n) => n + 1), delay);
       return () => clearTimeout(timer);
     }

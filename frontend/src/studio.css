@@ -2471,3 +2471,17 @@ audio {
     padding-left: 0;
   }
 }
+
+.image-sequence .candidate-rejected {
+  border: 2px solid #e58d80;
+  box-shadow: 0 0 15px #e58d8050;
+}
+.candidate-rejected .shot-pending strong {
+  color: #ffc1b8;
+}
+.image-sequence .candidate-generating {
+  border: 2px solid #85b7ef;
+}
+.candidate-generating .shot-pending strong {
+  color: #b9dcff;
+}

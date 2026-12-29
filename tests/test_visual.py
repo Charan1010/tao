@@ -529,6 +529,11 @@ async def test_targeted_quality_repair(gita, tmp_path):
     critic = ScriptedLanguageModel(
         [scripted_json(bad), *[scripted_json(good_review()) for _ in range(6)]]
     )
+    decisions = []
+
+    async def candidate_review(asset_id, attempt, status):
+        decisions.append((asset_id, attempt, status, len(provider.calls)))
+
     result = await run_visual_pipeline(
         gita,
         LocalArtifactStore(tmp_path),
@@ -536,10 +541,15 @@ async def test_targeted_quality_repair(gita, tmp_path):
         provider=provider,
         review_model=critic,
         limits=VisualLimits(max_images=7, max_repairs=1),
+        on_candidate_review=candidate_review,
     )
     assert result.report["repair_requests"] == 1 and result.report["ready_count"] == 6
     assert [r.asset_id for r in provider.calls][:2] == ["A001", "A001"]
     assert len(provider.calls) == 7
+    assert decisions[:2] == [
+        ("A001", 1, "critic_reject", 1),
+        ("A001", 2, "critic_pass", 2),
+    ]
 
 
 def test_cli_no_authorization(monkeypatch, tmp_path):

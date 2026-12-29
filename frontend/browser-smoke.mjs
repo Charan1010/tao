@@ -103,10 +103,11 @@ try {
     return result.result.value;
   };
   const screenshot = async (stage) => {
-    await evaluate(
-      `document.querySelectorAll(".rail-item")[${Number(stage.slice(1))}].click()`,
+    assert.equal(
+      await evaluate("document.querySelector('.visible-stage').id"),
+      stage,
+      "Screenshot the active stage without interrupting Follow mode",
     );
-    await new Promise((r) => setTimeout(r, 400));
     const screen = await call("Page.captureScreenshot", { format: "png" });
     await mkdir("runs/studio-screenshots", { recursive: true });
     await writeFile(
@@ -207,6 +208,12 @@ try {
     ),
   );
 
+  await waitFor(() =>
+    evaluate(
+      "document.querySelectorAll('#M2.visible-stage .graph-node').length>0",
+    ),
+  );
+  await screenshot("M2");
   assert.equal(
     await evaluate("document.querySelectorAll('.visible-stage').length"),
     1,
@@ -257,10 +264,9 @@ try {
   assert.ok(
     await evaluate("document.querySelectorAll('#M2 .graph-node').length>0"),
   );
-  await screenshot("M2");
   await waitFor(() =>
     evaluate(
-      "Boolean(document.querySelector('#M3 .sanskrit')) && [...document.fonts].some(f=>f.family.includes('Tao Devanagari') && f.status==='loaded')",
+      "Boolean(document.querySelector('#M3.visible-stage .scene-focus .sanskrit')) && [...document.fonts].some(f=>f.family.includes('Tao Devanagari') && f.status==='loaded')",
     ),
   );
   assert.ok(
@@ -307,6 +313,19 @@ try {
   );
   await waitFor(
     () =>
+      evaluate(
+        "Boolean(document.querySelector('#M5.visible-stage .waveform'))",
+      ),
+    600000,
+  );
+  await screenshot("M5");
+  await waitFor(
+    () => evaluate("Boolean(document.querySelector('#M6.visible-stage img'))"),
+    600000,
+  );
+  await screenshot("M6");
+  await waitFor(
+    () =>
       evaluate("Boolean(document.querySelector('#M7.visible-stage video'))"),
     600000,
   );
@@ -337,8 +356,6 @@ try {
   assert.ok(
     await evaluate("document.querySelectorAll('.badge.done').length===8"),
   );
-  await screenshot("M5");
-  await screenshot("M6");
   await waitFor(() =>
     evaluate("document.querySelector('#M7 video').readyState >= 1"),
   );
