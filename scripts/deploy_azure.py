@@ -551,20 +551,9 @@ def assert_job_dispatch_roles(subscription: str, rg: str, boot: dict, params: di
             f"/subscriptions/{subscription}/resourceGroups/{rg}"
             f"/providers/Microsoft.App/jobs/{params['prefix']}-{role}"
         )
-        assignments = az(
-            "role",
-            "assignment",
-            "list",
-            "--all",
-            "--scope",
-            scope,
-            "--assignee-object-id",
-            principal,
-            "--fill-principal-name",
-            "false",
-            "--fill-role-definition-name",
-            "false",
-        )
+        # Azure CLI rejects --all combined with --scope. Restrict the listing
+        # to the exact job; retain the canonical role GUID and principal checks.
+        assignments = az("role", "assignment", "list", "--scope", scope)
         matched = False
         for row in assignments:
             if (
