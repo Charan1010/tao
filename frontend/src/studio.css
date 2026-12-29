@@ -2670,3 +2670,33 @@ audio {
 .cinematic-stage .production-focus .activity-credit {
   display: flow-root;
 }
+
+/* Longer Sūtradhāra wordmark, retaining the compact Studio header. */
+.wordmark {
+  min-width: 0;
+}
+.wordmark .logo {
+  flex-shrink: 0;
+}
+.wordmark > div:last-child {
+  min-width: 0;
+}
+.wordmark strong {
+  font-size: clamp(14px, 1.7vw, 22px);
+  line-height: 1.15;
+  letter-spacing: 0.075em;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .wordmark {
+    gap: 7px;
+  }
+  .wordmark strong {
+    font-size: 13px;
+    letter-spacing: 0.04em;
+  }
+  .header-right {
+    gap: 6px;
+    min-width: 0;
+  }
+}

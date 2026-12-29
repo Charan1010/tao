@@ -2824,7 +2824,7 @@ function App() {
             T
           </span>
           <div>
-            <strong>TAO</strong>
+            <strong>TAO · SŪTRADHĀRA</strong>
             <small>SEED TO REEL</small>
           </div>
         </div>

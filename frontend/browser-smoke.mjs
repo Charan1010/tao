@@ -131,6 +131,12 @@ try {
     ),
   );
   assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
+  assert.match(await evaluate("document.title"), /Sūtradhāra/);
+  assert.match(
+    await evaluate("document.querySelector('.wordmark strong').textContent"),
+    /SŪTRADHĀRA/,
+  );
+
   assert.ok(await evaluate("Boolean(document.querySelector('.record-demo'))"));
   assert.ok(
     await evaluate(
