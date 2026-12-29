@@ -199,8 +199,17 @@ def test_job_dispatch_assignments_required_before_enable(monkeypatch):
     subscription = "00000000-0000-0000-0000-000000000000"
     rg = "tao-rg"
     principal = OWNER
-    role_id = f"/subscriptions/{subscription}/providers/Microsoft.Authorization/roleDefinitions/r"
-    boot = {"dispatchRoleId": role_id}
+    role_guid = "11111111-1111-1111-1111-111111111111"
+    role_id = (
+        f"/subscriptions/{subscription}/providers/Microsoft.Authorization/"
+        f"roleDefinitions/{role_guid}"
+    )
+    boot = {
+        "dispatchRoleId": (
+            f"/subscriptions/{subscription}/resourceGroups/{rg}"
+            f"/providers/Microsoft.Authorization/roleDefinitions/{role_guid}"
+        )
+    }
     params = {"prefix": "tao"}
     missing = False
 
@@ -208,6 +217,8 @@ def test_job_dispatch_assignments_required_before_enable(monkeypatch):
         if args[:2] == ("identity", "show"):
             return principal
         if args[:3] == ("role", "assignment", "list"):
+            assert "--all" in args
+            assert args[args.index("--assignee-object-id") + 1] == principal
             scope = args[args.index("--scope") + 1]
             if missing and scope.endswith("produce"):
                 return []
@@ -280,3 +291,44 @@ def test_flux_url_accepts_provider_endpoint_without_relaxing_other_checks(endpoi
 def test_flux_url_rejects_unapproved_path_host_or_query(endpoint):
     with pytest.raises(ValueError):
         deploy.flux_url(endpoint)
+
+
+def test_locked_release_digests_are_independent_of_new_main_sha(monkeypatch):
+    digests = {
+        role: "sha256:" + char * 64
+        for role, char in zip(("api", "draft", "produce"), "abc", strict=True)
+    }
+    release = {"state": "Succeeded", "enabled": False, **digests}
+
+    def az(*args, **kwargs):
+        assert args[:3] == ("deployment", "group", "show")
+        assert args[args.index("--name") + 1] == "tao-studio-release"
+        return release
+
+    monkeypatch.setattr(deploy, "az", az)
+    assert deploy.locked_release_digests("tao-rg", "tao") == digests
+    release["enabled"] = True
+    with pytest.raises(SystemExit):
+        deploy.locked_release_digests("tao-rg", "tao")
+
+
+def test_wait_ingress_retries_only_transient_gateway_failures(monkeypatch):
+    calls = []
+
+    def probe(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise SystemExit("Expected Entra challenge, got HTTP 502")
+
+    monkeypatch.setattr(deploy, "assert_ingress_auth", probe)
+    monkeypatch.setattr(deploy.time, "sleep", lambda _: None)
+    deploy.wait_ingress_auth("https://studio.example", PARAMS)
+    assert len(calls) == 2
+
+    def unsafe(*args):
+        raise SystemExit("Unauthenticated request unexpectedly reached a readable API")
+
+    monkeypatch.setattr(deploy, "assert_ingress_auth", unsafe)
+    monkeypatch.setattr(deploy.time, "sleep", lambda _: pytest.fail("Must fail immediately"))
+    with pytest.raises(SystemExit, match="unexpectedly reached"):
+        deploy.wait_ingress_auth("https://studio.example", PARAMS)

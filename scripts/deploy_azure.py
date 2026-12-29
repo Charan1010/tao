@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -358,7 +359,15 @@ def publish_images(boot: dict, revision: str) -> None:
         print(f"{role}: {digest}")
 
 
-def studio_params(boot: dict, prefix: str, revision: str) -> dict:
+def checked_digest(value: str) -> str:
+    if not DIGEST.fullmatch(value) or value == "sha256:" + "0" * 64:
+        raise ValueError("Expected nonzero immutable image digest")
+    return value
+
+
+def studio_params(
+    boot: dict, prefix: str, revision: str, *, image_digests: dict[str, str] | None = None
+) -> dict:
     tenant = uuid_value(env("TAO_OWNER_TENANT_ID"))
     if tenant != uuid_value(env("AZURE_TENANT_ID")):
         raise ValueError("Owner tenant must be the reviewed Azure tenant")
@@ -383,7 +392,11 @@ def studio_params(boot: dict, prefix: str, revision: str) -> dict:
         "ownerTenantId": tenant,
         "ownerObjectId": uuid_value(env("TAO_OWNER_OBJECT_ID")),
         **{
-            f"{r}ImageDigest": registry_digest(boot["registryName"], r, revision)
+            f"{r}ImageDigest": (
+                registry_digest(boot["registryName"], r, revision)
+                if image_digests is None
+                else checked_digest(image_digests[r])
+            )
             for r in ("api", "draft", "produce")
         },
         "azureOpenAiBaseUrl": https_url(env("TAO_AZURE_OPENAI_BASE_URL"), suffixes=(".azure.com",)),
@@ -508,6 +521,17 @@ def assert_jobs(subscription: str, rg: str, boot: dict, params: dict):
             )
 
 
+def dispatch_role_guid(value: str, subscription: str, rg: str) -> str:
+    # Azure can return the same role definition with the subscription-level
+    # resource ID even when Bicep created it through a resource-group scope.
+    prefix = f"/subscriptions/{subscription}".lower()
+    path, _, guid = value.lower().rpartition("/")
+    suffix = "/providers/microsoft.authorization/roledefinitions"
+    if path not in (prefix + suffix, prefix + f"/resourcegroups/{rg.lower()}" + suffix):
+        raise ValueError("Unexpected job dispatch role definition scope")
+    return uuid_value(guid)
+
+
 def assert_job_dispatch_roles(subscription: str, rg: str, boot: dict, params: dict) -> None:
     """Owner grants these once; routine Contributor releases cannot assign roles."""
     principal = az(
@@ -521,20 +545,84 @@ def assert_job_dispatch_roles(subscription: str, rg: str, boot: dict, params: di
         "principalId",
         output="tsv",
     )
-    expected_role = boot["dispatchRoleId"].lower()
+    expected_role = dispatch_role_guid(boot["dispatchRoleId"], subscription, rg)
     for role in ("draft", "produce"):
         scope = (
             f"/subscriptions/{subscription}/resourceGroups/{rg}"
             f"/providers/Microsoft.App/jobs/{params['prefix']}-{role}"
         )
-        assignments = az("role", "assignment", "list", "--scope", scope)
-        if not any(
-            row["principalId"].lower() == principal.lower()
-            and row["roleDefinitionId"].lower() == expected_role
-            and row["scope"].lower() == scope.lower()
-            for row in assignments
-        ):
-            raise SystemExit("Owner must grant the scoped Tao job dispatch role before enabling.")
+        assignments = az(
+            "role",
+            "assignment",
+            "list",
+            "--all",
+            "--scope",
+            scope,
+            "--assignee-object-id",
+            principal,
+            "--fill-principal-name",
+            "false",
+            "--fill-role-definition-name",
+            "false",
+        )
+        matched = False
+        for row in assignments:
+            if (
+                row["principalId"].lower() != principal.lower()
+                or row["scope"].lower() != scope.lower()
+                or row.get("condition")
+            ):
+                continue
+            try:
+                matched = (
+                    dispatch_role_guid(row["roleDefinitionId"], subscription, rg) == expected_role
+                )
+            except ValueError:
+                continue
+            if matched:
+                break
+        if not matched:
+            raise SystemExit(
+                f"Owner must grant the scoped Tao {role} job dispatch role before enabling."
+            )
+
+
+def locked_release_digests(rg: str, prefix: str) -> dict[str, str]:
+    # Enabling is not an image release. Read only the non-secret digest fields
+    # of the successful, previously approved locked ARM deployment.
+    release = az(
+        "deployment",
+        "group",
+        "show",
+        "--resource-group",
+        rg,
+        "--name",
+        f"{prefix}-studio-release",
+        "--query",
+        "{state:properties.provisioningState,enabled:properties.outputs.servingEnabled.value,"
+        "api:properties.parameters.apiImageDigest.value,"
+        "draft:properties.parameters.draftImageDigest.value,"
+        "produce:properties.parameters.produceImageDigest.value}",
+    )
+    if release["state"] != "Succeeded" or release["enabled"] is not False:
+        raise SystemExit("Expected a successful prior locked release")
+    return {role: checked_digest(release[role]) for role in ("api", "draft", "produce")}
+
+
+def wait_ingress_auth(origin: str, params: dict) -> None:
+    # Retry transient Azure routing/startup errors; never accept them as proof
+    # of authentication. Other errors (including readable unauthenticated API)
+    # fail immediately.
+    for attempt in range(18):
+        try:
+            assert_ingress_auth(origin, params)
+            return
+        except SystemExit as exc:
+            if not re.fullmatch(r"Expected Entra challenge, got HTTP (502|503|504)", str(exc)):
+                raise
+            if attempt == 17:
+                raise
+            time.sleep(10)
 
 
 def set_lock(rg: str, prefix: str, enabled: bool) -> None:
@@ -577,7 +665,12 @@ def main(action: str, confirmation: str):
         if action == "publish-images":
             publish_images(boot, revision)
             return
-        params = studio_params(boot, prefix, revision)
+        params = studio_params(
+            boot,
+            prefix,
+            revision,
+            image_digests=locked_release_digests(rg, prefix) if action == "enable-studio" else None,
+        )
         if action in {"release-plan", "release-locked"}:
             deployment(
                 rg,
@@ -592,7 +685,7 @@ def main(action: str, confirmation: str):
                 origin = assert_app(arm_get(rid), boot, params, enabled=False)
                 check_auth(arm_get(rid + "/authConfigs/current"), params)
                 assert_jobs(subscription, rg, boot, params)
-                assert_ingress_auth(origin, params)
+                wait_ingress_auth(origin, params)
                 print("Studio deployed locked. Verify owner sign-in and callback before enabling.")
             return
         if action == "enable-studio":
@@ -601,12 +694,12 @@ def main(action: str, confirmation: str):
             check_auth(arm_get(rid + "/authConfigs/current"), params)
             assert_jobs(subscription, rg, boot, params)
             assert_job_dispatch_roles(subscription, rg, boot, params)
-            assert_ingress_auth(origin, params)
+            wait_ingress_auth(origin, params)
             try:
                 set_lock(rg, prefix, True)
                 assert_app(arm_get(rid), boot, params, enabled=True)
                 check_auth(arm_get(rid + "/authConfigs/current"), params)
-                assert_ingress_auth(origin, params)
+                wait_ingress_auth(origin, params)
             except BaseException:
                 # The owner approved enabling only if the security checks pass.
                 # Fail closed on an ambiguous or unsuccessful enable.
