@@ -34,3 +34,6 @@ infra/*.parameters.json
 !.vscode/tasks.json
 .DS_Store
 Thumbs.db
+
+# Pinned recorded replay pack is built from archived Actions outputs; never committed.
+backend/workflows/recorded_replay_data.zip

@@ -155,6 +155,22 @@ async def _execute(
         ):
             log.error("Conflicting offline replay mode")
             return EXIT_CONFIG
+        from backend.workflows.recorded_replay import run_recorded_replay, selected_question
+
+        if selected_question(state.input.question):
+            result = await run_recorded_replay(
+                coordinator,
+                episode_id=uuid.UUID(run.episode_id),
+                revision=run.revision,
+                run_id=uuid.UUID(run.run_id),
+                mode=run.mode,
+                settings=settings,
+            )
+            return (
+                EXIT_OK
+                if result.status in {EpisodeStatus.AWAITING_APPROVAL, EpisodeStatus.COMPLETE}
+                else EXIT_FAILED
+            )
         corpus = corpus_for_question(state.input.question)
         if run.mode == JobMode.DRAFT:
             runtime = draft_replay(corpus)
