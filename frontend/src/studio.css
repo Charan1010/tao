@@ -2357,3 +2357,28 @@ audio {
 .research-focus strong {
   font-size: 14px;
 }
+
+.planner-opening .cinema-credit p {
+  font-size: clamp(23px, 2.5vw, 34px);
+  line-height: 1.14;
+  letter-spacing: -0.025em;
+  font-weight: 730;
+}
+.service-chip.illuminated {
+  border-width: 2px;
+  font-weight: 800;
+  animation: service-active-glow 1.3s ease-in-out infinite alternate;
+}
+@keyframes service-active-glow {
+  from {
+    box-shadow: 0 0 8px #6fa4f12a;
+  }
+  to {
+    box-shadow: 0 0 19px #6fa4f177;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .service-chip.illuminated {
+    animation: none;
+  }
+}

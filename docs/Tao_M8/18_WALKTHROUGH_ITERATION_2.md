@@ -21,7 +21,7 @@ The recorded Gita walkthrough (four minutes, repeated passes) and owner narratio
 - Hold the completed summary on screen before moving on; if backend is still waiting, retain a truthful progress indication. Do not add backend delays.
 
 ### M1 Planner
-- Use the same cinematic titles: creating research plan; establishing objectives; Research Objective 1/2/3/etc. established; handing the research objectives to Researcher.
+- Use a bold, Seed-scale cinematic activity headline: creating research plan; establishing objectives; Research Objective 1/2/3/etc. established; handing the research objectives to Researcher.
 - Reveal each real committed research objective in sync with the progress title, then deliberately hold the completed plan. Never invent private model reasoning.
 - A compact seed-branching visual occupies spare space in the top-right and must not reduce legibility. Retain concise Viśvarūpa/verified source context.
 - Use one vocabulary, “Research Objective N”, throughout Planner and Researcher regardless of internal IDs.
