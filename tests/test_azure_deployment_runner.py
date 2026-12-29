@@ -217,9 +217,9 @@ def test_job_dispatch_assignments_required_before_enable(monkeypatch):
         if args[:2] == ("identity", "show"):
             return principal
         if args[:3] == ("role", "assignment", "list"):
-            assert "--all" in args
-            assert args[args.index("--assignee-object-id") + 1] == principal
-            scope = args[args.index("--scope") + 1]
+            assert args[:4] == ("role", "assignment", "list", "--scope")
+            assert len(args) == 5
+            scope = args[4]
             if missing and scope.endswith("produce"):
                 return []
             return [{"principalId": principal, "roleDefinitionId": role_id, "scope": scope}]
