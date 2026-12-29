@@ -2382,3 +2382,48 @@ audio {
     animation: none;
   }
 }
+
+.screenplay-title h3 {
+  margin: 4px 0 9px;
+  font-size: clamp(20px, 2.1vw, 30px);
+  line-height: 1.2;
+}
+.cinematic-stage .script > .cinema-credit p,
+.cinematic-storyboard > .cinema-credit p {
+  font-size: clamp(20px, 2.15vw, 29px);
+  font-weight: 720;
+}
+.cinematic-stage .screenplay-card {
+  padding: 16px;
+  border: 1px solid #42536c;
+  background: linear-gradient(125deg, #283144, #1d2330);
+}
+.screenplay-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.screenplay-heading h3 {
+  color: #e7eef8;
+  font-size: clamp(18px, 1.8vw, 25px);
+  margin: 5px 0 9px;
+}
+.scene-duration {
+  font-size: 13px;
+  color: #d2dbe9;
+  flex-shrink: 0;
+}
+.cinematic-stage .screenplay-card .screenplay-purpose {
+  color: #b5c7de;
+  font-size: clamp(13px, 1.25vw, 17px);
+  margin: 4px 0 12px;
+}
+.spoken-script {
+  border-left: 2px solid #92bde9;
+  padding: 8px 13px;
+  background: #151d2a80;
+}
+.cinematic-stage .spoken-script p {
+  margin: 5px 0;
+}

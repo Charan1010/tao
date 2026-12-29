@@ -33,7 +33,7 @@ The recorded Gita walkthrough (four minutes, repeated passes) and owner narratio
 
 ### M3 Scriptwriter and approval
 - Reduce clutter, move through actual script scenes individually instead of displaying a single selected quote.
-- Readable scene count, narration and verified verse where present; show actual Python validation events prior to committed output. Allow full script inspection and exact-script human approval.
+- Readable screenplay cards with scene number, plain-language narrative role (opening hook, scripture reveal, interpretation, etc.), scene purpose, estimated duration, spoken narration and verified verse where present; show actual Python validation events prior to committed output. Allow full script inspection and exact-script human approval.
 - Do not invent token streaming; presentation reveals committed scenes. Hold long enough to read, even if backend advanced already.
 
 ### M4 Storyboard

@@ -596,16 +596,42 @@ function Script({
     );
   const selected = Math.min(sequence.step, Math.max(0, beats.length - 1));
   const preview = beats[selected];
+  const scenePurpose = (beat: Doc) =>
+    ({
+      hook: "Opening hook",
+      verse_reveal: "Scripture reveal",
+      interpretation: "Interpreting the teaching",
+      nuance: "Exploring the nuance",
+      example: "Everyday example",
+      takeaway: "Practical takeaway",
+      closing: "Closing reflection",
+    })[pretty(beat.function)] ??
+    (pretty(beat.function).replaceAll("_", " ") || "Narrative scene");
   const renderBeat = (beat: Doc, i: number) => (
-    <article className="beat" key={i}>
-      <div className="eyebrow">
-        {pretty(beat.beat_id)} · {pretty(beat.function)} · estimated{" "}
-        {secs(beat.estimated_seconds)}
+    <article className="beat screenplay-card" key={i}>
+      <div className="screenplay-heading">
+        <div>
+          <span className="eyebrow">Scene {i + 1} · Narrative role</span>
+          <h3>{scenePurpose(beat)}</h3>
+        </div>
+        <span className="scene-duration">
+          Estimated {secs(beat.estimated_seconds)}
+        </span>
       </div>
-      <p>{pretty(beat.narration)}</p>
+      {typeof beat.purpose === "string" && (
+        <p className="screenplay-purpose">
+          <strong>Scene purpose:</strong> {beat.purpose}
+        </p>
+      )}
+      <div className="spoken-script">
+        <span className="eyebrow">Spoken narration</span>
+        <p>{pretty(beat.narration)}</p>
+      </div>
       {Boolean(beat.quote_reveal) && (
         <div className="quote">
-          <span>VERIFIED VERSE REVEAL</span>
+          <span className="eyebrow">
+            Verified scripture · verse shown and recited
+          </span>
           <VerifiedVerse
             quote={obj(beat.hydrated_quote ?? beat.quote_reveal)}
           />
@@ -615,7 +641,10 @@ function Script({
   );
   return (
     <div className="script">
-      <h3>{pretty(d.title)}</h3>
+      <div className="screenplay-title">
+        <span className="eyebrow">REEL SCRIPT</span>
+        <h3>{pretty(d.title)}</h3>
+      </div>
       <SceneTrack
         count={beats.length}
         selected={selected}
@@ -627,7 +656,7 @@ function Script({
         text={
           sequence.done
             ? "Script scenes prepared · ready for review"
-            : `Revealing script scene ${selected + 1} of ${beats.length}`
+            : `Composing scene ${selected + 1} of ${beats.length} · ${preview ? scenePurpose(preview) : "Narrative scene"}`
         }
       />
       {preview && (
