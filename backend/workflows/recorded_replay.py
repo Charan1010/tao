@@ -194,6 +194,12 @@ async def run_recorded_replay(
                 entries = stages[stage.value]
                 if stage == Stage.M2:
                     await _research_events(work, archive, entries)
+                asset_status = {}
+                if stage == Stage.M6:
+                    asset_doc = json.loads(read_asset(archive, entries["asset_manifest"]))
+                    asset_status = {
+                        a["asset_id"]: a.get("status", "selected") for a in asset_doc["assets"]
+                    }
                 outputs = {}
                 for role, entry in entries.items():
                     outputs[role] = await _copy(work, stage, archive, role, entry)
@@ -204,6 +210,16 @@ async def run_recorded_replay(
                             {
                                 "asset_id": role.removeprefix("asset_"),
                                 "synthetic": False,
+                                "cached": True,
+                            },
+                        )
+                        await work.event(
+                            stage,
+                            "visual_review",
+                            {
+                                "asset_id": role.removeprefix("asset_"),
+                                "status": asset_status.get(role.removeprefix("asset_"), "selected"),
+                                "phase": "completed",
                                 "cached": True,
                             },
                         )

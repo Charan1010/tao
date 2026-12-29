@@ -422,7 +422,7 @@ def _bounded(text: str, limit: int) -> str:
 
 
 ResearchProgressKind = Literal[
-    "question_started", "question_completed", "cached_receipt", "local_discovery"
+    "question_started", "question_completed", "cached_receipt", "local_discovery", "tool_activity"
 ]
 
 
@@ -1955,6 +1955,13 @@ class ResearchAgent:
                     q_messages.append(tool_result_message(call.id, text))
                     q_report["candidates"].extend(cands)
                     if call_error and text.startswith("Refused:"):
+                        await self._progress(
+                            "tool_activity",
+                            tool=call.name,
+                            call_id=call.id,
+                            phase="failed",
+                            status="refused",
+                        )
                         q_report["rejected_references"].append(
                             {
                                 "tool": call_name,
@@ -2452,10 +2459,18 @@ class ResearchAgent:
                 validated,
                 False,
             )
+        await self._progress("tool_activity", tool=call.name, call_id=call.id, phase="started")
         try:
             result = await self._mcp.call_tool(call.name, validated)
         except (McpTransportError, McpProtocolError) as exc:
+            await self._progress("tool_activity", tool=call.name, call_id=call.id, phase="failed")
             raise ResearchFailed(f"Visvarupa research call failed: {exc}") from exc
+        await self._progress(
+            "tool_activity",
+            tool=call.name,
+            call_id=call.id,
+            phase="failed" if result.is_error else "completed",
+        )
         receipt = await self._ledger.record(result, call.id)
         self._seen_calls[call_key] = receipt
         self._call_outcomes[call_key] = (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -326,10 +327,12 @@ class Scriptwriter:
         *,
         max_attempts: int = 3,
         max_output_tokens: int = 4_000,
+        progress_observer: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self._llm = llm
         self._max_attempts = max(1, max_attempts)
         self._max_output_tokens = max_output_tokens
+        self._progress_observer = progress_observer
 
     async def write(self, context: ScriptContext) -> ScriptwriterResult:
         usage = Usage()
@@ -348,6 +351,10 @@ class Scriptwriter:
             parse_failure: str | None = None
             draft: ScriptDraft | None = None
             beat_ids_normalized = False
+            if self._progress_observer:
+                await self._progress_observer(
+                    {"role": "python_validation", "phase": "started", "attempt": attempt}
+                )
             try:
                 payload = json.loads(raw_content)
                 if not isinstance(payload, dict):
@@ -359,6 +366,18 @@ class Scriptwriter:
                 parse_failure = str(exc)
                 parse_error = f"schema parse failed: {exc}"
             fatals = [item for item in issues if item.severity == "fatal"]
+            if self._progress_observer:
+                await self._progress_observer(
+                    {
+                        "role": "python_validation",
+                        "phase": "failed" if parse_failure or fatals else "completed",
+                        "attempt": attempt,
+                        "status": "retry"
+                        if (parse_failure or fatals) and attempt < self._max_attempts
+                        else "review",
+                        "issue_count": len(issues),
+                    }
+                )
             attempt_records.append(
                 {
                     "attempt": attempt,

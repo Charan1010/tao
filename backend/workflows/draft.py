@@ -199,6 +199,12 @@ async def _research(
                 elif kind == "question_completed":
                     await work.event(Stage.M2, "research_question_completed", payload)
                     active_question = None
+                elif kind == "tool_activity":
+                    await work.event(
+                        Stage.M2,
+                        "source_tool_activity",
+                        {**payload, "question_id": active_question},
+                    )
                 elif kind == "cached_receipt":
                     projection = projections.get(payload["receipt_id"])
                     if projection is not None:
@@ -336,11 +342,15 @@ async def _script(work: StageBoundary, settings: Settings, runtime: DraftRuntime
                 }
             }
         )
+
+        async def validation(payload: dict[str, Any]) -> None:
+            await work.event(Stage.M3, "validation_activity", payload)
+
         async with guarded_model(
             runtime.script_model(context), work, Stage.M3, role="scriptwriter"
         ) as llm:
             result = await Scriptwriter(
-                llm, max_output_tokens=settings.llm_max_output_tokens
+                llm, max_output_tokens=settings.llm_max_output_tokens, progress_observer=validation
             ).write(context)
     except ScriptwriterFailed as exc:
         # Private diagnostic artifact, never a fabricated approved script.
