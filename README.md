@@ -1,32 +1,68 @@
-# Tao
+# Tao · Sūtradhāra
 
-Personal AI video studio for evidence-grounded Indian-philosophy explainers. Architecture and
-build contract: [docs/architecture/README.md](docs/architecture/README.md) (read
-[06_REVIEW_AND_CHANGELOG.md](docs/architecture/06_REVIEW_AND_CHANGELOG.md) last; it records every
-change to the original design).
+**Plant a seed. Create a reel.**
 
-## Deployment design (M8)
+Tao is a knowledge-graph-based agentic AI pipeline that converts a philosophical thought into
+an evidence-grounded cinematic reel. It plans research, retrieves and verifies source passages,
+writes a script, creates a storyboard, synthesizes expressive narration, directs and reviews
+images, and assembles the final film.
 
-See [M8 deployment design](docs/Tao_M8/00_READ_ME_FIRST.md): two separately sized jobs, private
-Blob/Table, ACR and a stage-by-stage studio. This design supersedes the historical one-job
-and FFmpeg decisions in the original handoff. Azure resources are not provisioned yet.
+The current knowledge source is [Viśvarūpa](https://visvarupa.pages.dev/), the scripture knowledge
+graph created by **Himanshu Mohanty**. Tao builds on its graph and read-only MCP tools. The
+LLM layer supports configured Azure OpenAI, Ollama, Groq, Gemini and xAI research adapters;
+the current production visual and speech stack is Azure FLUX, Azure Speech and Remotion.
+Additional knowledge graphs and media providers would require separately implemented and
+reviewed adapters; they are not automatically interchangeable today.
 
-## Status
+## Architecture
 
-| Milestone | State |
-|---|---|
-| M0 — skeleton, config, typed contracts, logging, health API, job CLI | Done, tested |
-| M1 — Visvarupa MCP client (live smoke + offline fixtures) | Done, tested |
-| Pre-M2 hardening (review C1–C8) | Done, tested |
-| M2 — LLM adapter, catalog + planner, research agent, receipts, evidence | Done, tested offline + live MCP (scripted model) |
-| M2 follow-up — planner/research redesign, semantic catalog, provider-neutral LLM (Azure/Ollama/Groq/xAI) | Done, tested offline |
-| M3 — scriptwriter (curation, grounded beat draft, quote hydration, report persistence) | Done, fixture-validated offline |
-| M4 — storyboard planner (director draft + deterministic validation/hydration + artifacts) | Implemented and fixture-validated offline; manual paid Azure workflow ready |
-| M5 — narration context, LLM expressive direction, SSML + measured timeline contract | Andrew Dragon HD Omni and measured Madhur Sanskrit accepted (run 52225453608) |
-| M6 — visual director, FLUX still-image generation, references, review and asset manifest | Cinematic visual sequences approved (run 52227443566) |
-| M7 — Remotion creative editor | Approved private Gita/Katha previews, measured Sanskrit timing |
-| M8 — deployment / studio | Durable draft/produce orchestration, private async HTTP API, independent local worker processes and offline replay; studio UI, Azure storage and deployment pending |
-| M9 — deployed live validation | Not started. |
+```mermaid
+flowchart TD
+    Q[Philosophical question] --> P[Planner]
+    P --> R[Researcher]
+    R <--> K[Viśvarūpa knowledge graph / MCP]
+    R --> S[Grounded script]
+    S --> A{Owner approval}
+    A --> B[Storyboard]
+    B --> N[Voice direction + Azure Speech]
+    N --> I[Visual direction + FLUX + bounded image review]
+    I --> V[Remotion final reel]
+```
+
+The deployed private studio uses a FastAPI API, independently dispatched Azure Container Apps
+Jobs, Azure Blob/Table Storage, ACR and Entra Easy Auth. Read more in
+[architecture](docs/architecture/README.md) and [deployment design](docs/Tao_M8/00_READ_ME_FIRST.md).
+
+## Public demo vs. private studio
+
+The public launch mode is **read-only**. Visitors choose one of two bundled, previously
+recorded examples (Bhagavad Gita and Katha Upanishad), browse the recorded stages and play the
+pre-generated reel. They cannot submit custom questions, start jobs, access private episodes,
+call an LLM or MCP, synthesize speech, generate images, render video, or approve production.
+The public route table has no Azure clients and exposes only selected local media and a
+sanitized presentation; if the pinned replay bundle cannot be verified, it stays unavailable.
+Original private review assets and all live code remain intact.
+
+For the owner-approved **Tao routine update** deployment, set GitHub environment variable
+`TAO_PUBLIC_DEMO_ONLY=true` (default). Easy Auth excludes only the six exact public presentation
+paths; private routes remain protected. All job entrypoints are disabled in this mode.
+The existing pinned replay archive is restored before image build. Do not expose the raw
+archive, research traces, keys or storage. To restore owner-only live operation later,
+set `TAO_PUBLIC_DEMO_ONLY=false` and run the same reviewed deployment workflow; the full private
+UI and provider controls return, with public exclusions removed. Do not toggle only the API
+environment variable because the worker mode and ingress protection must change together.
+
+Local quickstart (private/offline development):
+```bash
+uv sync --locked
+npm --prefix frontend ci
+npm --prefix frontend run build
+uv run uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+```
+
+Use `STUDIO_PUBLIC_DEMO_ONLY=true` for local public-mode route testing; the actual pinned
+archive must already be available (otherwise the app returns 503). See below for additional
+development and live validation commands.
 
 ## Prerequisites (Windows PowerShell)
 

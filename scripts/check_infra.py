@@ -73,6 +73,7 @@ def check(bootstrap: dict, studio: dict) -> None:
     assert ingress["allowInsecure"] is False and ingress["targetPort"] == 8000
     assert api["template"]["scale"]["maxReplicas"] == 1
     assert studio["parameters"]["enableStudio"]["defaultValue"] is False
+    assert studio["parameters"]["publicDemoOnly"]["defaultValue"] is True
     assert studio["parameters"]["assignJobDispatchRoles"]["defaultValue"] is False
     dispatch = one(studio, "Microsoft.Authorization/roleAssignments")
     assert "assignJobDispatchRoles" in dispatch["condition"]
@@ -85,11 +86,19 @@ def check(bootstrap: dict, studio: dict) -> None:
     assert "@{1}" in api["template"]["containers"][0]["image"]
     auth = one(studio, "Microsoft.App/containerApps/authConfigs")["properties"]
     assert auth["platform"]["enabled"] and auth["httpSettings"]["requireHttps"]
-    assert auth["globalValidation"] == {
-        "unauthenticatedClientAction": "RedirectToLoginPage",
-        "redirectToProvider": "azureactivedirectory",
-        "excludedPaths": [],
+    assert auth["globalValidation"]["unauthenticatedClientAction"] == "RedirectToLoginPage"
+    assert auth["globalValidation"]["redirectToProvider"] == "azureactivedirectory"
+    exclusions = auth["globalValidation"]["excludedPaths"]
+    assert "publicDemoOnly" in exclusions and "publicDemoPaths" in exclusions
+    assert set(studio["variables"]["publicDemoPaths"]) == {
+        "/",
+        "/public-demo/config",
+        "/public-demo/data",
+        "/public-demo/media",
+        "/public-demo/script.js",
+        "/public-demo/style.css",
     }
+    assert any(e["name"] == "STUDIO_PUBLIC_DEMO_ONLY" for e in studio["variables"]["commonEnv"])
     aad = auth["identityProviders"]["azureActiveDirectory"]
     assert aad["validation"]["defaultAuthorizationPolicy"]["allowedPrincipals"]["identities"] == [
         "[parameters('ownerObjectId')]"

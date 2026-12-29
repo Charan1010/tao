@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tao · Sūtradhāra — Public Demo</title>
+<link rel="stylesheet" href="/public-demo/style.css">
+<script defer src="/public-demo/script.js"></script>
+</head>
+<body>
+<main>
+<header><p class="eyebrow">TAO · SŪTRADHĀRA</p><h1>Plant a seed.<br>Create a reel.</h1>
+<p>Watch how a knowledge graph and an agentic AI pipeline turn a philosophical thought into a cinematic reel.</p>
+<p class="badge">PUBLIC DEMO · Recorded examples only · No new AI calls</p></header>
+<section class="panel">
+<label for="sample">Choose a recorded example</label>
+<select id="sample" disabled></select>
+<button id="start" disabled>Replay example</button>
+<p class="muted">Everything shown is pre-generated. No account, new queries, paid generation, or jobs are available in this public preview.</p>
+<p id="error" role="alert"></p>
+</section>
+<section id="walkthrough" hidden aria-label="Recorded walkthrough">
+<nav id="stages" aria-label="Pipeline stages"></nav>
+<section id="stage" class="panel" aria-live="polite"></section>
+<div class="controls"><button id="previous">Previous stage</button><button id="next">Next stage</button></div>
+</section>
+<footer>Current source integration: Viśvarūpa knowledge graph, created by Himanshu Mohanty. Recorded presentation, not a live execution.</footer>
+</main>
+</body></html>

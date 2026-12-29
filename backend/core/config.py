@@ -51,6 +51,7 @@ def default_data_dir() -> Path:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    studio_public_demo_only: bool = False  # Separate read-only public app and worker kill switch
     studio_mode: StudioMode = StudioMode.DEMO
     studio_replay_enabled: bool = False  # Explicit opt-in for Azure mixed-mode studio
     studio_storage: StorageKind = StorageKind.LOCAL

@@ -96,6 +96,9 @@ async def job_main(
     produce_runtime: ProductionRuntime | None = None,
 ) -> int:
     settings = get_settings()
+    if settings.studio_public_demo_only:
+        log.error("Jobs are disabled in public demo mode")
+        return EXIT_CONFIG
     if run.demo_replay and settings.studio_mode != StudioMode.DEMO:
         log.error("Offline replay is unavailable in live mode")
         return EXIT_CONFIG
@@ -210,6 +213,9 @@ async def _execute(
 def main(argv: Sequence[str] | None = None) -> int:
     settings = get_settings()
     configure_logging(settings.log_level)
+    if settings.studio_public_demo_only:
+        log.error("Jobs are disabled in public demo mode")
+        return EXIT_CONFIG
     try:
         run = parse_args(argv)
     except SystemExit as exc:

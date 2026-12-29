@@ -69,6 +69,7 @@ jobs:
       TAO_AZURE_FLUX_DEPLOYMENT: ${{ vars.TAO_AZURE_FLUX_DEPLOYMENT }}
       TAO_MAX_TARGET_SECONDS: ${{ vars.TAO_MAX_TARGET_SECONDS }}
       TAO_API_MIN_REPLICAS: ${{ vars.TAO_API_MIN_REPLICAS }}
+      TAO_PUBLIC_DEMO_ONLY: ${{ vars.TAO_PUBLIC_DEMO_ONLY }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -111,6 +112,18 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: inputs.action == 'publish-images'
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - name: Prepare pinned original replay media (no inference)
+        if: inputs.action == 'publish-images'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$DOCKER_CONFIG"
+          uv run --locked --no-dev python -m scripts.prepare_recorded_replay
       - name: Execute only the owner-approved step
         run: |
           mkdir -p "$DOCKER_CONFIG"
