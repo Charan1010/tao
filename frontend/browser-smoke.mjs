@@ -103,10 +103,11 @@ try {
     return result.result.value;
   };
   const screenshot = async (stage) => {
-    await evaluate(
-      `document.querySelectorAll(".rail-item")[${Number(stage.slice(1))}].click()`,
+    assert.equal(
+      await evaluate("document.querySelector('.visible-stage').id"),
+      stage,
+      "Screenshot the active stage without interrupting Follow mode",
     );
-    await new Promise((r) => setTimeout(r, 400));
     const screen = await call("Page.captureScreenshot", { format: "png" });
     await mkdir("runs/studio-screenshots", { recursive: true });
     await writeFile(
@@ -131,6 +132,16 @@ try {
   );
   assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
   assert.ok(await evaluate("Boolean(document.querySelector('.record-demo'))"));
+  assert.ok(
+    await evaluate(
+      "Boolean(document.querySelector('.record-mic input[type=checkbox]'))",
+    ),
+  );
+  assert.equal(
+    await evaluate("document.querySelector('.record-mic input').checked"),
+    false,
+  );
+
   const verifyPostReferer = async (matchPath) => {
     const referer = await waitFor(() => {
       for (const [id, request] of postRequests) {
@@ -157,9 +168,52 @@ try {
     evaluate("Boolean(document.querySelector('#M1.visible-stage'))"),
   );
   assert.ok(
-    Date.now() - plantedAt >= 2500,
-    "Seed presentation remains visible before Planner",
+    Date.now() - plantedAt >= 10000,
+    "Seed credits and completed brief remain visible before Planner",
   );
+  await waitFor(() =>
+    evaluate("Boolean(document.querySelector('#M1 .planner-branches'))"),
+  );
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('[data-service=GPT].illuminated'))",
+    ),
+  );
+  assert.ok(await evaluate("!document.querySelector('.service-rail small')"));
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M1.visible-stage .plan-ready'))",
+    ),
+  );
+  assert.match(
+    await evaluate(
+      "document.querySelector('#M1 .question-number').textContent",
+    ),
+    /Research Objective 1/,
+  );
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M2.visible-stage .active-question'))",
+    ),
+  );
+  assert.match(
+    await evaluate(
+      "document.querySelector('#M2 .research-tab span').textContent",
+    ),
+    /Research Objective 1/,
+  );
+  assert.ok(
+    await evaluate(
+      "Boolean(document.querySelector('#M2 .active-question + .activity-scene'))",
+    ),
+  );
+
+  await waitFor(() =>
+    evaluate(
+      "document.querySelectorAll('#M2.visible-stage .graph-node').length>0",
+    ),
+  );
+  await screenshot("M2");
   assert.equal(
     await evaluate("document.querySelectorAll('.visible-stage').length"),
     1,
@@ -210,10 +264,9 @@ try {
   assert.ok(
     await evaluate("document.querySelectorAll('#M2 .graph-node').length>0"),
   );
-  await screenshot("M2");
   await waitFor(() =>
     evaluate(
-      "Boolean(document.querySelector('#M3 .sanskrit')) && [...document.fonts].some(f=>f.family.includes('Tao Devanagari') && f.status==='loaded')",
+      "Boolean(document.querySelector('#M3.visible-stage .scene-focus .sanskrit')) && [...document.fonts].some(f=>f.family.includes('Tao Devanagari') && f.status==='loaded')",
     ),
   );
   assert.ok(
@@ -222,6 +275,15 @@ try {
     ),
   );
   await screenshot("M3");
+  // The actual script scenes must be presented in order, not one static quote.
+  await waitFor(() =>
+    evaluate("document.querySelectorAll('#M3 .scene-track button').length > 1"),
+  );
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('#M3 .scene-track .current-shot')?.textContent !== 'Scene 1'",
+    ),
+  );
   await evaluate("document.querySelector('#M3 .approval input').click()");
   await waitFor(() =>
     evaluate("!document.querySelector('#M3 .approval button').disabled"),
@@ -229,7 +291,42 @@ try {
   await evaluate("document.querySelector('#M3 .approval button').click()");
   await verifyPostReferer((path) => path.endsWith("/approve"));
   await waitFor(
-    () => evaluate("Boolean(document.querySelector('#M7 video'))"),
+    () =>
+      evaluate(
+        "Boolean(document.querySelector('#M4.visible-stage .storyboard-scene'))",
+      ),
+    600000,
+  );
+  assert.equal(
+    await evaluate("document.querySelectorAll('#M4 .shot-thumbnail').length"),
+    0,
+  );
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('#M4 .scene-track .current-shot')?.textContent !== 'Shot 1'",
+    ),
+  );
+  assert.ok(
+    await evaluate(
+      "document.querySelector('#M4 .shot-parameters').children.length > 1",
+    ),
+  );
+  await waitFor(
+    () =>
+      evaluate(
+        "Boolean(document.querySelector('#M5.visible-stage .waveform'))",
+      ),
+    600000,
+  );
+  await screenshot("M5");
+  await waitFor(
+    () => evaluate("Boolean(document.querySelector('#M6.visible-stage img'))"),
+    600000,
+  );
+  await screenshot("M6");
+  await waitFor(
+    () =>
+      evaluate("Boolean(document.querySelector('#M7.visible-stage video'))"),
     600000,
   );
   await waitFor(() =>
@@ -259,8 +356,6 @@ try {
   assert.ok(
     await evaluate("document.querySelectorAll('.badge.done').length===8"),
   );
-  await screenshot("M5");
-  await screenshot("M6");
   await waitFor(() =>
     evaluate("document.querySelector('#M7 video').readyState >= 1"),
   );

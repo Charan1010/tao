@@ -495,22 +495,98 @@ function VerifiedVerse({ quote }: { quote: Doc }) {
     </div>
   );
 }
+// Presentation advances independently of job execution. Each committed item
+// gets its own readable interval; pause and stage navigation reset safely.
+function useSequence(
+  active: boolean,
+  paused: boolean,
+  count: number,
+  key: string,
+  interval: number,
+) {
+  const [step, setStep] = useState(0);
+  useEffect(() => setStep(0), [active, key]);
+  useEffect(() => {
+    if (!active || paused || step >= count) return;
+    const timer = setTimeout(() => setStep((n) => n + 1), interval);
+    return () => clearTimeout(timer);
+  }, [active, paused, count, step, interval, key]);
+  return { step, setStep, done: count > 0 && step >= count };
+}
+function ProgressTitle({ text, label }: { text: string; label?: string }) {
+  return (
+    <div className="cinema-credit" role="status">
+      {label && <span className="eyebrow">{label}</span>}
+      <p key={text}>{text}</p>
+    </div>
+  );
+}
+function SceneTrack({
+  count,
+  selected,
+  label,
+  onSelect,
+}: {
+  count: number;
+  selected: number;
+  label: string;
+  onSelect?: (i: number) => void;
+}) {
+  return (
+    <div
+      className="storyboard-strip scene-track"
+      aria-label={label + " sequence"}
+    >
+      {Array.from({ length: count }, (_, i) => (
+        <button
+          key={i}
+          type="button"
+          aria-pressed={i === selected}
+          disabled={!onSelect}
+          onClick={() => onSelect?.(i)}
+          className={
+            i === selected ? "current-shot" : i < selected ? "visited-shot" : ""
+          }
+        >
+          {label} {i + 1}
+        </button>
+      ))}
+    </div>
+  );
+}
 function Script({
   stage,
   episode,
   onApprove,
   busy,
+  active,
+  paused,
+  onDone,
 }: {
   stage: Stage;
   episode: Episode;
   onApprove: () => void;
   busy: boolean;
+  active: boolean;
+  paused: boolean;
+  onDone: () => void;
 }) {
   const a = getArt(stage, "script");
   const { doc, error } = useArtifact(a);
   const d = obj(doc);
   const [ack, setAck] = useState(false);
   useEffect(() => setAck(false), [a?.sha256]);
+  const beats = arr(d.story_beats);
+  const sequence = useSequence(
+    active,
+    paused,
+    beats.length,
+    a?.sha256 ?? "",
+    5000,
+  );
+  useEffect(() => {
+    if (active && sequence.done) onDone();
+  }, [active, sequence.done, onDone]);
   if (error) return <p role="alert">{error}</p>;
   if (!doc)
     return a ? (
@@ -518,18 +594,44 @@ function Script({
     ) : (
       <Empty stage={stage} />
     );
-  const beats = arr(d.story_beats);
-  const preview = beats.find((b) => b.quote_reveal) ?? beats[0];
+  const selected = Math.min(sequence.step, Math.max(0, beats.length - 1));
+  const preview = beats[selected];
+  const scenePurpose = (beat: Doc) =>
+    ({
+      hook: "Opening hook",
+      verse_reveal: "Scripture reveal",
+      interpretation: "Interpreting the teaching",
+      nuance: "Exploring the nuance",
+      example: "Everyday example",
+      takeaway: "Practical takeaway",
+      closing: "Closing reflection",
+    })[pretty(beat.function)] ??
+    (pretty(beat.function).replaceAll("_", " ") || "Narrative scene");
   const renderBeat = (beat: Doc, i: number) => (
-    <article className="beat" key={i}>
-      <div className="eyebrow">
-        {pretty(beat.beat_id)} · {pretty(beat.function)} · estimated{" "}
-        {secs(beat.estimated_seconds)}
+    <article className="beat screenplay-card" key={i}>
+      <div className="screenplay-heading">
+        <div>
+          <span className="eyebrow">Scene {i + 1} · Narrative role</span>
+          <h3>{scenePurpose(beat)}</h3>
+        </div>
+        <span className="scene-duration">
+          Estimated {secs(beat.estimated_seconds)}
+        </span>
       </div>
-      <p>{pretty(beat.narration)}</p>
+      {typeof beat.purpose === "string" && (
+        <p className="screenplay-purpose">
+          <strong>Scene purpose:</strong> {beat.purpose}
+        </p>
+      )}
+      <div className="spoken-script">
+        <span className="eyebrow">Spoken narration</span>
+        <p>{pretty(beat.narration)}</p>
+      </div>
       {Boolean(beat.quote_reveal) && (
         <div className="quote">
-          <span>VERIFIED VERSE REVEAL</span>
+          <span className="eyebrow">
+            Verified scripture · verse shown and recited
+          </span>
           <VerifiedVerse
             quote={obj(beat.hydrated_quote ?? beat.quote_reveal)}
           />
@@ -539,9 +641,29 @@ function Script({
   );
   return (
     <div className="script">
-      <h3>{pretty(d.title)}</h3>
-      <p className="through">{pretty(d.through_line)}</p>
-      {preview && renderBeat(preview, 0)}
+      <div className="screenplay-title">
+        <span className="eyebrow">REEL SCRIPT</span>
+        <h3>{pretty(d.title)}</h3>
+      </div>
+      <SceneTrack
+        count={beats.length}
+        selected={selected}
+        label="Scene"
+        onSelect={sequence.setStep}
+      />
+      <ProgressTitle
+        label="Scriptwriter agent"
+        text={
+          sequence.done
+            ? "Script scenes prepared · ready for review"
+            : `Composing scene ${selected + 1} of ${beats.length} · ${preview ? scenePurpose(preview) : "Narrative scene"}`
+        }
+      />
+      {preview && (
+        <div className="scene-focus" key={selected}>
+          {renderBeat(preview, selected)}
+        </div>
+      )}
       <details className="script-review">
         <summary>Read complete script · {beats.length} scenes</summary>
         {beats.map(renderBeat)}
@@ -606,29 +728,65 @@ function Planner({
   questions,
   active,
   paused,
+  onDone,
 }: {
   stage: Stage;
   questions: ResearchQuestion[];
   active: boolean;
   paused: boolean;
+  onDone: () => void;
 }) {
   const catalog = useArtifact(getArt(stage, "catalog"));
   const corpora = arr(obj(obj(catalog.doc).overview).corpora);
-  const [shown, setShown] = useState(0);
+  const count = questions.length;
+  const sequence = useSequence(
+    active,
+    paused,
+    count ? count * 2 + 3 : 2,
+    questions.map((q) => q.id).join(","),
+    2300,
+  );
+  const shown = active
+    ? Math.min(count, Math.max(0, Math.floor((sequence.step - 1) / 2)))
+    : count;
+  const message =
+    sequence.step === 0
+      ? "Creating the research plan"
+      : sequence.step === 1 || !count
+        ? "Establishing research objectives"
+        : sequence.step >= count * 2 + 2
+          ? "Handing research objectives to the Researcher"
+          : sequence.step % 2 === 0
+            ? `Creating Research Objective ${shown + 1}`
+            : `Research Objective ${shown} established`;
   useEffect(() => {
-    if (!active) {
-      setShown(questions.length);
-      return;
-    }
-    setShown(0);
-  }, [active]);
-  useEffect(() => {
-    if (!active || paused || shown >= questions.length) return;
-    const timer = setTimeout(() => setShown((n) => n + 1), 1050);
-    return () => clearTimeout(timer);
-  }, [active, paused, shown, questions.length]);
+    if (active && count > 0 && sequence.done) onDone();
+  }, [active, count, sequence.done, onDone]);
   return (
     <div className="plan cinematic-plan">
+      <div className="planner-opening">
+        <ProgressTitle label="Planner agent" text={message} />
+        <svg
+          className="planner-branches"
+          viewBox="0 0 160 84"
+          aria-label="Creative seed branching into research objectives"
+          role="img"
+        >
+          <circle cx="24" cy="42" r="8" className="plan-seed" />
+          {Array.from({ length: count || 3 }, (_, i) => {
+            const y = 10 + ((i + 0.5) * 64) / (count || 3);
+            return (
+              <g
+                key={i}
+                className={i < shown ? "branch-ready" : "branch-waiting"}
+              >
+                <path d={`M32 42 Q80 42 125 ${y}`} />
+                <circle cx="133" cy={y} r="5" />
+              </g>
+            );
+          })}
+        </svg>
+      </div>
       <div className="planner-context">
         <span className="eyebrow">SOURCE CONTEXT</span>
         <h3>Viśvarūpa · verified scriptures</h3>
@@ -638,6 +796,7 @@ function Planner({
           ))}
         </div>
       </div>
+      <h3 className="objective-title">Research objectives</h3>
       <div className="objective-row" aria-label="Research objectives">
         {questions.length ? (
           questions.map((q, i) => (
@@ -648,7 +807,7 @@ function Planner({
               }
             >
               <span className="question-number">
-                {String(i + 1).padStart(2, "0")}
+                Research Objective {i + 1}
               </span>
               <p>{i < shown ? q.objective : "Preparing objective…"}</p>
               {i < shown && <small className="objective-check">✓ Ready</small>}
@@ -670,10 +829,12 @@ function Research({
   stage,
   events,
   questions,
+  recorded,
 }: {
   stage: Stage;
   events: Event[];
   questions: ResearchQuestion[];
+  recorded: boolean;
 }) {
   const { doc } = useArtifact(getArt(stage, "evidence"));
   const d = obj(doc);
@@ -742,7 +903,7 @@ function Research({
                 disabled={!hasScope}
                 onClick={() => setChosen(q.id)}
               >
-                <span>Q{String(i + 1).padStart(2, "0")}</span>
+                <span>Research Objective {i + 1}</span>
                 <small>
                   {status === "waiting" && !hasScope
                     ? "Recorded plan"
@@ -775,12 +936,27 @@ function Research({
       {current && (
         <div className="active-question">
           <div className="eyebrow">
-            {current.id.toUpperCase()} ·{" "}
+            Research Objective {questions.indexOf(current) + 1} ·{" "}
             {statusFor(current).replaceAll("_", " ")}
           </div>
           <h3>{current.objective}</h3>
         </div>
       )}
+      <ActivityScene
+        stage="M2"
+        events={
+          selected === "all"
+            ? events
+            : events.filter(
+                (e) =>
+                  e.payload.question_id === selected ||
+                  (!e.payload.question_id && selected === activeQuestion),
+              )
+        }
+        recorded={recorded}
+        outputReady={false}
+        objectiveNumber={current ? questions.indexOf(current) + 1 : undefined}
+      />
       {!hasScope && unscoped.length > 0 && (
         <p className="fine">
           Combined graph from this earlier episode; its receipts were not
@@ -858,65 +1034,131 @@ function Research({
     </div>
   );
 }
-function Storyboard({ stage }: { stage: Stage }) {
-  const { doc, error } = useArtifact(getArt(stage, "storyboard"));
-  const shots = arr(obj(doc).shots);
-  const [selected, setSelected] = useState(0);
-  useEffect(
-    () => setSelected(0),
-    [stage.artifacts.find((a) => a.role === "storyboard")?.sha256],
+function Storyboard({
+  stage,
+  active,
+  paused,
+  onDone,
+}: {
+  stage: Stage;
+  active: boolean;
+  paused: boolean;
+  onDone: () => void;
+}) {
+  const artifact = getArt(stage, "storyboard");
+  const { doc, error } = useArtifact(artifact);
+  const board = obj(doc);
+  const shots = arr(board.shots);
+  const sequence = useSequence(
+    active,
+    paused,
+    shots.length,
+    artifact?.sha256 ?? "",
+    5200,
   );
+  useEffect(() => {
+    if (active && sequence.done) onDone();
+  }, [active, sequence.done, onDone]);
   if (error) return <p role="alert">{error}</p>;
-  const shot = shots[Math.min(selected, shots.length - 1)];
+  const selected = Math.min(sequence.step, Math.max(0, shots.length - 1));
+  const shot = shots[selected];
   if (!shot) return <Empty stage={stage} />;
   const timing = obj(shot.timing_estimate);
+  const audio = obj(shot.audio_intent);
+  const asset = arr(board.assets).find((a) => a.asset_id === shot.asset_id);
+  const treatment = obj(board.treatment);
+  const explain = (
+    value: unknown,
+    kind: "framing" | "motion" | "transition",
+  ) => {
+    if (typeof value !== "string" || !value) return value;
+    const text = value.replaceAll("_", " ");
+    const key = text.trim().toLowerCase().replaceAll("-", " ");
+    const descriptions: Record<string, Record<string, string>> = {
+      framing: {
+        "medium close":
+          "Subject framed from the chest upward, emphasizing expression.",
+        "medium close up":
+          "Subject framed from the chest upward, emphasizing expression.",
+        "close up":
+          "Camera close to the subject so a face or detail fills the frame.",
+        "medium shot": "Subject framed roughly from the waist upward.",
+        "wide shot": "A wide view of the subject and surrounding environment.",
+      },
+      motion: {
+        "slow pan left": "The camera slowly turns left across the scene.",
+        "slow pan right": "The camera slowly turns right across the scene.",
+        "slow zoom in": "The subject appears gradually closer.",
+        "slow zoom out": "Reveal more of the surroundings gradually.",
+        static: "The camera stays still.",
+      },
+      transition: {
+        "fade in": "The shot gradually appears.",
+        "fade out": "The shot gradually disappears.",
+        crossfade: "The previous shot gradually blends into this one.",
+        cut: "Switch immediately between shots.",
+      },
+    };
+    const explanation = descriptions[kind][key];
+    return explanation ? `${text} — ${explanation}` : text;
+  };
+  const fields: [string, unknown][] = [
+    [
+      "What appears on screen",
+      asset?.image_prompt ?? shot.background ?? shot.framing,
+    ],
+    ["Camera framing", explain(shot.framing, "framing")],
+    ["Camera movement", explain(shot.motion ?? shot.camera_motion, "motion")],
+    ["How the shot transitions", explain(shot.transition, "transition")],
+    [
+      "Lighting & palette",
+      shot.lighting ?? treatment.lighting ?? treatment.palette,
+    ],
+    ["Voice delivery", audio.delivery],
+    ["Ambience", audio.ambience],
+    ["Music direction", audio.music],
+  ];
   return (
     <div className="storyboard cinematic-storyboard">
-      <div className="storyboard-strip" aria-label="Select a storyboard shot">
-        {shots.map((_, i) => (
-          <button
-            key={i}
-            type="button"
-            aria-pressed={i === selected}
-            onClick={() => setSelected(i)}
-            className={i === selected ? "current-shot" : ""}
-          >
-            {String(i + 1).padStart(2, "0")}
-          </button>
-        ))}
-      </div>
-      <article className="shot" key={selected}>
-        <div className="shot-thumbnail" aria-hidden="true">
-          <svg viewBox="0 0 180 100">
-            <rect x="8" y="8" width="164" height="84" rx="8" />
-            <path d="M63 8V92M117 8V92M8 36H172M8 64H172" />
-            <circle cx="90" cy="50" r="7" />
-          </svg>
-          <small>Composition plan</small>
+      <SceneTrack
+        count={shots.length}
+        selected={selected}
+        label="Shot"
+        onSelect={sequence.setStep}
+      />
+      <ProgressTitle
+        label="Storyboard agent"
+        text={
+          sequence.done
+            ? "Storyboard prepared · handing off to Audio"
+            : `Designing shot ${selected + 1} of ${shots.length} · ${pretty(shot.visual_role ?? shot.media_type ?? "scene").replaceAll("_", " ")}`
+        }
+      />
+      <article className="shot storyboard-scene" key={selected}>
+        <div className="eyebrow">
+          SHOT {selected + 1} OF {shots.length} ·{" "}
+          {pretty(shot.visual_role ?? shot.media_type ?? "scene").replaceAll(
+            "_",
+            " ",
+          )}{" "}
+          · Planned screen time {secs(timing.relative_start_seconds)} –{" "}
+          {secs(timing.relative_end_seconds)}
         </div>
-        <div>
-          <div className="eyebrow">
-            SHOT {selected + 1} OF {shots.length} ·{" "}
-            {pretty(shot.visual_role ?? shot.media_type ?? "scene").replaceAll(
-              "_",
-              " ",
-            )}
-          </div>
-          <h3>{pretty(shot.framing ?? shot.purpose ?? shot.shot_id)}</h3>
-          <p>{pretty(shot.narration_text_exact ?? shot.narration ?? "")}</p>
-          <p className="shot-movement">
-            {pretty(shot.motion ?? shot.camera_motion ?? "").replaceAll(
-              "_",
-              " ",
-            )}{" "}
-            {shot.transition
-              ? "→ " + pretty(shot.transition).replaceAll("_", " ")
-              : ""}
-          </p>
-          <small>
-            Planned {secs(timing.relative_start_seconds)} –{" "}
-            {secs(timing.relative_end_seconds)}
-          </small>
+        <span className="eyebrow shot-narration-label">
+          Narration for this shot
+        </span>
+        <h3>
+          {pretty(shot.narration_text_exact ?? shot.narration ?? shot.framing)}
+        </h3>
+        <div className="shot-parameters">
+          {fields
+            .filter(([, value]) => typeof value === "string" && value)
+            .map(([label, value]) => (
+              <div key={label}>
+                <span className="eyebrow">{label}</span>
+                <p>{pretty(value).replaceAll("_", " ")}</p>
+              </div>
+            ))}
         </div>
       </article>
     </div>
@@ -1013,6 +1255,15 @@ function AudioStage({ stage, events }: { stage: Stage; events: Event[] }) {
     </>
   );
 }
+function candidateVerdict(event: Event | undefined) {
+  if (event?.kind !== "visual_candidate_review") return null;
+  const status = event.payload.status;
+  if (status === "critic_reject") return "Image rejected";
+  if (status === "critic_pass") return "Candidate passed review";
+  if (status === "synthetic_fixture") return "Demo candidate ready";
+  return "Human review needed";
+}
+
 function Images({
   stage,
   events,
@@ -1078,15 +1329,44 @@ function Images({
           const verse =
             shot.visual_role === "verse_card" ||
             shot.media_kind === "programmatic_card";
-          const hasCandidate = events.some(
-            (e) =>
-              e.kind === "image_candidate" &&
-              e.payload.asset_id === shot.asset_id,
+          const relevant = events.filter(
+            (e) => e.payload.asset_id === shot.asset_id,
           );
+          const latest = relevant.at(-1);
+          const candidateCount = relevant.filter(
+            (e) =>
+              e.kind === "model_activity" &&
+              e.payload.role === "image_generator" &&
+              e.payload.phase === "started",
+          ).length;
+          const hasCandidate = relevant.some(
+            (e) => e.kind === "image_candidate",
+          );
+          const verdict = candidateVerdict(latest);
+          const generating =
+            latest?.kind === "model_activity" &&
+            latest.payload.role === "image_generator" &&
+            latest.payload.phase === "started";
+          const rejected = verdict === "Image rejected";
+          const pending = rejected
+            ? "Image rejected"
+            : generating
+              ? candidateCount > 1
+                ? "Generating replacement"
+                : "Generating image"
+              : (verdict ??
+                (hasCandidate ? "Candidate returned" : "Awaiting image"));
           return (
             <article
               key={pretty(shot.shot_id) || i}
-              className={verse ? "verse-shot" : ""}
+              className={
+                (verse ? "verse-shot " : "") +
+                (rejected
+                  ? "candidate-rejected"
+                  : generating
+                    ? "candidate-generating"
+                    : "")
+              }
             >
               <div className="shot-label">
                 <strong>{String(i + 1).padStart(2, "0")}</strong>
@@ -1126,17 +1406,15 @@ function Images({
               ) : (
                 <div className="shot-pending">
                   <Glyph id="M6" />
-                  <strong>
-                    {hasCandidate
-                      ? "Candidate returned"
-                      : shot.asset_status
-                        ? pretty(shot.asset_status).replaceAll("_", " ")
-                        : "Awaiting image"}
-                  </strong>
+                  <strong>{pending}</strong>
                   <small>
-                    {hasCandidate
-                      ? "Selection / commit pending"
-                      : "Planned shot"}
+                    {rejected
+                      ? "GPT image validator rejected this candidate"
+                      : generating
+                        ? "FLUX is creating this shot"
+                        : hasCandidate
+                          ? "Selection / commit pending"
+                          : "Planned shot"}
                   </small>
                 </div>
               )}
@@ -1270,9 +1548,14 @@ function service(event?: Event): string | null {
     (event.kind === "source_receipt" && !event.payload.local)
   )
     return "Viśvarūpa MCP";
+  if (event.kind === "planner_ready") return "GPT";
   if (event.kind === "speech_generated") return "Azure Speech";
   if (event.kind === "image_candidate") return "FLUX";
-  if (event.kind === "visual_review") return "GPT";
+  if (
+    event.kind === "visual_review" ||
+    event.kind === "visual_candidate_review"
+  )
+    return "GPT";
   if (event.kind !== "model_activity") return null;
   const desc = [event.payload.role, event.payload.model, event.payload.provider]
     .join(" ")
@@ -1286,31 +1569,41 @@ function ServiceRail({
   events,
   stage,
   recorded,
+  replayService,
+  recordedModel,
 }: {
   events: Event[];
   stage: StageId;
   recorded: boolean;
+  replayService: string | null;
+  recordedModel?: string;
 }) {
-  const e = eventsFor(stage, events)
-    .filter((e) => service(e))
-    .at(-1);
-  const current = service(e);
+  const recent = eventsFor(stage, events);
+  const latest = recent.at(-1);
+  const e = recent.filter((e) => service(e)).at(-1);
+  const current = recorded && replayService ? replayService : service(e);
   const active =
-    !!e && (e.kind !== "model_activity" || e.payload.phase === "started");
-  const model = events
-    .filter(
-      (e) =>
-        service(e) === "GPT" &&
-        e.payload.model &&
-        e.payload.model !== "scripted",
-    )
-    .at(-1)?.payload.model;
+    (recorded && !!replayService) ||
+    (!!e &&
+      latest === e &&
+      e.kind !== "planner_ready" &&
+      (e.kind !== "model_activity" || e.payload.phase === "started"));
+  const model =
+    events
+      .filter(
+        (e) =>
+          service(e) === "GPT" &&
+          e.payload.model &&
+          e.payload.model !== "scripted",
+      )
+      .at(-1)?.payload.model ?? (recorded ? recordedModel : undefined);
   return (
     <div className="service-rail" aria-label="Agent service activity">
       {["GPT", "Viśvarūpa MCP", "Azure Speech", "FLUX", "Remotion"].map(
         (name) => (
           <span
             key={name}
+            data-service={name}
             className={
               "service-chip " +
               (active && current === name
@@ -1319,14 +1612,16 @@ function ServiceRail({
                   ? "returned"
                   : "")
             }
-            title={name === "GPT" ? (model ?? name) : name}
+            title={
+              (name === "GPT" ? (model ?? name) : name) +
+              (recorded ? " · Replay presentation, no new invocation" : "")
+            }
           >
             <i />
             {name === "GPT" && model ? model : name}
           </span>
         ),
       )}
-      {recorded && <small>RECORDED</small>}
     </div>
   );
 }
@@ -1346,7 +1641,7 @@ function Seed({
   }, [active, episode.episode_id]);
   useEffect(() => {
     if (!active || paused) return;
-    const id = setInterval(() => setBeat((x) => Math.min(x + 1, 3)), 1400);
+    const id = setInterval(() => setBeat((x) => Math.min(x + 1, 4)), 2800);
     return () => clearInterval(id);
   }, [active, paused, episode.episode_id]);
   const style =
@@ -1396,8 +1691,16 @@ function Seed({
       <div className="seed-copy">
         <div className="eyebrow">YOUR CREATIVE SEED</div>
         <h3>{episode.question}</h3>
-        <div className="seed-reveal" key={beat} role="status">
-          {messages[beat]}
+        <div className="seed-reveal">
+          {beat < messages.length ? (
+            <ProgressTitle text={messages[beat]} />
+          ) : (
+            <div className="seed-summary">
+              {messages.slice(1).map((message) => (
+                <p key={message}>{message}</p>
+              ))}
+            </div>
+          )}
         </div>
         <div className="seed-progress">
           {messages.map((_, i) => (
@@ -1413,11 +1716,17 @@ function ActivityScene({
   events,
   recorded,
   outputReady,
+  presentationStep,
+  objectiveNumber,
+  shotLabel,
 }: {
   stage: StageId;
   events: Event[];
   recorded: boolean;
   outputReady: boolean;
+  presentationStep?: number;
+  objectiveNumber?: number;
+  shotLabel?: string;
 }) {
   const recent = eventsFor(stage, events);
   const last = recent.at(-1);
@@ -1449,59 +1758,143 @@ function ActivityScene({
   if (last?.kind === "validation_activity")
     detail = `Python script validation · attempt ${last.payload.attempt ?? 1} · ${last.payload.phase === "failed" ? (last.payload.status === "retry" ? "needs correction; retrying" : "requires review") : last.payload.phase === "completed" ? "passed" : "checking schema and verified quotes"}`;
   if (last?.kind === "visual_review")
-    detail = `Image ${last.payload.asset_id ?? ""} · ${pretty(last.payload.status).replaceAll("_", " ")}`;
-  if (last?.kind === "source_receipt")
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${last.payload.status === "needs_review" ? "Selected candidate needs human review" : "Selected image ready for assembly"}`;
+  if (last?.kind === "visual_candidate_review")
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${candidateVerdict(last)}`;
+  if (
+    last?.kind === "model_activity" &&
+    last.payload.role === "visual_reviewer"
+  )
+    detail = `GPT image validator reviewing ${shotLabel ?? "candidate"}`;
+  if (last?.kind === "source_receipt") {
+    const tool = pretty(last.payload.tool);
+    const action =
+      tool === "get_entity_network"
+        ? "Expanding the entity knowledge graph"
+        : tool === "get_verse"
+          ? "Retrieving a verified verse"
+          : tool === "search_canon"
+            ? "Searching the scripture catalogue"
+            : tool === "lookup_entities"
+              ? "Discovering relevant entities"
+              : `Retrieving ${tool.replaceAll("_", " ")} results`;
     detail = last.payload.error
-      ? `${pretty(last.payload.tool).replaceAll("_", " ")} · no result returned`
-      : last.payload.cached
-        ? `Reusing recorded ${pretty(last.payload.tool).replaceAll("_", " ")} result`
-        : `Retrieved ${pretty(last.payload.tool).replaceAll("_", " ")} result`;
+      ? `${tool.replaceAll("_", " ")} · no result returned`
+      : action;
+  }
   if (last?.kind === "research_question_started")
-    detail = "Starting research on the active objective";
+    detail = objectiveNumber
+      ? `Exploring Research Objective ${objectiveNumber}`
+      : "Starting research on the active objective";
   if (last?.kind === "research_question_completed")
     detail = `Evidence assessment · ${pretty(last.payload.status).replaceAll("_", " ")}`;
   if (last?.kind === "planner_ready") detail = "Research objectives created";
   if (last?.kind === "image_candidate")
-    detail = `Image ${last.payload.asset_id ?? "candidate"} · returned`;
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · FLUX candidate returned for review`;
+  if (
+    last?.kind === "model_activity" &&
+    last.payload.role === "image_generator" &&
+    last.payload.phase === "started"
+  ) {
+    const attempt = recent.filter(
+      (e) =>
+        e.kind === "model_activity" &&
+        e.payload.role === "image_generator" &&
+        e.payload.phase === "started" &&
+        e.payload.asset_id === last.payload.asset_id,
+    ).length;
+    detail =
+      attempt > 1
+        ? `FLUX generating replacement · ${shotLabel ?? last.payload.asset_id ?? "shot"}`
+        : `FLUX generating ${shotLabel ?? last.payload.asset_id ?? "image"}`;
+  }
   if (last?.kind === "speech_generated")
     detail = "Measured narration is available";
-  if (outputReady && stage !== "M2")
-    detail = recorded
-      ? "Original recorded output is ready"
-      : "Stage output is ready";
+  if (outputReady && stage !== "M2") {
+    const ready: Partial<Record<StageId, string>> = {
+      M3: "Script prepared · revealing its scenes",
+      M4: "Storyboard prepared · revealing its shots",
+      M5: "Azure Speech narration synthesized · waveform and timing measured",
+      M6: "Selected images reviewed and ready for assembly",
+      M7: "Remotion rendering completed · reel ready",
+    };
+    detail = ready[stage] ?? "Stage output is ready";
+  }
   const flow =
     stage === "M5"
-      ? ["Voice direction", "Neural Speech", "Measured audio"]
+      ? [
+          "Script + storyboard",
+          "GPT voice director",
+          "Azure Speech",
+          "Measured audio",
+        ]
       : stage === "M6"
-        ? ["Visual direction", "FLUX candidate", "GPT review / repair"]
+        ? [
+            "Storyboard + audio",
+            "GPT visual director",
+            "FLUX generation",
+            "GPT review / repair",
+          ]
         : stage === "M7"
           ? ["Audio + images", "Remotion", "Final reel"]
           : [];
   const currentService = service(last);
-  const node = outputReady
-    ? flow.length - 1
-    : stage === "M5"
-      ? currentService === "Azure Speech"
-        ? 1
-        : currentService === "GPT"
-          ? 0
-          : -1
-      : stage === "M6"
-        ? currentService === "FLUX"
-          ? 1
-          : last?.payload.role === "visual_reviewer" ||
-              last?.kind === "visual_review"
+  const archiveTitles =
+    stage === "M5"
+      ? [
+          "Approved script and storyboard enter the voice workflow",
+          "GPT voice direction shapes narration and Sanskrit delivery",
+          "Azure Speech synthesizes the directed narration",
+          "Measured narration and waveform ready",
+        ]
+      : stage === "M7"
+        ? [
+            "Combining measured audio with the final image and verse sequence",
+            "Remotion renders the assembled reel",
+            "Final reel is ready to watch",
+          ]
+        : [];
+  if (presentationStep !== undefined && archiveTitles.length)
+    detail =
+      archiveTitles[Math.min(presentationStep, archiveTitles.length - 1)];
+  const node =
+    presentationStep !== undefined && flow.length
+      ? Math.min(presentationStep, flow.length - 1)
+      : outputReady
+        ? flow.length - 1
+        : stage === "M5"
+          ? currentService === "Azure Speech"
             ? 2
             : currentService === "GPT"
-              ? 0
-              : -1
-        : stage === "M7"
-          ? currentService === "Remotion"
-            ? 1
-            : -1
-          : -1;
+              ? 1
+              : 0
+          : stage === "M6"
+            ? currentService === "FLUX"
+              ? 2
+              : last?.payload.role === "visual_reviewer" ||
+                  last?.kind === "visual_review" ||
+                  last?.kind === "visual_candidate_review"
+                ? 3
+                : currentService === "GPT"
+                  ? 1
+                  : 0
+            : stage === "M7"
+              ? currentService === "Remotion"
+                ? 1
+                : -1
+              : -1;
   return (
-    <div className="activity-scene" aria-live="polite">
+    <div
+      className={
+        "activity-scene" +
+        (stage === "M2"
+          ? " research-focus"
+          : ["M5", "M6", "M7"].includes(stage)
+            ? " production-focus"
+            : "")
+      }
+      aria-live="polite"
+    >
       <div
         className={"agent-orb " + (!outputReady ? "thinking" : "finished")}
         aria-hidden="true"
@@ -1512,10 +1905,16 @@ function ActivityScene({
       </div>
       <div>
         <span className="eyebrow">
-          {recorded ? "RECORDED WORKFLOW" : "CURRENT ACTIVITY"}
+          {recorded ? "REPLAY · STAGE ACTIVITY" : "CURRENT ACTIVITY"}
         </span>
-        <strong>{title}</strong>
-        <p key={detail}>{detail}</p>
+        <strong>
+          {stage === "M2" && objectiveNumber
+            ? `Researcher agent · Objective ${objectiveNumber}`
+            : title}
+        </strong>
+        <div className="activity-credit">
+          <ProgressTitle text={detail} />
+        </div>
       </div>
       {flow.length > 0 && (
         <div className="component-flow">
@@ -1542,6 +1941,9 @@ function StagePanel({
   active,
   outputReady,
   paused,
+  onDone,
+  onService,
+  presentationComplete,
 }: {
   stage: Stage;
   questions: ResearchQuestion[];
@@ -1552,12 +1954,74 @@ function StagePanel({
   active: boolean;
   outputReady: boolean;
   paused: boolean;
+  onDone: () => void;
+  onService: (service: string | null) => void;
+  presentationComplete: boolean;
 }) {
   const meta = STAGES.find((s) => s.id === stage.id)!;
   const local = events.filter((e) => e.stage === stage.id);
   const recorded = episode.mode === "demo";
+  const archiveCount = stage.id === "M5" ? 4 : stage.id === "M7" ? 3 : 0;
+  const archivePlayback = active && recorded && outputReady && archiveCount > 0;
+  const archive = useSequence(
+    archivePlayback,
+    paused,
+    archiveCount,
+    episode.episode_id + stage.id,
+    2600,
+  );
+  useEffect(() => {
+    if (
+      active &&
+      stage.id === "M5" &&
+      outputReady &&
+      (!recorded || archive.done)
+    )
+      onDone();
+  }, [active, stage.id, outputReady, recorded, archive.done, onDone]);
+  const stageEvents = eventsFor(stage.id, events);
+  const last = stageEvents.at(-1);
+  const boardStage = episode.stages.find((s) => s.id === "M4");
+  const boardDoc = useArtifact(
+    stage.id === "M6" && boardStage
+      ? getArt(boardStage, "storyboard")
+      : undefined,
+  );
+  const currentAsset = stageEvents.filter((e) => e.payload.asset_id).at(-1)
+    ?.payload.asset_id;
+  const matchingShots = arr(obj(boardDoc.doc).shots).flatMap((shot, i) =>
+    shot.asset_id === currentAsset ? [i + 1] : [],
+  );
+  const shotLabel =
+    currentAsset && matchingShots.length
+      ? `${matchingShots.length === 1 ? "Shot" : "Shots"} ${matchingShots.join(", ")}`
+      : currentAsset;
+  let replayService: string | null = null;
+  if (recorded && active) {
+    if (["M1", "M3", "M4"].includes(stage.id) && !presentationComplete)
+      replayService = "GPT";
+    else if (stage.id === "M2") {
+      replayService =
+        last?.kind === "research_question_started" ||
+        last?.kind === "research_question_completed"
+          ? "GPT"
+          : service(last);
+    } else if (stage.id === "M5" && archivePlayback) {
+      replayService =
+        archive.step === 1 ? "GPT" : archive.step === 2 ? "Azure Speech" : null;
+    } else if (stage.id === "M6" && !outputReady) {
+      replayService =
+        service(last) ?? (last?.kind === "stage_started" ? "GPT" : null);
+    } else if (stage.id === "M7" && archivePlayback) {
+      replayService = archive.step === 1 ? "Remotion" : null;
+    } else replayService = service(last);
+  }
+  useEffect(() => {
+    if (active) onService(replayService);
+  }, [active, replayService, onService]);
   const defer =
-    active && !outputReady && ["M3", "M4", "M5", "M7"].includes(stage.id);
+    (active && !outputReady && ["M3", "M4", "M5", "M7"].includes(stage.id)) ||
+    (archivePlayback && archive.step < archiveCount - 1);
   const shownStage = defer
     ? {
         ...stage,
@@ -1586,12 +2050,18 @@ function StagePanel({
       <h2>{meta.name}</h2>
       <p className="stage-description">{meta.description}</p>
       <div className="stage-content">
-        {stage.id !== "M0" && (
+        {(!["M0", "M1", "M2", "M3", "M4"].includes(stage.id) ||
+          (["M3", "M4"].includes(stage.id) && !outputReady)) && (
           <ActivityScene
             stage={stage.id}
             events={events}
             recorded={recorded}
-            outputReady={outputReady}
+            outputReady={
+              outputReady &&
+              (!archivePlayback || archive.step >= archiveCount - 1)
+            }
+            presentationStep={archivePlayback ? archive.step : undefined}
+            shotLabel={shotLabel}
           />
         )}
         {stage.id === "M0" ? (
@@ -1608,18 +2078,32 @@ function StagePanel({
             }
             active={active}
             paused={paused}
+            onDone={onDone}
           />
         ) : stage.id === "M2" ? (
-          <Research stage={stage} events={local} questions={questions} />
+          <Research
+            stage={stage}
+            events={local}
+            questions={questions}
+            recorded={recorded}
+          />
         ) : stage.id === "M3" ? (
           <Script
             stage={shownStage}
             episode={episode}
             onApprove={approve}
             busy={busy}
+            active={active}
+            paused={paused}
+            onDone={onDone}
           />
         ) : stage.id === "M4" ? (
-          <Storyboard stage={shownStage} />
+          <Storyboard
+            stage={shownStage}
+            active={active}
+            paused={paused}
+            onDone={onDone}
+          />
         ) : stage.id === "M5" ? (
           <AudioStage stage={shownStage} events={local} />
         ) : stage.id === "M6" ? (
@@ -1640,6 +2124,8 @@ function Recorder({ onError }: { onError: (msg: string) => void }) {
   const recorder = useRef<MediaRecorder | null>(null);
   const [recording, setRecording] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [includeMic, setIncludeMic] = useState(false);
+  const [audioStatus, setAudioStatus] = useState("");
   async function start() {
     if (recording || preparing) return;
     if (
@@ -1652,28 +2138,101 @@ function Recorder({ onError }: { onError: (msg: string) => void }) {
       return;
     }
     setPreparing(true);
-    let stream: MediaStream | null = null;
+    setAudioStatus("");
+    let display: MediaStream | null = null;
+    let mic: MediaStream | null = null;
+    let mixed: MediaStream | null = null;
+    let context: AudioContext | null = null;
+    const release = () => {
+      display?.getTracks().forEach((t) => t.stop());
+      mic?.getTracks().forEach((t) => t.stop());
+      mixed?.getTracks().forEach((t) => t.stop());
+      if (context && context.state !== "closed")
+        void context.close().catch(() => {});
+    };
     try {
-      stream = await navigator.mediaDevices.getDisplayMedia({
+      // Create/resume audio processing during the explicit Record Demo click.
+      // Nothing is connected to local playback or uploaded.
+      if (includeMic && typeof AudioContext !== "undefined") {
+        context = new AudioContext();
+        void context.resume().catch(() => {});
+      }
+      display = await navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: true,
       });
+      if (includeMic) {
+        try {
+          mic = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        } catch {
+          setAudioStatus(
+            "Microphone unavailable or denied. Recording shared tab audio only, if available.",
+          );
+        }
+      }
+      const tabTracks = display.getAudioTracks();
+      const micTracks = mic?.getAudioTracks() ?? [];
+      const audioTracks = [...tabTracks, ...micTracks];
+      if (audioTracks.length > 1) {
+        if (!context) throw new Error("Audio mixing unavailable");
+        await context.resume();
+        if (context.state !== "running")
+          throw new Error("Audio mixing unavailable");
+        const destination = context.createMediaStreamDestination();
+        for (const track of audioTracks) {
+          const input = context.createMediaStreamSource(
+            new MediaStream([track]),
+          );
+          const gain = context.createGain();
+          gain.gain.value = 0.75;
+          input.connect(gain).connect(destination);
+        }
+        mixed = new MediaStream([
+          ...display.getVideoTracks(),
+          ...destination.stream.getAudioTracks(),
+        ]);
+      } else
+        mixed = new MediaStream([...display.getVideoTracks(), ...audioTracks]);
+      if (tabTracks.length && micTracks.length)
+        setAudioStatus("Microphone + shared tab audio");
+      else if (tabTracks.length)
+        setAudioStatus(
+          includeMic
+            ? "Tab audio only · microphone unavailable"
+            : "Shared tab audio",
+        );
+      else if (micTracks.length)
+        setAudioStatus("Microphone only · tab audio was not shared");
+      else
+        setAudioStatus(
+          "No audio captured · restart and select Share tab audio or microphone",
+        );
+      if (display.getVideoTracks().every((t) => t.readyState !== "live"))
+        throw new Error("Screen sharing ended");
       const chunks: Blob[] = [];
       const mimeType = [
         "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
         "video/webm",
         "video/mp4",
       ].find((t) => MediaRecorder.isTypeSupported(t));
       const r = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+        ? new MediaRecorder(mixed, { mimeType })
+        : new MediaRecorder(mixed);
       recorder.current = r;
       r.ondataavailable = (e) => {
         if (e.data.size) chunks.push(e.data);
       };
       r.onstop = () => {
-        stream?.getTracks().forEach((t) => t.stop());
+        release();
         setRecording(false);
+        setAudioStatus("");
         recorder.current = null;
         if (!chunks.length) return;
         const type = r.mimeType || "video/webm";
@@ -1688,34 +2247,57 @@ function Recorder({ onError }: { onError: (msg: string) => void }) {
         onError("Demo recording stopped unexpectedly.");
         if (r.state !== "inactive") r.stop();
       };
-      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+      display.getVideoTracks()[0]?.addEventListener("ended", () => {
         if (r.state !== "inactive") r.stop();
       });
       r.start(1000);
       setRecording(true);
     } catch {
-      stream?.getTracks().forEach((t) => t.stop());
+      release();
+      recorder.current = null;
+      setAudioStatus("");
       onError(
-        "Recording was not started. Choose the Tao tab or window to record.",
+        "Recording was not started. Choose the Tao browser tab, enable Share tab audio, and allow microphone access if selected.",
       );
     } finally {
       setPreparing(false);
     }
   }
   return (
-    <button
-      type="button"
-      className={"record-demo " + (recording ? "recording" : "")}
-      disabled={preparing}
-      onClick={() => (recording ? recorder.current?.stop() : void start())}
-    >
-      <i />
-      {recording
-        ? "Stop & download demo"
-        : preparing
-          ? "Choose screen…"
-          : "Record Demo"}
-    </button>
+    <div className="record-controls">
+      {!recording && (
+        <label
+          className="record-mic"
+          title="Add your spoken commentary to the downloaded demo."
+        >
+          <input
+            type="checkbox"
+            checked={includeMic}
+            disabled={preparing}
+            onChange={(e) => setIncludeMic(e.target.checked)}
+          />{" "}
+          Mic commentary
+        </label>
+      )}
+      <button
+        type="button"
+        className={"record-demo " + (recording ? "recording" : "")}
+        disabled={preparing}
+        onClick={() => (recording ? recorder.current?.stop() : void start())}
+      >
+        <i />{" "}
+        {recording
+          ? "Stop & download demo"
+          : preparing
+            ? "Choose screen…"
+            : "Record Demo"}
+      </button>
+      {audioStatus && (
+        <span className="record-audio-status" role="status">
+          {audioStatus}
+        </span>
+      )}
+    </div>
   );
 }
 function App() {
@@ -1740,6 +2322,20 @@ function App() {
     requestFingerprint = useRef(""),
     newEpisode = useRef<string | null>(null);
   const [shownEvents, setShownEvents] = useState(0);
+  const [presented, setPresented] = useState<StageId | null>(null);
+  const [headerService, setHeaderService] = useState<{
+    stage: StageId;
+    name: string | null;
+  } | null>(null);
+  const scriptStage = episode?.stages.find((s) => s.id === "M3");
+  const scriptReview = useArtifact(
+    scriptStage && getArt(scriptStage, "review"),
+  );
+  const archivedModel = obj(scriptReview.doc).model;
+  const knownModel =
+    typeof archivedModel === "string" && archivedModel !== "scripted"
+      ? archivedModel
+      : undefined;
   const { questions, hasPlan } = useResearchPlan(episode, events);
   const displayedStages = (episode?.stages ?? []).map((stage) => {
     if (stage.id === "M2" && !hasPlan && stage.status === "running")
@@ -1793,6 +2389,7 @@ function App() {
     setEpisode(null);
     setActive("M0");
     setShownEvents(0);
+    setPresented(null);
     const poll = async () => {
       try {
         const [data, stream] = await Promise.all([
@@ -1824,6 +2421,8 @@ function App() {
     };
   }, [id]);
   const goto = (stage: StageId) => {
+    setPresented(null);
+    setHeaderService(null);
     setShownEvents(0);
     setActive(stage);
   };
@@ -1857,32 +2456,37 @@ function App() {
     }
     if (shownEvents < queuedEvents.length) {
       const next = queuedEvents[shownEvents];
+      const previous = queuedEvents[shownEvents - 1];
       const delay =
-        next.kind === "research_question_started"
-          ? 1250
-          : next.kind === "research_question_completed"
-            ? 1800
-            : next.kind === "source_receipt"
-              ? 850
-              : 550;
+        previous?.kind === "visual_candidate_review" &&
+        previous.payload.status === "critic_reject"
+          ? 3000
+          : next.kind === "research_question_started"
+            ? 1250
+            : next.kind === "research_question_completed"
+              ? 1800
+              : next.kind === "source_receipt"
+                ? 850
+                : 1600;
       const timer = setTimeout(() => setShownEvents((n) => n + 1), delay);
       return () => clearTimeout(timer);
     }
     if (
       !outputReady ||
       active === "M7" ||
-      (active === "M3" && !episode.approved)
+      (active === "M3" && !episode.approved) ||
+      (["M1", "M3", "M4", "M5"].includes(active) && presented !== active)
     )
       return;
     if (episode.safe_error && active === episode.next_stage) return;
     const holds: Record<StageId, number> = {
-      M0: 5800,
-      M1: Math.max(9500, questions.length * 1050 + 5000),
+      M0: 15800,
+      M1: 3500,
       M2: 6000,
-      M3: 5000,
-      M4: 7500,
-      M5: 6500,
-      M6: 8000,
+      M3: 3000,
+      M4: 3000,
+      M5: 5500,
+      M6: 10000,
       M7: 0,
     };
     const timer = setTimeout(
@@ -1905,6 +2509,7 @@ function App() {
     outputReady,
     hasPlan,
     questions.length,
+    presented,
   ]);
   function chooseMode(next: "demo" | "live") {
     if (!(config?.supported_modes ?? [config?.mode]).includes(next)) return;
@@ -2262,6 +2867,10 @@ function App() {
                 events={visibleEvents}
                 stage={active}
                 recorded={episode.mode === "demo"}
+                replayService={
+                  headerService?.stage === active ? headerService.name : null
+                }
+                recordedModel={knownModel}
               />
             )}
           </div>
@@ -2289,6 +2898,15 @@ function App() {
                   active={s.id === active}
                   outputReady={s.id === active ? !!outputReady : true}
                   paused={paused}
+                  onDone={() => setPresented(s.id)}
+                  presentationComplete={presented === s.id}
+                  onService={(name) =>
+                    setHeaderService((prev) =>
+                      prev?.stage === s.id && prev.name === name
+                        ? prev
+                        : { stage: s.id, name },
+                    )
+                  }
                 />
               ))
             ) : (

@@ -7,6 +7,7 @@ import copy
 import io
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from PIL import Image, ImageDraw
@@ -348,6 +349,7 @@ async def run_visual_pipeline(
     attempt: int = 1,
     resume: ResumeVisual | None = None,
     cinematic_refine: bool = False,
+    on_candidate_review: Callable[[str, int, str], Awaitable[None]] | None = None,
 ) -> VisualResult:
     limits = limits or VisualLimits()
     style = selected_style(context)
@@ -687,6 +689,10 @@ async def run_visual_pipeline(
                     "requires_human_review": True,
                 }
             await _save_json(store, ap + "/review.json", review)
+            # Expose the actual persisted decision before any bounded replacement.
+            # This callback is observational and never chooses a repair.
+            if on_candidate_review is not None:
+                await on_candidate_review(aid, trial + 1, str(review["status"]))
             if cinematic_refine:
                 candidate = {
                     **metadata,

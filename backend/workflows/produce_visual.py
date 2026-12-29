@@ -153,6 +153,14 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
             max_repairs=0 if demo else 2,
             **({"width": 576, "height": 1024} if demo else {}),
         )
+
+        async def candidate_review(asset_id: str, attempt: int, status: str) -> None:
+            await work.event(
+                Stage.M6,
+                "visual_candidate_review",
+                {"asset_id": asset_id, "attempt": attempt, "status": status, "phase": "completed"},
+            )
+
         provider = _GuardedImageProvider(runtime.image_provider(), work)
         if (provider.provider == "fixture") != demo:
             raise StateConflict("Synthetic fixture image provider is demo-only")
@@ -169,6 +177,7 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
                     mode="llm",
                     limits=limits,
                     cinematic_refine=False,
+                    on_candidate_review=candidate_review,
                 )
             else:
                 if runtime.reviewer is None:
@@ -185,6 +194,7 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
                         mode="llm",
                         limits=limits,
                         cinematic_refine=True,
+                        on_candidate_review=candidate_review,
                     )
         # Pin the exact M7 inputs, including raw duplicates that the existing compiler
         # verifies against its original source hashes, not all rejected candidate images.

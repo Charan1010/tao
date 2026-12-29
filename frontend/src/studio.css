@@ -2148,3 +2148,340 @@ audio {
     max-height: 100px;
   }
 }
+
+/* Walkthrough iteration 2: a common cinematic status language. */
+.service-chip {
+  font-size: 13px;
+  padding: 7px 11px;
+  gap: 7px;
+}
+.service-chip i {
+  width: 8px;
+  height: 8px;
+}
+.service-rail > small {
+  font-size: 11px;
+}
+.seed-scene {
+  align-items: start;
+  padding-top: clamp(24px, 6vh, 68px);
+}
+.seed-symbol {
+  align-self: start;
+  margin-top: 8px;
+}
+.seed-copy h3 {
+  margin-bottom: 20px;
+}
+.seed-reveal {
+  min-height: 100px;
+  animation: none;
+}
+.cinema-credit {
+  min-width: 0;
+  overflow: hidden;
+  padding: 10px 0;
+}
+.cinema-credit .eyebrow {
+  display: block;
+  color: #9bafc8;
+  font-size: 11px;
+}
+.cinema-credit p {
+  color: #c8d9ef;
+  font-size: clamp(15px, 1.55vw, 21px);
+  font-weight: 650;
+  line-height: 1.35;
+  margin: 6px 0 0;
+  animation: cinema-title-rise 2.55s ease both;
+}
+@keyframes cinema-title-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  22%,
+  83% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.seed-summary {
+  animation: cinema-title-rise 2.55s ease both;
+  border-left: 2px solid #afc3a3;
+  padding-left: 14px;
+}
+.seed-summary p {
+  margin: 8px 0;
+  font-size: clamp(15px, 1.7vw, 20px);
+}
+.planner-opening {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 88px;
+}
+.planner-opening .cinema-credit {
+  flex: 1;
+}
+.planner-branches {
+  width: clamp(94px, 12vw, 160px);
+  height: 84px;
+  flex-shrink: 0;
+}
+.planner-branches .plan-seed {
+  fill: #d5c28f;
+}
+.planner-branches path {
+  fill: none;
+  stroke-width: 2;
+  stroke: #53616e;
+  transition: stroke 0.6s;
+}
+.planner-branches g circle {
+  fill: #53616e;
+}
+.planner-branches .branch-ready path {
+  stroke: #b1cda4;
+  stroke-dasharray: 130;
+  animation: seed-grow 1.2s ease both;
+}
+.planner-branches .branch-ready circle {
+  fill: #b1cda4;
+}
+.objective-title {
+  font-size: 18px;
+  margin: 8px 0 0;
+}
+.objective-row .question-number {
+  font-size: 12px;
+  font-weight: 700;
+}
+.cinematic-stage .research-track .research-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 9px 10px;
+  white-space: normal;
+}
+.cinematic-stage .research-track .research-tab span {
+  font-size: clamp(12px, 1.25vw, 16px);
+}
+.research-view > .activity-scene {
+  margin: 7px 0 10px;
+  min-height: auto;
+  padding: 6px 12px;
+}
+.activity-credit .cinema-credit {
+  padding: 0;
+}
+.activity-credit .cinema-credit p {
+  font-size: 15px;
+  animation: cinema-title-rise 1.8s ease both;
+}
+.scene-track button {
+  flex-basis: auto;
+  min-width: 75px;
+  white-space: nowrap;
+}
+.scene-track .visited-shot {
+  border-color: #548d76;
+  color: #b8d7c9;
+}
+.scene-focus {
+  animation: cinema-title-rise 1.8s ease both;
+}
+.cinematic-storyboard .storyboard-scene {
+  display: block;
+  padding: 15px;
+}
+.storyboard-scene h3 {
+  font-size: clamp(16px, 1.6vw, 21px);
+  line-height: 1.35;
+  margin: 7px 0 14px;
+}
+.shot-parameters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.shot-parameters > div {
+  background: #1b2330;
+  border: 1px solid #364459;
+  padding: 9px 12px;
+  border-radius: 8px;
+}
+.shot-parameters > div:first-child {
+  grid-column: span 2;
+}
+.shot-parameters p {
+  font-size: clamp(12px, 1.15vw, 16px);
+  line-height: 1.35;
+  margin: 6px 0 0;
+}
+@media (max-width: 850px) {
+  .seed-scene {
+    padding-top: 16px;
+  }
+  .shot-parameters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cinema-credit p,
+  .seed-summary,
+  .scene-focus,
+  .planner-branches .branch-ready path {
+    animation: none !important;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Active research grows in the same cinematic language as the Seed. */
+.cinematic-stage .active-question h3 {
+  font-size: clamp(22px, 2.2vw, 30px);
+  line-height: 1.2;
+}
+.research-focus .activity-credit .cinema-credit p {
+  font-weight: 700;
+  font-size: clamp(17px, 1.8vw, 25px);
+  letter-spacing: -0.01em;
+  line-height: 1.22;
+  margin: 3px 0;
+}
+.research-focus strong {
+  font-size: 14px;
+}
+
+.planner-opening .cinema-credit p {
+  font-size: clamp(23px, 2.5vw, 34px);
+  line-height: 1.14;
+  letter-spacing: -0.025em;
+  font-weight: 730;
+}
+.service-chip.illuminated {
+  border-width: 2px;
+  font-weight: 800;
+  animation: service-active-glow 1.3s ease-in-out infinite alternate;
+}
+@keyframes service-active-glow {
+  from {
+    box-shadow: 0 0 8px #6fa4f12a;
+  }
+  to {
+    box-shadow: 0 0 19px #6fa4f177;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .service-chip.illuminated {
+    animation: none;
+  }
+}
+
+.screenplay-title h3 {
+  margin: 4px 0 9px;
+  font-size: clamp(20px, 2.1vw, 30px);
+  line-height: 1.2;
+}
+.cinematic-stage .script > .cinema-credit p,
+.cinematic-storyboard > .cinema-credit p {
+  font-size: clamp(20px, 2.15vw, 29px);
+  font-weight: 720;
+}
+.cinematic-stage .screenplay-card {
+  padding: 16px;
+  border: 1px solid #42536c;
+  background: linear-gradient(125deg, #283144, #1d2330);
+}
+.screenplay-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.screenplay-heading h3 {
+  color: #e7eef8;
+  font-size: clamp(18px, 1.8vw, 25px);
+  margin: 5px 0 9px;
+}
+.scene-duration {
+  font-size: 13px;
+  color: #d2dbe9;
+  flex-shrink: 0;
+}
+.cinematic-stage .screenplay-card .screenplay-purpose {
+  color: #b5c7de;
+  font-size: clamp(13px, 1.25vw, 17px);
+  margin: 4px 0 12px;
+}
+.spoken-script {
+  border-left: 2px solid #92bde9;
+  padding: 8px 13px;
+  background: #151d2a80;
+}
+.cinematic-stage .spoken-script p {
+  margin: 5px 0;
+}
+
+.shot-narration-label {
+  display: block;
+  margin-top: 13px;
+  color: #9eb3d2;
+}
+.production-focus .activity-credit .cinema-credit p {
+  font-size: clamp(20px, 2.2vw, 30px);
+  line-height: 1.25;
+  font-weight: 720;
+}
+.production-focus .component-flow {
+  flex-basis: 100%;
+  padding-left: 55px;
+  gap: 8px;
+}
+.production-focus .flow-node {
+  font-size: 13px;
+}
+.record-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.record-mic {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #cad7ea;
+  white-space: nowrap;
+}
+.record-audio-status {
+  font-size: 12px;
+  color: #b9d9c7;
+  max-width: 260px;
+}
+@media (max-width: 850px) {
+  .production-focus .component-flow {
+    padding-left: 0;
+  }
+}
+
+.image-sequence .candidate-rejected {
+  border: 2px solid #e58d80;
+  box-shadow: 0 0 15px #e58d8050;
+}
+.candidate-rejected .shot-pending strong {
+  color: #ffc1b8;
+}
+.image-sequence .candidate-generating {
+  border: 2px solid #85b7ef;
+}
+.candidate-generating .shot-pending strong {
+  color: #b9dcff;
+}
