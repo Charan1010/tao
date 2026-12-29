@@ -44,14 +44,17 @@ def deployed_baseline(repo: str, current: str) -> str | None:
             continue
         # A successful but skipped detection run cannot become a deployment baseline.
         jobs = api(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
-        if not any(
-            j["name"] == "deployment" and j["conclusion"] == "success" for j in jobs
-        ):
+        if not any(j["name"] == "deployment" and j["conclusion"] == "success" for j in jobs):
             continue
-        if subprocess.run(
-            ["git", "merge-base", "--is-ancestor", candidate, current],
-            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        ).returncode == 0:
+        if (
+            subprocess.run(
+                ["git", "merge-base", "--is-ancestor", candidate, current],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        ):
             return candidate
     return None
 
