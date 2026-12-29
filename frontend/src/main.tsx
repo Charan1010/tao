@@ -1573,6 +1573,7 @@ function StagePanel({
       }
       id={stage.id}
       data-stage={stage.id}
+      data-episode-id={episode.episode_id}
       aria-hidden={!active}
     >
       <div className="stage-head">
@@ -1841,7 +1842,9 @@ function App() {
       episode?.next_stage === null ||
       (active === "M3" && !!episode?.approval));
   useEffect(() => {
-    if (!episode || !follow || paused) return;
+    // The last polled episode can briefly belong to the previous selection.
+    // Never let its completed stage jump a newly accepted draft to the end.
+    if (!episode || episode.episode_id !== id || !follow || paused) return;
     if (newEpisode.current !== episode.episode_id) {
       const target =
         episode.status === "awaiting_approval"
@@ -1888,6 +1891,7 @@ function App() {
     );
     return () => clearTimeout(timer);
   }, [
+    id,
     episode?.episode_id,
     episode?.next_stage,
     episode?.status,
@@ -1942,6 +1946,8 @@ function App() {
         ...old.filter((x) => x.episode_id !== s.episode_id),
       ]);
       newEpisode.current = s.episode_id;
+      setEpisode(null);
+      setEvents([]);
       setId(s.episode_id);
       goto("M0");
       setPaused(false);
@@ -2270,7 +2276,7 @@ function App() {
               "reels cinematic-canvas " + (paused ? "presentation-paused" : "")
             }
           >
-            {episode ? (
+            {episode && episode.episode_id === id ? (
               displayedStages.map((s) => (
                 <StagePanel
                   key={episode.episode_id + s.id}
