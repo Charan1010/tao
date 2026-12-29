@@ -7,7 +7,7 @@ import '@fontsource/noto-sans/400.css';
 import '@fontsource/noto-sans/600.css';
 import '@fontsource/noto-sans-devanagari/400.css';
 import '@fontsource/noto-sans-devanagari/600.css';
-import {assertPlan, type Atmosphere, type Cinematic, type Cue, type Page, type RenderPlan, type Verse} from './plan';
+import {assertPlan, verseLeadInPicture, type Atmosphere, type Cinematic, type Cue, type Page, type RenderPlan, type Verse} from './plan';
 const clamp = {extrapolateLeft:'clamp' as const,extrapolateRight:'clamp' as const};
 const gold='#f5c87e';
 const cream='#fff5e2';
@@ -147,6 +147,7 @@ function Film({plan}:{plan:RenderPlan}) {
   const cue=plan.cues[idx], previous=plan.cues[idx-1];
   const verse=plan.verse_groups.find(v=>v.id===cue.verse_group);
   const page=plan.captions.find(c=>sample>=c.start_sample && sample<c.end_sample);
+  const leadInPicture=verseLeadInPicture(plan.cues,idx,verse,sample);
   const dissolve=cue.transition==='dissolve' && previous?.media && cue.media
     ?interpolate(frame,[cue.start_frame,Math.min(cue.end_frame-1,cue.start_frame+11)],[0,1],clamp):1;
   const cinematicTransition=cue.cinematic?.transition;
@@ -158,7 +159,11 @@ function Film({plan}:{plan:RenderPlan}) {
     <Fonts/>
     <Audio src={staticFile(plan.audio.path)} volume={1} playbackRate={1}/>
     <AbsoluteFill style={{opacity:filmFade}}>
-      {verse ? <VerseCard verse={verse} sample={sample} rate={plan.sample_rate_hz} page={page} style={cue.cinematic?.verse} caption={cue.cinematic?.caption}/> :
+      {leadInPicture ? <>
+        <Still cue={leadInPicture} frame={leadInPicture.end_frame-1}/>
+        <AbsoluteFill style={{background:'linear-gradient(transparent 55%,rgba(0,0,0,.22) 80%,rgba(0,0,0,.38))'}}/>
+        {page && <Caption page={page} sample={sample} verse={false} style={leadInPicture.cinematic?.caption}/>}
+      </>:verse ? <VerseCard verse={verse} sample={sample} rate={plan.sample_rate_hz} page={page} style={cue.cinematic?.verse} caption={cue.cinematic?.caption}/> :
         <>
           {cue.cinematic ? <>
             {blend<1 && previous && <Still cue={previous} frame={previous.end_frame-1}

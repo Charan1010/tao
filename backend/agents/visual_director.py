@@ -14,7 +14,7 @@ from backend.agents.visual_context import DOCS, VisualContext, VisualFailed, can
 from backend.agents.visual_style import selected_style, style_instruction
 from backend.providers.azure_llm import LanguageModel, Message, Usage, safe_llm_diagnostic
 
-PROMPT_VERSION = "tao-m6-visual-director-v4"
+PROMPT_VERSION = "tao-m6-visual-director-v5"
 SCHEMA = json.loads((DOCS / "visual_direction.schema.json").read_text(encoding="utf-8"))
 PROMPT = (DOCS / "03_VISUAL_DIRECTOR_PROMPT.md").read_text(encoding="utf-8")
 STYLE = (DOCS / "M4_Director_Style_Guide.md").read_text(encoding="utf-8")
@@ -43,7 +43,7 @@ CINEMATIC_PATCH_SCHEMA = {
 }
 CINEMATIC_VALIDATOR = Draft202012Validator(CINEMATIC_SCHEMA)
 CINEMATIC_PATCH_VALIDATOR = Draft202012Validator(CINEMATIC_PATCH_SCHEMA)
-CINEMATIC_PROMPT_VERSION = "tao-m6-cinematic-director-v3"
+CINEMATIC_PROMPT_VERSION = "tao-m6-cinematic-director-v4"
 CINEMATIC_SYSTEM = (
     SYSTEM
     + """
@@ -378,7 +378,9 @@ class DirectionResult:
     def report(self) -> dict:
         return {
             "mode": self.mode,
-            "prompt_version": "M6-canonical-v3" if self.canonical_anchors else PROMPT_VERSION,
+            "prompt_version": CINEMATIC_PROMPT_VERSION
+            if self.canonical_anchors
+            else PROMPT_VERSION,
             "prompt_sha256": sha256(
                 (
                     (CINEMATIC_SYSTEM if self.canonical_anchors else SYSTEM) + self.style_suffix
@@ -393,6 +395,27 @@ class DirectionResult:
         }
 
 
+def narration_alignment(context: VisualContext, shot_ids: list[str]) -> list[dict]:
+    """Pin each image's exact consuming narration and approved emotional intent."""
+    directions = (context.payload.get("optional_audio") or {}).get("directions", [])
+    return [
+        {
+            "shot_id": shot["shot_id"],
+            "beat_id": shot["beat_id"],
+            "narration_text_exact": shot.get("narration_text_exact", ""),
+            "visual_intent": context.payload["beats"][shot["beat_id"]].get("visual_intent"),
+            "shot_audio_intent": shot.get("audio_intent"),
+            "m5_performance_intents": [
+                {key: span.get(key) for key in ("span_id", "intent", "style", "reason")}
+                for span in directions
+                if span.get("shot_id") == shot["shot_id"]
+            ],
+        }
+        for shot in context.shots
+        if shot["shot_id"] in shot_ids
+    ]
+
+
 def _messages(context: VisualContext) -> list[Message]:
     selected_style(context)  # validate profile before sending any model request
     payload = {
@@ -401,6 +424,7 @@ def _messages(context: VisualContext) -> list[Message]:
             {
                 "asset_id": a["asset_id"],
                 "allowed_source_field_paths": source_paths(a),
+                "narration_alignment": narration_alignment(context, a["shot_ids"]),
                 "allowed_evidence_ids": sorted(allowed_evidence(context, a)),
             }
             for a in context.assets

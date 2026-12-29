@@ -70,6 +70,8 @@ jobs:
         working-directory: renderer/remotion
       - run: npm run typecheck
         working-directory: renderer/remotion
+      - run: node --test verse-timing.test.mjs
+        working-directory: renderer/remotion
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.12'
@@ -77,10 +79,26 @@ jobs:
       - run: uv sync --locked
       - name: Deterministic synthetic two-second video smoke
         run: |
-          uv run python -c "from pathlib import Path; from tests.test_video_context import _fixture; _fixture(Path('runs/m7-fixture'))"
+          uv run python -c "from pathlib import Path; from tests.test_video_context import _fixture; _fixture(Path('runs/m7-fixture'), spoken_recitation=True)"
           export TAO_CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
           command -v ffprobe || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
           uv run python scripts/demo_video.py --m5-artifact runs/m7-fixture/m5 --m6-artifact runs/m7-fixture/m6 --episode-selection gita --out-dir runs/m7-smoke --scale 0.25
+          uv run python - <<'PYTH'
+          import json
+          from pathlib import Path
+          from PIL import Image
+          root = Path('runs/m7-smoke/gita')
+          plan = json.loads((root / 'render_plan.json').read_text())
+          assert plan['duration_frames'] == 60
+          assert plan['verse_groups'][0]['read_window']['start_sample'] == 32000
+          # Frame 30 is the verse cue's English lead-in; frame 45 is within
+          # the measured recitation. Sample well above any caption overlay.
+          def pixel(frame):
+              with Image.open(root / 'frames' / f'frame-{frame:05}.png') as image:
+                  return image.convert('RGB').getpixel((image.width // 2, image.height // 10))
+          assert pixel(30) == pixel(15), 'Previous picture must remain during the spoken lead-in'
+          assert pixel(45) != pixel(30), 'Verse card must appear during the measured recitation'
+          PYTH
 
       - name: Scripted template and creative Remotion smoke with exact clock
         run: |

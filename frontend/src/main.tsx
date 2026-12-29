@@ -74,6 +74,9 @@ type Event = {
     provider?: string;
     phase?: "started" | "completed" | "failed";
     attempt?: number;
+    sha256?: string;
+    size_bytes?: number;
+    content_type?: string;
     issue_count?: number;
     local?: boolean;
     call_id?: string;
@@ -180,7 +183,12 @@ const secs = (n: unknown) => (typeof n === "number" ? n.toFixed(1) + "s" : "—"
 const statusClass = (s: string) =>
   s === "complete"
     ? "done"
-    : ["starting", "running", "awaiting_approval"].includes(s)
+    : [
+          "starting",
+          "running",
+          "awaiting_approval",
+          "presenting_results",
+        ].includes(s)
       ? "active"
       : s === "failed" || s === "needs_review"
         ? "problem"
@@ -272,7 +280,9 @@ function Badge({ status }: { status: string }) {
   return (
     <span className={"badge " + statusClass(status)}>
       <i />
-      {status.replaceAll("_", " ")}
+      {status === "presenting_results"
+        ? "Presenting results"
+        : status.replaceAll("_", " ")}
     </span>
   );
 }
@@ -584,7 +594,7 @@ function Script({
     paused,
     beats.length,
     a?.sha256 ?? "",
-    5000,
+    4200,
   );
   useEffect(() => {
     if (active && sequence.done) onDone();
@@ -750,7 +760,7 @@ function Planner({
     paused,
     count ? count * 2 + 3 : 2,
     questions.map((q) => q.id).join(","),
-    2300,
+    2000,
   );
   const shown = active
     ? Math.min(count, Math.max(0, Math.floor((sequence.step - 1) / 2)))
@@ -1279,7 +1289,8 @@ function candidateVerdict(event: Event | undefined) {
   if (status === "critic_reject") return "Image rejected";
   if (status === "critic_pass") return "Candidate passed review";
   if (status === "synthetic_fixture") return "Demo candidate ready";
-  return "Human review needed";
+  if (status === "critic_unavailable") return "Image validator unavailable";
+  return null;
 }
 
 function Images({
@@ -1303,22 +1314,43 @@ function Images({
   const committedShots = arr(d.shots);
   const shots = committedShots.length ? committedShots : plannedShots;
   const assets = stage.artifacts.filter(
-    (a) =>
-      a.content_type.startsWith("image/") &&
-      a.role.startsWith("asset_") &&
-      (!revealing ||
-        events.some(
-          (e) =>
-            e.kind === "visual_review" &&
-            a.role === "asset_" + e.payload.asset_id,
-        )),
+    (a) => a.content_type.startsWith("image/") && a.role.startsWith("asset_"),
   );
-  const sequence: { shot: Doc; asset: Artifact | undefined }[] = shots.length
-    ? shots.map((s) => ({
-        shot: s,
-        asset: assets.find((a) => a.role === "asset_" + s.asset_id),
-      }))
-    : assets.map((asset) => ({ shot: { shot_id: asset.role }, asset }));
+  // Reveal only selected entries as their persisted events become visible.
+  // After the stage presentation is ready, the committed manifest wins.
+  const imageUrl = (assetId: unknown) => {
+    if (typeof assetId !== "string") return undefined;
+    const asset = assets.find((a) => a.role === "asset_" + assetId);
+    if (!revealing) return asset?.url;
+    const related = events.filter((e) => e.payload.asset_id === assetId);
+    const finalReview = related
+      .filter((e) => e.kind === "visual_review")
+      .at(-1);
+    if (finalReview && asset) return asset.url;
+    const selected = related
+      .filter(
+        (e) =>
+          e.kind === "visual_asset_selected" && e.payload.status === "selected",
+      )
+      .at(-1);
+    if (!selected) return undefined;
+    return asset && asset.sha256 === selected.payload.sha256
+      ? asset.url
+      : "/api/episodes/" +
+          episode.episode_id +
+          "/revisions/" +
+          episode.revision +
+          "/visual-previews/" +
+          selected.run_id +
+          "/" +
+          selected.sequence;
+  };
+  const sequence: { shot: Doc; url: string | undefined }[] = shots.length
+    ? shots.map((shot) => ({ shot, url: imageUrl(shot.asset_id) }))
+    : assets.map((asset) => ({
+        shot: { shot_id: asset.role, asset_id: asset.role.slice(6) },
+        url: imageUrl(asset.role.slice(6)),
+      }));
   return sequence.length ? (
     <div className="filmstrip">
       <div className="strip-heading">
@@ -1341,7 +1373,7 @@ function Images({
             : "Available image artifacts"
         }
       >
-        {sequence.map(({ shot, asset }, i) => {
+        {sequence.map(({ shot, url }, i) => {
           const overlay = obj(shot.verse_overlay);
           const quote = obj(overlay.source);
           const verse =
@@ -1415,10 +1447,10 @@ function Images({
                   )}
                   <small>Typeset during final assembly</small>
                 </div>
-              ) : asset ? (
+              ) : url ? (
                 <img
-                  src={asset.url}
-                  alt={pretty(shot.shot_id ?? asset.role)}
+                  src={url}
+                  alt={pretty(shot.shot_id ?? shot.asset_id)}
                   loading="lazy"
                 />
               ) : (
@@ -1780,21 +1812,18 @@ function Seed({
   episode,
   active,
   paused,
+  onDone,
 }: {
   episode: Episode;
   active: boolean;
   paused: boolean;
+  onDone: () => void;
 }) {
-  const [beat, setBeat] = useState(0);
+  const sequence = useSequence(active, paused, 4, episode.episode_id, 2100);
+  const beat = sequence.step;
   useEffect(() => {
-    if (!active) return;
-    setBeat(0);
-  }, [active, episode.episode_id]);
-  useEffect(() => {
-    if (!active || paused) return;
-    const id = setInterval(() => setBeat((x) => Math.min(x + 1, 4)), 2800);
-    return () => clearInterval(id);
-  }, [active, paused, episode.episode_id]);
+    if (active && sequence.done) onDone();
+  }, [active, sequence.done, onDone]);
   const style =
     [
       "Cinematic realism",
@@ -1909,9 +1938,11 @@ function ActivityScene({
   if (last?.kind === "validation_activity")
     detail = `Python script validation · attempt ${last.payload.attempt ?? 1} · ${last.payload.phase === "failed" ? (last.payload.status === "retry" ? "needs correction; retrying" : "requires review") : last.payload.phase === "completed" ? "passed" : "checking schema and verified quotes"}`;
   if (last?.kind === "visual_review")
-    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${last.payload.status === "needs_review" ? "Selected candidate needs human review" : "Selected image ready for assembly"}`;
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${last.payload.status === "needs_review" ? "Selected image flagged for review" : ["selected", "ready_for_review"].includes(last.payload.status ?? "") ? "Selected image ready for assembly" : "Image selection recorded"}`;
   if (last?.kind === "visual_candidate_review")
-    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${candidateVerdict(last)}`;
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${candidateVerdict(last) ?? "Image review returned"}`;
+  if (last?.kind === "visual_asset_selected")
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · Selected image ready for assembly`;
   if (
     last?.kind === "model_activity" &&
     last.payload.role === "visual_reviewer"
@@ -2032,6 +2063,7 @@ function ActivityScene({
               ? 2
               : last?.payload.role === "visual_reviewer" ||
                   last?.kind === "visual_review" ||
+                  last?.kind === "visual_asset_selected" ||
                   last?.kind === "visual_candidate_review"
                 ? 3
                 : currentService === "GPT"
@@ -2103,9 +2135,8 @@ function StagePanel({
   onDone,
   onService,
   presentationComplete,
+  displayStatus,
   savedReplay,
-  onNext,
-  nextName,
 }: {
   stage: Stage;
   questions: ResearchQuestion[];
@@ -2119,9 +2150,8 @@ function StagePanel({
   onDone: () => void;
   onService: (service: string | null) => void;
   presentationComplete: boolean;
+  displayStatus: string;
   savedReplay: boolean;
-  onNext?: () => void;
-  nextName?: string;
 }) {
   const meta = STAGES.find((s) => s.id === stage.id)!;
   const local = events.filter((e) => e.stage === stage.id);
@@ -2138,7 +2168,7 @@ function StagePanel({
   useEffect(() => {
     if (
       active &&
-      stage.id === "M5" &&
+      (stage.id === "M5" || stage.id === "M7") &&
       outputReady &&
       (!recorded || archive.done)
     )
@@ -2211,18 +2241,7 @@ function StagePanel({
           <span>{stage.id} / 07</span>
         </div>
         <div className="stage-actions">
-          <Badge status={stage.status} />
-          {active && onNext && nextName && (
-            <button
-              type="button"
-              className="next-stage-button"
-              aria-label={`Next stage: ${nextName}`}
-              title={`Output ready. Skip the remaining presentation and go to ${nextName}.`}
-              onClick={onNext}
-            >
-              Next <span aria-hidden="true">→</span>
-            </button>
-          )}
+          <Badge status={displayStatus} />
         </div>
       </div>
       <h2>{meta.name}</h2>
@@ -2243,7 +2262,12 @@ function StagePanel({
           />
         )}
         {stage.id === "M0" ? (
-          <Seed episode={episode} active={active} paused={paused} />
+          <Seed
+            episode={episode}
+            active={active}
+            paused={paused}
+            onDone={onDone}
+          />
         ) : stage.id === "M1" ? (
           <Planner
             stage={stage}
@@ -2629,16 +2653,24 @@ function App() {
       ? queuedEvents.slice(0, shownEvents)
       : queuedEvents;
   const activeStage = displayedStages.find((s) => s.id === active);
-  const nextStage =
-    STAGES[STAGES.findIndex((stage) => stage.id === active) + 1];
-  // Backend completion is separate from presentation completion. A skip is
-  // never offered while the output is pending, or before exact script approval.
-  const canAdvance =
-    !!episode &&
-    episode.episode_id === id &&
-    !!nextStage &&
-    activeStage?.status === "complete" &&
-    (active !== "M3" || episode.approved);
+  // Preserve true backend state for dispatch and artifacts. These separate
+  // presentation statuses describe what the viewer has actually seen.
+  const walkthrough = follow && newEpisode.current === episode?.episode_id;
+  const viewingIndex = STAGES.findIndex((s) => s.id === active);
+  function presentationStatus(stage: Stage) {
+    if (!walkthrough || ["failed", "needs_review"].includes(stage.status))
+      return stage.status;
+    const index = STAGES.findIndex((s) => s.id === stage.id);
+    if (index > viewingIndex) return "pending";
+    if (index < viewingIndex) return stage.status;
+    if (stage.status !== "complete" && stage.status !== "awaiting_approval")
+      return stage.status;
+    if (stage.id === "M3" && presented === "M3" && !episode?.approved)
+      return "awaiting_approval";
+    if (stage.id === "M7" && presented === "M7" && outputReady)
+      return stage.status;
+    return "presenting_results";
+  }
   const outputReady =
     (!follow ||
       newEpisode.current !== episode?.episode_id ||
@@ -2682,15 +2714,15 @@ function App() {
       !outputReady ||
       active === "M7" ||
       (active === "M3" && !episode.approved) ||
-      (["M1", "M3", "M4", "M5"].includes(active) && presented !== active)
+      (["M0", "M1", "M3", "M4", "M5"].includes(active) && presented !== active)
     )
       return;
     if (episode.safe_error && active === episode.next_stage) return;
     const holds: Record<StageId, number> = {
-      M0: 15800,
-      M1: 3500,
-      M2: 6000,
-      M3: 3000,
+      M0: 0,
+      M1: 2500,
+      M2: 4000,
+      M3: 2600,
       M4: 3000,
       M5: 5500,
       M6: 10000,
@@ -2814,7 +2846,7 @@ function App() {
     }
   }
   const completed = displayedStages.filter(
-    (s) => s.status === "complete",
+    (s) => presentationStatus(s) === "complete",
   ).length;
   return (
     <main className="studio">
@@ -2877,7 +2909,9 @@ function App() {
                       className={
                         "rail-item " +
                         (active === meta.id ? "current " : "") +
-                        statusClass(state?.status ?? "pending")
+                        statusClass(
+                          state ? presentationStatus(state) : "pending",
+                        )
                       }
                     >
                       <span className="rail-glyph">
@@ -3161,18 +3195,8 @@ function App() {
                   paused={paused}
                   onDone={() => setPresented(s.id)}
                   presentationComplete={presented === s.id}
+                  displayStatus={presentationStatus(s)}
                   savedReplay={replayingSaved}
-                  nextName={
-                    s.id === active && canAdvance ? nextStage?.name : undefined
-                  }
-                  onNext={
-                    s.id === active && canAdvance
-                      ? () => {
-                          newEpisode.current = episode.episode_id;
-                          goto(nextStage.id);
-                        }
-                      : undefined
-                  }
                   onService={(name) =>
                     setHeaderService((prev) =>
                       prev?.stage === s.id && prev.name === name

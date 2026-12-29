@@ -35,6 +35,24 @@ export type RenderPlan = {
   technical_handoff_ready: boolean; quality_warnings: unknown[]; editor: string;
   motion_mode: string; demo?: boolean;
 };
+
+/**
+ * During the spoken verse lead-in, hold the preceding picture at its final
+ * frame. The cue/sample clock and the verse text reveal remain authoritative:
+ * never shift narration, cut boundaries, or an already-started recitation.
+ * Only borrow the picture adjacent to this contiguous verse group; if there
+ * is no such picture (e.g. the film begins with a verse), keep the verse card.
+ */
+export function verseLeadInPicture(cues: Cue[], index: number, verse: Verse | undefined, sample: number): Cue | undefined {
+  const read = verse?.read_window;
+  if (verse === undefined || read?.kind !== 'spoken_recitation' || sample >= read.start_sample ||
+      cues[index]?.verse_group !== verse.id) return undefined;
+  let prior = index - 1;
+  while (prior >= 0 && cues[prior].verse_group === verse.id) prior--;
+  const picture = cues[prior];
+  return picture?.media && picture.verse_group === null ? picture : undefined;
+}
+
 export const safeMedia = (path: string) => /^media\/(?:narration\.wav|[AI]\d+\.(?:png|jpg))$/.test(path);
 const within = (n: number, lo: number, hi: number) => Number.isFinite(n) && n>=lo && n<=hi;
 function assertCinematic(c: Cinematic, frames: number, mode: string) {

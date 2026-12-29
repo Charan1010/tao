@@ -95,3 +95,93 @@ async def test_m6_cannot_silently_switch_live_provider_or_lose_claim(tmp_path, m
     )
     with pytest.raises(StateConflict, match="hash"):
         await run_visual_stage(work, visuals())
+
+
+async def test_selected_visual_preview_is_delivered_before_stage_manifest(tmp_path, monkeypatch):
+    """A separate job's first selected image is available through the actual owner API."""
+    from hashlib import sha256
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    from backend.api.main import create_app
+    from backend.core.config import Settings
+    from tests.test_studio_api import RecordedStarter, _principal
+
+    c, work, state = await prep(tmp_path, monkeypatch, "yoga")
+    settings = Settings(
+        _env_file=None,
+        studio_data_dir=tmp_path,
+        studio_auth="entra",
+        studio_owner_tenant_id=state.owner.tenant_id,
+        studio_owner_object_id=state.owner.object_id,
+    )
+    headers = {"x-ms-client-principal": _principal(state.owner.tenant_id, state.owner.object_id)}
+    starter = RecordedStarter()
+    app = create_app(settings, coordinator=c, job_starter=starter)
+    original = FixtureImageProvider.generate
+    calls = 0
+    preview_url = None
+    with TestClient(app) as client:
+
+        async def inspect_before_next(provider, request):
+            nonlocal calls, preview_url
+            calls += 1
+            if calls == 2:
+                latest = (await c.state.read(state.episode_id)).state
+                assert latest.next_stage == Stage.M6
+                assert Stage.M6 not in latest.stage_manifests
+                base = f"/api/episodes/{state.episode_id}"
+                receipt = client.get(base + "/events", headers=headers)
+                assert receipt.status_code == 200
+                rows = receipt.json()["events"]
+                selected = next(e for e in rows if e["kind"] == "visual_asset_selected")
+                rejected_path = next(e for e in rows if e["kind"] == "image_candidate")
+                prefix = base + f"/revisions/1/visual-previews/{state.active_run_id}"
+                preview_url = prefix + f"/{selected['sequence']}"
+                image = client.get(preview_url, headers=headers)
+                assert image.status_code == 200
+                assert image.headers["content-type"] == selected["payload"]["content_type"]
+                assert sha256(image.content).hexdigest() == selected["payload"]["sha256"]
+                assert client.get(preview_url).status_code == 401
+                assert (
+                    client.get(
+                        preview_url,
+                        headers={
+                            "x-ms-client-principal": _principal(state.owner.tenant_id, uuid4())
+                        },
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    client.get(
+                        preview_url.replace(str(state.active_run_id), str(uuid4())), headers=headers
+                    ).status_code
+                    == 404
+                )
+                assert (
+                    client.get(
+                        preview_url.replace("/revisions/1/", "/revisions/2/"), headers=headers
+                    ).status_code
+                    == 404
+                )
+                assert (
+                    client.get(
+                        preview_url.replace(str(state.episode_id), str(uuid4())), headers=headers
+                    ).status_code
+                    == 404
+                )
+                assert (
+                    client.get(
+                        prefix + f"/{rejected_path['sequence']}", headers=headers
+                    ).status_code
+                    == 404
+                )
+            return await original(provider, request)
+
+        monkeypatch.setattr(FixtureImageProvider, "generate", inspect_before_next)
+        result = await run_visual_stage(work, visuals())
+        assert result.next_stage == Stage.M7 and preview_url
+        assert client.get(preview_url, headers=headers).status_code == 200
+        final = await c.read_manifest(result, Stage.M6, verify_outputs=True)
+        assert "asset_manifest" in final.outputs
