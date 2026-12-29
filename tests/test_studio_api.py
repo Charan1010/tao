@@ -280,6 +280,23 @@ def test_studio_shell_same_origin_and_fixed_assets(tmp_path):
         assert client.get("/studio-assets/studio.js").status_code == 403
 
 
+def test_studio_shell_sends_same_origin_referrer_policy(tmp_path, monkeypatch):
+    from backend.api import main as api
+
+    dist = tmp_path / "frontend" / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text("<html>Studio</html>", encoding="utf-8")
+    (assets / "studio.js").write_text(";", encoding="utf-8")
+    monkeypatch.setattr(api, "FilePath", lambda _: tmp_path / "backend" / "api" / "main.py")
+    with loopback_client(create_app(settings(tmp_path), job_starter=RecordedStarter())) as client:
+        for path in ("/", "/studio-assets/studio.js"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert response.headers["referrer-policy"] == "same-origin"
+            assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
 def test_cloud_api_locks_bootstrap_and_does_not_require_provider_keys(tmp_path):
     from backend.api.studio import LocalArtifactDelivery
     from tests.test_azure_storage import _cloud_config
