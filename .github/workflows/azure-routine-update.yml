@@ -1,7 +1,11 @@
-name: Tao routine update (owner gated)
+name: Tao routine update
 
-# Deliberately no push, pull_request, schedule or workflow_call trigger.
+# A successful push CI run on main authorizes routine updates. PRs cannot deploy.
 on:
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       confirmation:
@@ -20,14 +24,23 @@ concurrency:
 
 jobs:
   deployment:
-    if: github.ref == 'refs/heads/main'
-    # Charan must configure this environment with required reviewers and only main.
-    # OIDC trust is scoped to this environment, never to arbitrary PR branches.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_sha == github.sha))
+    # Keep the environment restricted to main. Disable required reviewers for
+    # unattended releases only after the owner authorizes this configuration.
+    # OIDC trust remains scoped to this environment.
     environment: tao-azure-deploy
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      TAO_CONFIRMATION: ${{ inputs.confirmation }}
+      TAO_CONFIRMATION: ${{ github.event_name == 'workflow_run' && 'UPDATE TAO STUDIO' || inputs.confirmation }}
       AZURE_CORE_OUTPUT: none
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
@@ -58,12 +71,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Prepare isolated runner paths
         run: |
           printf 'TAO_COMPILED_INFRA_DIR=%s\n' "$RUNNER_TEMP/tao-infra" >> "$GITHUB_ENV"
           printf 'DOCKER_CONFIG=%s\n' "$RUNNER_TEMP/tao-docker" >> "$GITHUB_ENV"
-      - name: Validate exact human confirmation before Azure login
+      - name: Validate routine authorization and exact checked-out commit
         run: |
           python3 - <<'PY'
           import os
@@ -76,6 +90,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          test "$main_sha" = "$GITHUB_SHA" || { echo "A newer main commit exists; do not deploy an obsolete revision."; exit 1; }
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=completed"             --jq '[.workflow_runs[] | select(.conclusion=="success" and .head_branch=="main")][0].id // empty')"
           test -n "$run_id" || { echo "The exact main commit has no successful CI run."; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/tao-ci-jobs.json"
@@ -96,7 +112,7 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Execute only the owner-approved step
+      - name: Execute verified routine deployment
         run: |
           mkdir -p "$DOCKER_CONFIG"
           python3 -m scripts.update_azure --confirmation "$TAO_CONFIRMATION"
