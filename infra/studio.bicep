@@ -82,7 +82,7 @@ var publicDemoPaths = [
   '/public-demo/style.css'
 ]
 var commonEnv = [
-  { name: 'STUDIO_PUBLIC_DEMO_ONLY', value: string(publicDemoOnly) }
+  { name: 'STUDIO_PUBLIC_DEMO_ONLY', value: publicDemoOnly ? 'true' : 'false' }
   { name: 'STUDIO_MODE', value: 'live' }
   { name: 'STUDIO_REPLAY_ENABLED', value: 'true' }
   { name: 'STUDIO_STORAGE', value: 'azure' }
@@ -219,7 +219,7 @@ resource api 'Microsoft.App/containerApps@2025-07-01' = {
         resources: { cpu: json('0.5'), memory: '1Gi' }
         env: concat(commonEnv, [
           { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: apiIdentity.properties.clientId }
-          { name: 'STUDIO_SERVING_ENABLED', value: string(enableStudio) }
+          { name: 'STUDIO_SERVING_ENABLED', value: enableStudio ? 'true' : 'false' }
         ])
         probes: [
           { type: 'Startup', tcpSocket: { port: 8000 }, initialDelaySeconds: 5, periodSeconds: 5, failureThreshold: 30 }

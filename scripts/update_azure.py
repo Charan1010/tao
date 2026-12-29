@@ -75,11 +75,7 @@ def current_images(base: str, boot: dict) -> tuple[dict[str, str], bool]:
             raise SystemExit("Unexpected registry or workload image")
         digests[role] = deploy.checked_digest(image.removeprefix(prefix))
         if role == "api":
-            values = {e["name"]: e.get("value") for e in containers[0]["env"]}
-            status = values.get("STUDIO_SERVING_ENABLED")
-            if status not in ("true", "false"):
-                raise SystemExit("Unexpected studio lock state")
-            enabled = status == "true"
+            enabled = deploy.deployed_bool(containers[0]["env"], "STUDIO_SERVING_ENABLED")
     return digests, bool(enabled)
 
 

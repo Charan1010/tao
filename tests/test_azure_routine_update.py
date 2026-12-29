@@ -136,3 +136,23 @@ def test_failed_final_verification_locks_again(monkeypatch):
     with pytest.raises(SystemExit, match="Simulated verification failure"):
         update.update(update.CONFIRMATION)
     assert [a[2] for name, a, kw in calls if name == "lock"] == [False, True, False]
+
+
+@pytest.mark.parametrize("value,expected", [("True", True), ("False", False)])
+def test_current_images_parses_arm_lock_flag_case(monkeypatch, value, expected):
+    def target_doc(base, role):
+        return {
+            "properties": {
+                "template": {
+                    "containers": [
+                        {
+                            "image": f"{BOOT['registryLoginServer']}/tao/{role}@{DIGESTS[role]}",
+                            "env": [{"name": "STUDIO_SERVING_ENABLED", "value": value}],
+                        }
+                    ]
+                }
+            }
+        }
+
+    monkeypatch.setattr(update.ops, "target_doc", target_doc)
+    assert update.current_images("base", BOOT) == (DIGESTS, expected)
