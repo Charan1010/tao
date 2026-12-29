@@ -355,6 +355,8 @@ def studio_params(boot: dict, prefix: str, revision: str) -> dict:
         "azureFluxUrl": https_url(env("TAO_AZURE_FLUX_URL"), suffixes=(".azure.com",)),
         "azureFluxDeployment": env("TAO_AZURE_FLUX_DEPLOYMENT", "FLUX.2-pro"),
         "enableStudio": False,
+        # First-time role assignment is an owner operation, not a routine Contributor release.
+        "assignJobDispatchRoles": False,
         "apiMinReplicas": min_replicas,
         "maxTargetSeconds": max_seconds,
     }
@@ -469,6 +471,35 @@ def assert_jobs(subscription: str, rg: str, boot: dict, params: dict):
             )
 
 
+def assert_job_dispatch_roles(subscription: str, rg: str, boot: dict, params: dict) -> None:
+    """Owner grants these once; routine Contributor releases cannot assign roles."""
+    principal = az(
+        "identity",
+        "show",
+        "--name",
+        f"{params['prefix']}-api-mi",
+        "--resource-group",
+        rg,
+        "--query",
+        "principalId",
+        output="tsv",
+    )
+    expected_role = boot["dispatchRoleId"].lower()
+    for role in ("draft", "produce"):
+        scope = (
+            f"/subscriptions/{subscription}/resourceGroups/{rg}"
+            f"/providers/Microsoft.App/jobs/{params['prefix']}-{role}"
+        )
+        assignments = az("role", "assignment", "list", "--scope", scope)
+        if not any(
+            row["principalId"].lower() == principal.lower()
+            and row["roleDefinitionId"].lower() == expected_role
+            and row["scope"].lower() == scope.lower()
+            for row in assignments
+        ):
+            raise SystemExit("Owner must grant the scoped Tao job dispatch role before enabling.")
+
+
 def set_lock(rg: str, prefix: str, enabled: bool) -> None:
     az(
         "containerapp",
@@ -532,6 +563,7 @@ def main(action: str, confirmation: str):
             origin = assert_app(arm_get(rid), boot, params, enabled=False)
             check_auth(arm_get(rid + "/authConfigs/current"), params)
             assert_jobs(subscription, rg, boot, params)
+            assert_job_dispatch_roles(subscription, rg, boot, params)
             assert_ingress_auth(origin, params)
             try:
                 set_lock(rg, prefix, True)

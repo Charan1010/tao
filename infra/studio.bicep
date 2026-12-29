@@ -10,6 +10,9 @@ param environmentDefaultDomain string
 param registryName string
 param storageAccountName string
 param dispatchRoleId string
+
+@description('Owner-only initial role assignment; routine Contributor releases must leave false.')
+param assignJobDispatchRoles bool = false
 @description('The exact Azure Key Vault URI from bootstrap; values are never submitted to ARM.')
 param vaultUri string
 param entraSecretName string = 'tao-entra-client-secret'
@@ -156,7 +159,7 @@ resource jobs 'Microsoft.App/jobs@2025-07-01' = [for (role, i) in roles: {
   }
 }]
 
-resource jobDispatch 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (role, i) in roles: {
+resource jobDispatch 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (role, i) in roles: if (assignJobDispatchRoles) {
   scope: jobs[i]
   name: guid(jobs[i].id, apiIdentity.id, dispatchRoleId)
   properties: {

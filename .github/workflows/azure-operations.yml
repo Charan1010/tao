@@ -1,0 +1,102 @@
+name: Tao Azure operations (owner gated)
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Inspect a change before applying it"
+        type: choice
+        required: true
+        default: profile-plan
+        options: [profile-plan, profile-apply, restart-plan, restart-apply]
+      target:
+        description: "Tao workload only"
+        type: choice
+        required: true
+        default: api
+        options: [api, draft, produce]
+      profile:
+        description: "Compute: small 0.5/1Gi, medium 1/2Gi, large 2/4Gi"
+        type: choice
+        required: true
+        default: small
+        options: [small, medium, large]
+      minimum:
+        description: "API min replicas (ignored for jobs)"
+        type: choice
+        default: '0'
+        options: ['0', '1']
+      maximum:
+        description: "API max replicas (ignored for jobs)"
+        type: choice
+        default: '1'
+        options: ['1', '2', '3']
+      expected_plan:
+        description: "Exact plan_digest from a reviewed plan (apply only)"
+        type: string
+        default: ''
+      confirmation:
+        description: "APPLY TAO PROFILE API, or APPLY TAO RESTART API, etc."
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: tao-azure-deployment
+  cancel-in-progress: false
+
+jobs:
+  operations:
+    if: github.ref == 'refs/heads/main'
+    environment: tao-azure-deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AZURE_CORE_OUTPUT: none
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      TAO_ENTRA_CLIENT_ID: ${{ vars.TAO_ENTRA_CLIENT_ID }}
+      TAO_OWNER_OBJECT_ID: ${{ vars.TAO_OWNER_OBJECT_ID }}
+      OP_ACTION: ${{ inputs.action }}
+      OP_TARGET: ${{ inputs.target }}
+      OP_PROFILE: ${{ inputs.profile }}
+      OP_MIN: ${{ inputs.minimum }}
+      OP_MAX: ${{ inputs.maximum }}
+      OP_PLAN: ${{ inputs.expected_plan }}
+      OP_CONFIRM: ${{ inputs.confirmation }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require verified main CI before any mutation
+        if: endsWith(inputs.action, '-apply')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=completed" --jq '[.workflow_runs[] | select(.conclusion=="success" and .head_branch=="main")][0].id // empty')"
+          test -n "$run_id" || { echo "The exact main commit has no successful CI run."; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/tao-ci-jobs.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "tao-ci-jobs.json").read_text())
+          jobs = {j["name"]: j["conclusion"] for j in data["jobs"]}
+          required = {"lint-and-test", "remotion-check", "container-check", "bicep-check", "mcp-smoke"}
+          assert all(jobs.get(name) == "success" for name in required)
+          print("Exact reviewed main CI verified.")
+          PY
+      - name: Authenticate as the scoped Tao deployment identity
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Run a bounded, explicit Tao operation
+        run: |
+          python3 scripts/azure_operations.py "$OP_ACTION" --target "$OP_TARGET" \
+            --profile "$OP_PROFILE" --minimum "$OP_MIN" --maximum "$OP_MAX" \
+            --expected-plan "$OP_PLAN" --confirmation "$OP_CONFIRM"
