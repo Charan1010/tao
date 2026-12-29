@@ -1067,14 +1067,49 @@ function Storyboard({
   const audio = obj(shot.audio_intent);
   const asset = arr(board.assets).find((a) => a.asset_id === shot.asset_id);
   const treatment = obj(board.treatment);
+  const explain = (
+    value: unknown,
+    kind: "framing" | "motion" | "transition",
+  ) => {
+    if (typeof value !== "string" || !value) return value;
+    const text = value.replaceAll("_", " ");
+    const key = text.trim().toLowerCase().replaceAll("-", " ");
+    const descriptions: Record<string, Record<string, string>> = {
+      framing: {
+        "medium close":
+          "Subject framed from the chest upward, emphasizing expression.",
+        "medium close up":
+          "Subject framed from the chest upward, emphasizing expression.",
+        "close up":
+          "Camera close to the subject so a face or detail fills the frame.",
+        "medium shot": "Subject framed roughly from the waist upward.",
+        "wide shot": "A wide view of the subject and surrounding environment.",
+      },
+      motion: {
+        "slow pan left": "The camera slowly turns left across the scene.",
+        "slow pan right": "The camera slowly turns right across the scene.",
+        "slow zoom in": "The subject appears gradually closer.",
+        "slow zoom out": "Reveal more of the surroundings gradually.",
+        static: "The camera stays still.",
+      },
+      transition: {
+        "fade in": "The shot gradually appears.",
+        "fade out": "The shot gradually disappears.",
+        crossfade: "The previous shot gradually blends into this one.",
+        cut: "Switch immediately between shots.",
+      },
+    };
+    const explanation = descriptions[kind][key];
+    return explanation ? `${text} — ${explanation}` : text;
+  };
   const fields: [string, unknown][] = [
     [
-      "Background & composition",
+      "What appears on screen",
       asset?.image_prompt ?? shot.background ?? shot.framing,
     ],
-    ["Framing", shot.framing],
-    ["Camera motion", shot.motion ?? shot.camera_motion],
-    ["Transition", shot.transition],
+    ["Camera framing", explain(shot.framing, "framing")],
+    ["Camera movement", explain(shot.motion ?? shot.camera_motion, "motion")],
+    ["How the shot transitions", explain(shot.transition, "transition")],
     [
       "Lighting & palette",
       shot.lighting ?? treatment.lighting ?? treatment.palette,
@@ -1096,7 +1131,7 @@ function Storyboard({
         text={
           sequence.done
             ? "Storyboard prepared · handing off to Audio"
-            : `Revealing shot ${selected + 1} of ${shots.length}`
+            : `Designing shot ${selected + 1} of ${shots.length} · ${pretty(shot.visual_role ?? shot.media_type ?? "scene").replaceAll("_", " ")}`
         }
       />
       <article className="shot storyboard-scene" key={selected}>
@@ -1106,9 +1141,12 @@ function Storyboard({
             "_",
             " ",
           )}{" "}
-          · {secs(timing.relative_start_seconds)} –{" "}
+          · Planned screen time {secs(timing.relative_start_seconds)} –{" "}
           {secs(timing.relative_end_seconds)}
         </div>
+        <span className="eyebrow shot-narration-label">
+          Narration for this shot
+        </span>
         <h3>
           {pretty(shot.narration_text_exact ?? shot.narration ?? shot.framing)}
         </h3>
@@ -1780,7 +1818,14 @@ function ActivityScene({
               : -1;
   return (
     <div
-      className={"activity-scene" + (stage === "M2" ? " research-focus" : "")}
+      className={
+        "activity-scene" +
+        (stage === "M2"
+          ? " research-focus"
+          : ["M5", "M6", "M7"].includes(stage)
+            ? " production-focus"
+            : "")
+      }
       aria-live="polite"
     >
       <div
@@ -1995,6 +2040,8 @@ function Recorder({ onError }: { onError: (msg: string) => void }) {
   const recorder = useRef<MediaRecorder | null>(null);
   const [recording, setRecording] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [includeMic, setIncludeMic] = useState(false);
+  const [audioStatus, setAudioStatus] = useState("");
   async function start() {
     if (recording || preparing) return;
     if (
@@ -2007,28 +2054,101 @@ function Recorder({ onError }: { onError: (msg: string) => void }) {
       return;
     }
     setPreparing(true);
-    let stream: MediaStream | null = null;
+    setAudioStatus("");
+    let display: MediaStream | null = null;
+    let mic: MediaStream | null = null;
+    let mixed: MediaStream | null = null;
+    let context: AudioContext | null = null;
+    const release = () => {
+      display?.getTracks().forEach((t) => t.stop());
+      mic?.getTracks().forEach((t) => t.stop());
+      mixed?.getTracks().forEach((t) => t.stop());
+      if (context && context.state !== "closed")
+        void context.close().catch(() => {});
+    };
     try {
-      stream = await navigator.mediaDevices.getDisplayMedia({
+      // Create/resume audio processing during the explicit Record Demo click.
+      // Nothing is connected to local playback or uploaded.
+      if (includeMic && typeof AudioContext !== "undefined") {
+        context = new AudioContext();
+        void context.resume().catch(() => {});
+      }
+      display = await navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: true,
       });
+      if (includeMic) {
+        try {
+          mic = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        } catch {
+          setAudioStatus(
+            "Microphone unavailable or denied. Recording shared tab audio only, if available.",
+          );
+        }
+      }
+      const tabTracks = display.getAudioTracks();
+      const micTracks = mic?.getAudioTracks() ?? [];
+      const audioTracks = [...tabTracks, ...micTracks];
+      if (audioTracks.length > 1) {
+        if (!context) throw new Error("Audio mixing unavailable");
+        await context.resume();
+        if (context.state !== "running")
+          throw new Error("Audio mixing unavailable");
+        const destination = context.createMediaStreamDestination();
+        for (const track of audioTracks) {
+          const input = context.createMediaStreamSource(
+            new MediaStream([track]),
+          );
+          const gain = context.createGain();
+          gain.gain.value = 0.75;
+          input.connect(gain).connect(destination);
+        }
+        mixed = new MediaStream([
+          ...display.getVideoTracks(),
+          ...destination.stream.getAudioTracks(),
+        ]);
+      } else
+        mixed = new MediaStream([...display.getVideoTracks(), ...audioTracks]);
+      if (tabTracks.length && micTracks.length)
+        setAudioStatus("Microphone + shared tab audio");
+      else if (tabTracks.length)
+        setAudioStatus(
+          includeMic
+            ? "Tab audio only · microphone unavailable"
+            : "Shared tab audio",
+        );
+      else if (micTracks.length)
+        setAudioStatus("Microphone only · tab audio was not shared");
+      else
+        setAudioStatus(
+          "No audio captured · restart and select Share tab audio or microphone",
+        );
+      if (display.getVideoTracks().every((t) => t.readyState !== "live"))
+        throw new Error("Screen sharing ended");
       const chunks: Blob[] = [];
       const mimeType = [
         "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
         "video/webm",
         "video/mp4",
       ].find((t) => MediaRecorder.isTypeSupported(t));
       const r = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+        ? new MediaRecorder(mixed, { mimeType })
+        : new MediaRecorder(mixed);
       recorder.current = r;
       r.ondataavailable = (e) => {
         if (e.data.size) chunks.push(e.data);
       };
       r.onstop = () => {
-        stream?.getTracks().forEach((t) => t.stop());
+        release();
         setRecording(false);
+        setAudioStatus("");
         recorder.current = null;
         if (!chunks.length) return;
         const type = r.mimeType || "video/webm";
@@ -2043,34 +2163,57 @@ function Recorder({ onError }: { onError: (msg: string) => void }) {
         onError("Demo recording stopped unexpectedly.");
         if (r.state !== "inactive") r.stop();
       };
-      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+      display.getVideoTracks()[0]?.addEventListener("ended", () => {
         if (r.state !== "inactive") r.stop();
       });
       r.start(1000);
       setRecording(true);
     } catch {
-      stream?.getTracks().forEach((t) => t.stop());
+      release();
+      recorder.current = null;
+      setAudioStatus("");
       onError(
-        "Recording was not started. Choose the Tao tab or window to record.",
+        "Recording was not started. Choose the Tao browser tab, enable Share tab audio, and allow microphone access if selected.",
       );
     } finally {
       setPreparing(false);
     }
   }
   return (
-    <button
-      type="button"
-      className={"record-demo " + (recording ? "recording" : "")}
-      disabled={preparing}
-      onClick={() => (recording ? recorder.current?.stop() : void start())}
-    >
-      <i />
-      {recording
-        ? "Stop & download demo"
-        : preparing
-          ? "Choose screen…"
-          : "Record Demo"}
-    </button>
+    <div className="record-controls">
+      {!recording && (
+        <label
+          className="record-mic"
+          title="Add your spoken commentary to the downloaded demo."
+        >
+          <input
+            type="checkbox"
+            checked={includeMic}
+            disabled={preparing}
+            onChange={(e) => setIncludeMic(e.target.checked)}
+          />{" "}
+          Mic commentary
+        </label>
+      )}
+      <button
+        type="button"
+        className={"record-demo " + (recording ? "recording" : "")}
+        disabled={preparing}
+        onClick={() => (recording ? recorder.current?.stop() : void start())}
+      >
+        <i />{" "}
+        {recording
+          ? "Stop & download demo"
+          : preparing
+            ? "Choose screen…"
+            : "Record Demo"}
+      </button>
+      {audioStatus && (
+        <span className="record-audio-status" role="status">
+          {audioStatus}
+        </span>
+      )}
+    </div>
   );
 }
 function App() {

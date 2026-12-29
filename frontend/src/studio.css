@@ -2427,3 +2427,47 @@ audio {
 .cinematic-stage .spoken-script p {
   margin: 5px 0;
 }
+
+.shot-narration-label {
+  display: block;
+  margin-top: 13px;
+  color: #9eb3d2;
+}
+.production-focus .activity-credit .cinema-credit p {
+  font-size: clamp(20px, 2.2vw, 30px);
+  line-height: 1.25;
+  font-weight: 720;
+}
+.production-focus .component-flow {
+  flex-basis: 100%;
+  padding-left: 55px;
+  gap: 8px;
+}
+.production-focus .flow-node {
+  font-size: 13px;
+}
+.record-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.record-mic {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #cad7ea;
+  white-space: nowrap;
+}
+.record-audio-status {
+  font-size: 12px;
+  color: #b9d9c7;
+  max-width: 260px;
+}
+@media (max-width: 850px) {
+  .production-focus .component-flow {
+    padding-left: 0;
+  }
+}

@@ -38,11 +38,11 @@ The recorded Gita walkthrough (four minutes, repeated passes) and owner narratio
 
 ### M4 Storyboard
 - Progress through actual shot order and hold individual shots rather than a generic composition placeholder.
-- Show available scene/background composition, framing, motion, transition, voice/ambience/music direction and planned timing from storyboard artifacts (not inferred music or actual generated audio).
+- Show labeled narration, what appears on screen, camera framing (explain terms such as medium close-up), camera movement, transitions, voice/ambience/music direction and planned timing from storyboard artifacts (not inferred music or actual generated audio).
 - Do not show fields that don't exist. Keep shot selection for manual inspection.
 
 ### M5 Audio
-- Show approved script and storyboard → GPT voice direction → Azure Speech synthesis → measured waveform and timing.
+- Show approved script and storyboard → GPT voice direction → Azure Speech synthesis → measured waveform and timing with a bold cinematic headline in the spare space above the waveform.
 - Use actual archived stage data for replay, describe the recorded process without claiming live model calls. Highlight involved component and pace the handoff; preserve the real waveform.
 
 ### M6 Image generation
@@ -59,3 +59,8 @@ The recorded Gita walkthrough (four minutes, repeated passes) and owner narratio
 - Fast backend completion must not cut off scene/shot playback. Pause must stop presentation timers. New drafts always start from Seed, isolated from preceding episode state.
 - Keep a single-screen stage wherever feasible; avoid replacing substantive content with decoration. No raw logs or unneeded technical details in the main presentation.
 - Test browser workflow, approval, scene progression, responsive layout, media playback and Start Draft reset. Retest both archived examples without new model calls.
+
+### Record Demo with audio
+- Optional explicit microphone commentary; request microphone permission only when selected. Ask the browser for shared tab audio and mix its audio track with the microphone into one local recording. Do not route microphone to speakers or upload the recording.
+- Show which audio sources were actually granted, and warn if tab audio is missing. Stop screen/mic tracks and close the audio context on stop or failure.
+- Choose the Tao browser tab and enable Share tab audio to capture the reel directly even when listening through headphones. Real microphone and tab permission capture must be verified interactively; headless smoke can only verify the controls.

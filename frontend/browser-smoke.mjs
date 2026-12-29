@@ -131,6 +131,16 @@ try {
   );
   assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
   assert.ok(await evaluate("Boolean(document.querySelector('.record-demo'))"));
+  assert.ok(
+    await evaluate(
+      "Boolean(document.querySelector('.record-mic input[type=checkbox]'))",
+    ),
+  );
+  assert.equal(
+    await evaluate("document.querySelector('.record-mic input').checked"),
+    false,
+  );
+
   const verifyPostReferer = async (matchPath) => {
     const referer = await waitFor(() => {
       for (const [id, request] of postRequests) {
