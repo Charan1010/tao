@@ -157,9 +157,40 @@ try {
     evaluate("Boolean(document.querySelector('#M1.visible-stage'))"),
   );
   assert.ok(
-    Date.now() - plantedAt >= 2500,
-    "Seed presentation remains visible before Planner",
+    Date.now() - plantedAt >= 10000,
+    "Seed credits and completed brief remain visible before Planner",
   );
+  await waitFor(() =>
+    evaluate("Boolean(document.querySelector('#M1 .planner-branches'))"),
+  );
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M1.visible-stage .plan-ready'))",
+    ),
+  );
+  assert.match(
+    await evaluate(
+      "document.querySelector('#M1 .question-number').textContent",
+    ),
+    /Research Objective 1/,
+  );
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M2.visible-stage .active-question'))",
+    ),
+  );
+  assert.match(
+    await evaluate(
+      "document.querySelector('#M2 .research-tab span').textContent",
+    ),
+    /Research Objective 1/,
+  );
+  assert.ok(
+    await evaluate(
+      "Boolean(document.querySelector('#M2 .active-question + .activity-scene'))",
+    ),
+  );
+
   assert.equal(
     await evaluate("document.querySelectorAll('.visible-stage').length"),
     1,
@@ -222,6 +253,15 @@ try {
     ),
   );
   await screenshot("M3");
+  // The actual script scenes must be presented in order, not one static quote.
+  await waitFor(() =>
+    evaluate("document.querySelectorAll('#M3 .scene-track button').length > 1"),
+  );
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('#M3 .scene-track .current-shot')?.textContent !== 'Scene 1'",
+    ),
+  );
   await evaluate("document.querySelector('#M3 .approval input').click()");
   await waitFor(() =>
     evaluate("!document.querySelector('#M3 .approval button').disabled"),
@@ -229,7 +269,29 @@ try {
   await evaluate("document.querySelector('#M3 .approval button').click()");
   await verifyPostReferer((path) => path.endsWith("/approve"));
   await waitFor(
-    () => evaluate("Boolean(document.querySelector('#M7 video'))"),
+    () =>
+      evaluate(
+        "Boolean(document.querySelector('#M4.visible-stage .storyboard-scene'))",
+      ),
+    600000,
+  );
+  assert.equal(
+    await evaluate("document.querySelectorAll('#M4 .shot-thumbnail').length"),
+    0,
+  );
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('#M4 .scene-track .current-shot')?.textContent !== 'Shot 1'",
+    ),
+  );
+  assert.ok(
+    await evaluate(
+      "document.querySelector('#M4 .shot-parameters').children.length > 1",
+    ),
+  );
+  await waitFor(
+    () =>
+      evaluate("Boolean(document.querySelector('#M7.visible-stage video'))"),
     600000,
   );
   await waitFor(() =>
