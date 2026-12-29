@@ -27,6 +27,7 @@ EventKind = Literal[
     "visual_review",
     "visual_candidate_review",
     "visual_asset_selected",
+    "visual_asset_preview",
     "music_mix",
 ]
 MAX_EVENTS = 2000

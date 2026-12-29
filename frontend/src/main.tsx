@@ -1283,16 +1283,6 @@ function AudioStage({ stage, events }: { stage: Stage; events: Event[] }) {
     </>
   );
 }
-function candidateVerdict(event: Event | undefined) {
-  if (event?.kind !== "visual_candidate_review") return null;
-  const status = event.payload.status;
-  if (status === "critic_reject") return "Image rejected";
-  if (status === "critic_pass") return "Candidate passed review";
-  if (status === "synthetic_fixture") return "Demo candidate ready";
-  if (status === "critic_unavailable") return "Image validator unavailable";
-  return null;
-}
-
 function Images({
   stage,
   events,
@@ -1316,8 +1306,8 @@ function Images({
   const assets = stage.artifacts.filter(
     (a) => a.content_type.startsWith("image/") && a.role.startsWith("asset_"),
   );
-  // Reveal only selected entries as their persisted events become visible.
-  // After the stage presentation is ready, the committed manifest wins.
+  // Show the first available preview and swap in retained replacements.
+  // The final manifest still wins after the stage finishes.
   const imageUrl = (assetId: unknown) => {
     if (typeof assetId !== "string") return undefined;
     const asset = assets.find((a) => a.role === "asset_" + assetId);
@@ -1330,7 +1320,9 @@ function Images({
     const selected = related
       .filter(
         (e) =>
-          e.kind === "visual_asset_selected" && e.payload.status === "selected",
+          (e.kind === "visual_asset_selected" &&
+            e.payload.status === "selected") ||
+          (e.kind === "visual_asset_preview" && e.payload.status === "preview"),
       )
       .at(-1);
     if (!selected) return undefined;
@@ -1383,39 +1375,16 @@ function Images({
             (e) => e.payload.asset_id === shot.asset_id,
           );
           const latest = relevant.at(-1);
-          const candidateCount = relevant.filter(
-            (e) =>
-              e.kind === "model_activity" &&
-              e.payload.role === "image_generator" &&
-              e.payload.phase === "started",
-          ).length;
-          const hasCandidate = relevant.some(
-            (e) => e.kind === "image_candidate",
-          );
-          const verdict = candidateVerdict(latest);
           const generating =
             latest?.kind === "model_activity" &&
             latest.payload.role === "image_generator" &&
             latest.payload.phase === "started";
-          const rejected = verdict === "Image rejected";
-          const pending = rejected
-            ? "Image rejected"
-            : generating
-              ? candidateCount > 1
-                ? "Generating replacement"
-                : "Generating image"
-              : (verdict ??
-                (hasCandidate ? "Candidate returned" : "Awaiting image"));
           return (
             <article
               key={pretty(shot.shot_id) || i}
               className={
                 (verse ? "verse-shot " : "") +
-                (rejected
-                  ? "candidate-rejected"
-                  : generating
-                    ? "candidate-generating"
-                    : "")
+                (generating && !url ? "candidate-generating" : "")
               }
             >
               <div className="shot-label">
@@ -1456,15 +1425,11 @@ function Images({
               ) : (
                 <div className="shot-pending">
                   <Glyph id="M6" />
-                  <strong>{pending}</strong>
+                  <strong>
+                    {generating ? "Generating image" : "Awaiting image"}
+                  </strong>
                   <small>
-                    {rejected
-                      ? "GPT image validator rejected this candidate"
-                      : generating
-                        ? "FLUX is creating this shot"
-                        : hasCandidate
-                          ? "Selection / commit pending"
-                          : "Planned shot"}
+                    {generating ? "FLUX is creating this shot" : "Planned shot"}
                   </small>
                 </div>
               )}
@@ -1495,16 +1460,7 @@ function Images({
       </div>
     </div>
   ) : (
-    <>
-      <Empty stage={stage} />
-      {events
-        .filter((e) => e.kind === "image_candidate")
-        .map((e) => (
-          <p className="event" key={e.sequence}>
-            Candidate returned · {e.payload.asset_id} (selection pending)
-          </p>
-        ))}
-    </>
+    <Empty stage={stage} />
   );
 }
 function Final({
@@ -1721,7 +1677,8 @@ function eventsFor(stage: StageId, events: Event[]) {
     (e) =>
       e.stage === stage &&
       e.kind !== "planner_ready" &&
-      e.payload.role !== "planner",
+      e.payload.role !== "planner" &&
+      !(stage === "M6" && e.kind === "visual_candidate_review"),
   );
 }
 function service(event?: Event): string | null {
@@ -1914,19 +1871,8 @@ function ActivityScene({
   let detail = action;
   if (last?.kind === "model_activity") {
     detail = roleText[last.payload.role ?? ""] ?? action;
-    if (
-      last.payload.role === "image_generator" &&
-      last.payload.phase === "started" &&
-      recent.filter(
-        (e) =>
-          e.kind === "model_activity" &&
-          e.payload.phase === "started" &&
-          e.payload.role === "image_generator" &&
-          e.payload.asset_id === last.payload.asset_id,
-      ).length > 1
-    )
-      detail = `Generating another candidate for ${last.payload.asset_id ?? "this shot"}`;
-    if (last.payload.phase === "failed") detail += " · failed";
+    if (last.payload.phase === "failed" && stage !== "M6")
+      detail += " · failed";
   }
   if (last?.kind === "source_tool_activity")
     detail =
@@ -1937,12 +1883,13 @@ function ActivityScene({
           : `${pretty(last.payload.tool).replaceAll("_", " ")} · ${last.payload.phase === "failed" ? "failed" : "returned"}`;
   if (last?.kind === "validation_activity")
     detail = `Python script validation · attempt ${last.payload.attempt ?? 1} · ${last.payload.phase === "failed" ? (last.payload.status === "retry" ? "needs correction; retrying" : "requires review") : last.payload.phase === "completed" ? "passed" : "checking schema and verified quotes"}`;
-  if (last?.kind === "visual_review")
-    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${last.payload.status === "needs_review" ? "Selected image flagged for review" : ["selected", "ready_for_review"].includes(last.payload.status ?? "") ? "Selected image ready for assembly" : "Image selection recorded"}`;
-  if (last?.kind === "visual_candidate_review")
-    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · ${candidateVerdict(last) ?? "Image review returned"}`;
-  if (last?.kind === "visual_asset_selected")
-    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · Selected image ready for assembly`;
+  if (
+    last?.kind === "visual_review" ||
+    last?.kind === "visual_asset_selected" ||
+    last?.kind === "visual_asset_preview"
+  )
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · Image available`;
+  if (last?.kind === "visual_candidate_review") detail = "GPT visual review";
   if (
     last?.kind === "model_activity" &&
     last.payload.role === "visual_reviewer"
@@ -1972,23 +1919,13 @@ function ActivityScene({
     detail = `Evidence assessment · ${pretty(last.payload.status).replaceAll("_", " ")}`;
   if (last?.kind === "planner_ready") detail = "Research objectives created";
   if (last?.kind === "image_candidate")
-    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · FLUX candidate returned for review`;
+    detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · Image generated`;
   if (
     last?.kind === "model_activity" &&
     last.payload.role === "image_generator" &&
     last.payload.phase === "started"
   ) {
-    const attempt = recent.filter(
-      (e) =>
-        e.kind === "model_activity" &&
-        e.payload.role === "image_generator" &&
-        e.payload.phase === "started" &&
-        e.payload.asset_id === last.payload.asset_id,
-    ).length;
-    detail =
-      attempt > 1
-        ? `FLUX generating replacement · ${shotLabel ?? last.payload.asset_id ?? "shot"}`
-        : `FLUX generating ${shotLabel ?? last.payload.asset_id ?? "image"}`;
+    detail = `FLUX generating ${shotLabel ?? last.payload.asset_id ?? "image"}`;
   }
   if (last?.kind === "speech_generated")
     detail = "Measured narration is available";
@@ -2005,7 +1942,7 @@ function ActivityScene({
       M3: "Script prepared · revealing its scenes",
       M4: "Storyboard prepared · revealing its shots",
       M5: "Azure Speech narration synthesized · waveform and timing measured",
-      M6: "Selected images reviewed and ready for assembly",
+      M6: "Images ready for assembly",
       M7: "Remotion rendering completed · reel ready",
     };
     detail = ready[stage] ?? "Stage output is ready";
@@ -2064,6 +2001,7 @@ function ActivityScene({
               : last?.payload.role === "visual_reviewer" ||
                   last?.kind === "visual_review" ||
                   last?.kind === "visual_asset_selected" ||
+                  last?.kind === "visual_asset_preview" ||
                   last?.kind === "visual_candidate_review"
                 ? 3
                 : currentService === "GPT"
@@ -2695,11 +2633,9 @@ function App() {
     }
     if (shownEvents < queuedEvents.length) {
       const next = queuedEvents[shownEvents];
-      const previous = queuedEvents[shownEvents - 1];
       const delay =
-        previous?.kind === "visual_candidate_review" &&
-        previous.payload.status === "critic_reject"
-          ? 3000
+        active === "M6"
+          ? 350
           : next.kind === "research_question_started"
             ? 1250
             : next.kind === "research_question_completed"

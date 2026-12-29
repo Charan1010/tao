@@ -146,7 +146,7 @@ async def resolve_artifact(
 async def resolve_visual_preview(
     coordinator: WorkflowCoordinator, state: EpisodeState, run_id: UUID, sequence: int
 ) -> BlobPointer:
-    """Resolve one immutable, owner-authorized selected-image event (never a raw path)."""
+    """Resolve one immutable, owner-authorized image event (never a raw path)."""
     if run_id != state.active_run_id or state.active_run.mode != JobMode.PRODUCE:
         raise StateNotFound("Preview not found")
     rows = await coordinator.state.list_events(state.episode_id, after=sequence - 1, limit=1)
@@ -159,7 +159,7 @@ async def resolve_visual_preview(
         or event.revision != state.revision
         or event.run_id != run_id
         or event.stage != Stage.M6
-        or event.kind != "visual_asset_selected"
+        or event.kind not in ("visual_asset_selected", "visual_asset_preview")
     ):
         raise StateNotFound("Preview not found")
     payload = event.payload
@@ -168,9 +168,10 @@ async def resolve_visual_preview(
     content_type = payload.get("content_type")
     size = payload.get("size_bytes")
     expected_review = "synthetic_fixture" if state.input.mode == "demo" else "critic_pass"
+    selected = event.kind == "visual_asset_selected"
     if (
-        payload.get("status") != "selected"
-        or payload.get("review_status") != expected_review
+        payload.get("status") != ("selected" if selected else "preview")
+        or (selected and payload.get("review_status") != expected_review)
         or not isinstance(aid, str)
         or not re.fullmatch(r"[AI]\d{1,6}", aid)
         or type(attempt) is not int
@@ -189,11 +190,23 @@ async def resolve_visual_preview(
         aid,
         f"attempt-{attempt:02d}",
     )
-    # The persisted critic receipt must agree as well. This path is exclusively
-    # derived from a scoped event, and never accepts a caller-provided blob key.
-    review = await get_json(coordinator.artifacts, prefix + "/review.json")
-    if not isinstance(review, dict) or review.get("status") != expected_review:
-        raise StateNotFound("Preview not found")
+    # The path comes only from a scoped event. The generation receipt must agree;
+    # a selected event additionally requires the recorded critic verdict.
+    if selected:
+        review = await get_json(coordinator.artifacts, prefix + "/review.json")
+        if not isinstance(review, dict) or review.get("status") != expected_review:
+            raise StateNotFound("Preview not found")
+    else:
+        result = await get_json(coordinator.artifacts, prefix + "/result.json")
+        if (
+            not isinstance(result, dict)
+            or result.get("status") != "generated"
+            or result.get("asset_id") != aid
+            or result.get("sha256") != payload.get("sha256")
+            or result.get("bytes") != size
+            or result.get("mime") != content_type
+        ):
+            raise StateNotFound("Preview not found")
     ext = "png" if content_type == "image/png" else "jpg"
     try:
         return BlobPointer(
