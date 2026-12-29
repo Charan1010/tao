@@ -379,7 +379,9 @@ def create_app(
             "img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'self'; "
             "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
         ),
-        "Referrer-Policy": "no-referrer",
+        # Easy Auth requires a Referer for same-origin authenticated mutations.
+        # Never send the studio URL to another origin.
+        "Referrer-Policy": "same-origin",
     }
 
     @app.get("/", include_in_schema=False)
