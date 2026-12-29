@@ -1068,6 +1068,6 @@ async def test_director_and_critic_prioritize_exact_shot_narration_and_emotion()
     )
     assert verdict["status"] == "critic_pass"
     messages = reviewer.requests[0]["messages"]
-    assert "major semantic defect" in messages[0]["content"]
+    assert "alone is not a rejection criterion" in messages[0]["content"]
     description = json.loads(messages[1]["content"][0]["text"])
     assert description["narration_alignment"] == alignment

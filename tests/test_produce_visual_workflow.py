@@ -135,9 +135,14 @@ async def test_selected_visual_preview_is_delivered_before_stage_manifest(tmp_pa
                 receipt = client.get(base + "/events", headers=headers)
                 assert receipt.status_code == 200
                 rows = receipt.json()["events"]
+                first = next(e for e in rows if e["kind"] == "visual_asset_preview")
                 selected = next(e for e in rows if e["kind"] == "visual_asset_selected")
+                assert first["sequence"] < selected["sequence"]
                 rejected_path = next(e for e in rows if e["kind"] == "image_candidate")
                 prefix = base + f"/revisions/1/visual-previews/{state.active_run_id}"
+                first_image = client.get(prefix + f"/{first['sequence']}", headers=headers)
+                assert first_image.status_code == 200
+                assert sha256(first_image.content).hexdigest() == first["payload"]["sha256"]
                 preview_url = prefix + f"/{selected['sequence']}"
                 image = client.get(preview_url, headers=headers)
                 assert image.status_code == 200

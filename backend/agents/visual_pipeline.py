@@ -351,6 +351,7 @@ async def run_visual_pipeline(
     cinematic_refine: bool = False,
     on_candidate_review: Callable[[str, int, str], Awaitable[None]] | None = None,
     on_asset_selected: Callable[[dict], Awaitable[None]] | None = None,
+    on_asset_preview: Callable[[dict], Awaitable[None]] | None = None,
 ) -> VisualResult:
     limits = limits or VisualLimits()
     style = selected_style(context)
@@ -418,6 +419,14 @@ async def run_visual_pipeline(
     contact: list[tuple[str, bytes]] = []
     new_images = repairs = cache_hits = attempted_images = 0
     image_results: list[dict] = []
+    preview_hashes: dict[str, str] = {}
+
+    async def emit_preview(asset: dict) -> None:
+        # Preview is not a quality verdict: only technically verified, stored pixels.
+        aid, digest = asset.get("asset_id"), asset.get("sha256")
+        if on_asset_preview is not None and digest and preview_hashes.get(aid) != digest:
+            await on_asset_preview(asset)
+            preview_hashes[aid] = digest
 
     # Canonical order is topological by validation. Review anchors before their descendants.
     async def render_asset(
@@ -645,6 +654,8 @@ async def run_visual_pipeline(
             }
             image_results.append(metadata)
             await _save_json(store, ap + "/result.json", metadata)
+            if aid not in preview_hashes:
+                await emit_preview(metadata)
             reused = (
                 revalidate_existing_review(prior["review"])
                 if prior
@@ -836,6 +847,9 @@ async def run_visual_pipeline(
         return False
 
     async def emit_selected(asset: dict) -> None:
+        # Replace the initial preview only when the pipeline retains different pixels.
+        if asset.get("file") and asset.get("sha256"):
+            await emit_preview(asset)
         # A passed critic response alone is not enough: emit only the actual retained
         # candidate, after all per-image repair/selection decisions have settled.
         if (

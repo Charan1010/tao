@@ -162,7 +162,7 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
                 {"asset_id": asset_id, "attempt": attempt, "status": status, "phase": "completed"},
             )
 
-        async def selected_preview(asset: dict) -> None:
+        async def publish_preview(asset: dict, *, selected: bool) -> None:
             await work.check(Stage.M6)
             aid = asset["asset_id"]
             match = re.fullmatch(
@@ -172,20 +172,26 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
             if not match or match[1] != aid:
                 raise StateConflict("Selected preview path is outside the visual attempt")
             content_type = "image/png" if match[3] == "png" else "image/jpeg"
-            # The bytes were decoded, validated, and stored immutably before selection.
+            # The bytes were decoded, validated, and stored immutably before publication.
             await work.event(
                 Stage.M6,
-                "visual_asset_selected",
+                "visual_asset_selected" if selected else "visual_asset_preview",
                 {
                     "asset_id": aid,
-                    "status": "selected",
-                    "review_status": asset["review"]["status"],
+                    "status": "selected" if selected else "preview",
+                    **({"review_status": asset["review"]["status"]} if selected else {}),
                     "attempt": int(match[2]),
                     "sha256": asset["sha256"],
                     "size_bytes": asset["bytes"],
                     "content_type": content_type,
                 },
             )
+
+        async def selected_preview(asset: dict) -> None:
+            await publish_preview(asset, selected=True)
+
+        async def image_preview(asset: dict) -> None:
+            await publish_preview(asset, selected=False)
 
         provider = _GuardedImageProvider(runtime.image_provider(), work)
         if (provider.provider == "fixture") != demo:
@@ -205,6 +211,7 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
                     cinematic_refine=False,
                     on_candidate_review=candidate_review,
                     on_asset_selected=selected_preview,
+                    on_asset_preview=image_preview,
                 )
             else:
                 if runtime.reviewer is None:
@@ -223,6 +230,7 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
                         cinematic_refine=True,
                         on_candidate_review=candidate_review,
                         on_asset_selected=selected_preview,
+                        on_asset_preview=image_preview,
                     )
         # Pin the exact M7 inputs, including raw duplicates that the existing compiler
         # verifies against its original source hashes, not all rejected candidate images.
