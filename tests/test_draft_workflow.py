@@ -262,32 +262,78 @@ async def test_demo_cannot_construct_live_default_providers(tmp_path, monkeypatc
     assert (await c.read_owned(state.episode_id, user)).status == S.STARTING_DRAFT
 
 
-async def test_insufficient_source_assessment_stops_before_script_model(tmp_path, monkeypatch):
-    from dataclasses import replace
-
+async def test_partial_source_assessment_proceeds_to_grounded_script(tmp_path, monkeypatch):
     settings = Settings(_env_file=None, studio_data_dir=tmp_path, max_research_rounds=10)
     monkeypatch.setattr(job, "get_settings", lambda: settings)
     c = WorkflowCoordinator(LocalStateStore(tmp_path), LocalArtifactStore(tmp_path))
     user = OwnerIdentity(tenant_id=uuid4(), object_id=uuid4())
     res = await c.create_episode(
-        user, EpisodeInput(question=QUESTIONS["yoga"]), idempotency_key="source-review"
+        user,
+        EpisodeInput(question=QUESTIONS["yoga"], target_seconds=75),
+        idempotency_key="source-review",
     )
     state = res.state
     args = job.RunArgs(str(state.episode_id), JobMode.DRAFT, 1, str(state.active_run_id))
-    called_script = False
+    assert await job.job_main(args, runtime=make_runtime("yoga", insufficient=True)) == job.EXIT_OK
+    saved = await c.read_owned(state.episode_id, user)
+    assert saved.status == S.AWAITING_APPROVAL
+    assert saved.candidate_script is not None and saved.approval is None
+    research = await c.read_manifest(saved, Stage.M2, verify_outputs=True)
+    script = await c.read_manifest(saved, Stage.M3, verify_outputs=True)
+    assert "research_coverage_partial" in research.warnings
+    evidence = json.loads(await c.artifacts.get_bytes(research.outputs["evidence"].key))
+    assert not evidence["sufficient"]
+    context = json.loads(await c.artifacts.get_bytes(script.outputs["context"].key))
+    assert (
+        context["provenance"]["revalidated_evidence_ids"]
+        or context["provenance"]["promoted_supplementary_evidence_ids"]
+    )
+    assert context["coverage"]["readiness"] != "ready_for_scripting"
+    assert context["evidence_candidates"]
+    events = await c.state.list_events(state.episode_id, after=0, limit=100)
+    kinds = [e.kind for e in events]
+    assert kinds.index("planner_ready") < kinds.index("research_question_started")
+    assert kinds.index("research_question_started") < kinds.index("research_question_completed")
+    assert any(
+        e.kind == "source_receipt" and e.payload.get("question_id") == "rq01" for e in events
+    )
+
+
+async def test_no_successful_exact_verse_stops_before_script_model(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from backend.agents.researcher import ResearchAgent, ResearchResult
+
+    settings = Settings(_env_file=None, studio_data_dir=tmp_path)
+    monkeypatch.setattr(job, "get_settings", lambda: settings)
+    c = WorkflowCoordinator(LocalStateStore(tmp_path), LocalArtifactStore(tmp_path))
+    user = OwnerIdentity(tenant_id=uuid4(), object_id=uuid4())
+    res = await c.create_episode(
+        user, EpisodeInput(question=QUESTIONS["yoga"]), idempotency_key="no-verses"
+    )
+
+    async def no_verses(*args, **kwargs):
+        return ResearchResult(
+            evidence=[],
+            rejected=[],
+            receipts=[],
+            sufficient=False,
+            notes="no exact verse",
+            rounds=1,
+            tool_calls=0,
+            budget_exhausted=False,
+        )
 
     def no_script(_):
-        nonlocal called_script
-        called_script = True
-        raise AssertionError("Insufficient evidence must not reach M3")
+        pytest.fail("No source receipts: must not call Scriptwriter")
 
-    runtime = replace(make_runtime("yoga", insufficient=True), script_model=no_script)
+    monkeypatch.setattr(ResearchAgent, "run", no_verses)
+    state = res.state
+    args = job.RunArgs(str(state.episode_id), JobMode.DRAFT, 1, str(state.active_run_id))
+    runtime = replace(make_runtime("yoga"), script_model=no_script)
     assert await job.job_main(args, runtime=runtime) == job.EXIT_OK
     saved = await c.read_owned(state.episode_id, user)
     assert saved.status == S.NEEDS_REVIEW
-    assert not called_script
-    assert Stage.M2 not in saved.stage_manifests
-    report = await c.read_review_manifest(saved)
-    assert report.stage == Stage.M2 and report.review_reason == "insufficient_evidence"
-    evidence = json.loads(await c.artifacts.get_bytes(report.outputs["evidence"].key))
-    assert not evidence["sufficient"]
+    assert saved.candidate_script is None
+    review = await c.read_review_manifest(saved)
+    assert review.stage == Stage.M2 and review.review_reason == "insufficient_evidence"

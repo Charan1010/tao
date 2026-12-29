@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
+from uuid import uuid4
 
 from backend.agents.visual_context import VisualContext, VisualFailed, prepare_visual_context
 from backend.agents.visual_pipeline import VisualLimits, run_visual_pipeline
@@ -72,7 +73,20 @@ class _GuardedImageProvider:
 
     async def generate(self, request: ImageRequest) -> ImageResult:
         await self._work.check(Stage.M6)
-        result = await self._inner.generate(request)
+        meta = {
+            "role": "image_generator",
+            "provider": str(self.provider)[:60],
+            "model": str(self.model)[:80],
+            "asset_id": request.asset_id,
+            "call_id": str(uuid4()),
+        }
+        await self._work.event(Stage.M6, "model_activity", {**meta, "phase": "started"})
+        try:
+            result = await self._inner.generate(request)
+        except Exception:
+            await self._work.event(Stage.M6, "model_activity", {**meta, "phase": "failed"})
+            raise
+        await self._work.event(Stage.M6, "model_activity", {**meta, "phase": "completed"})
         await self._work.event(
             Stage.M6,
             "image_candidate",
@@ -142,7 +156,9 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
         provider = _GuardedImageProvider(runtime.image_provider(), work)
         if (provider.provider == "fixture") != demo:
             raise StateConflict("Synthetic fixture image provider is demo-only")
-        async with guarded_model(runtime.director(context), work, Stage.M6) as director:
+        async with guarded_model(
+            runtime.director(context), work, Stage.M6, role="visual_director"
+        ) as director:
             if demo:
                 # A synthetic audio clock is never accepted as real cinematic input.
                 result = await run_visual_pipeline(
@@ -157,7 +173,9 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
             else:
                 if runtime.reviewer is None:
                     raise StateConflict("Live cinematic generation requires review model")
-                async with guarded_model(runtime.reviewer(context), work, Stage.M6) as reviewer:
+                async with guarded_model(
+                    runtime.reviewer(context), work, Stage.M6, role="visual_reviewer"
+                ) as reviewer:
                     result = await run_visual_pipeline(
                         context,
                         c.artifacts,

@@ -157,6 +157,28 @@ try {
     await evaluate("document.querySelector('#M3 .approval button').disabled"),
     true,
   );
+  assert.match(
+    await evaluate("document.querySelector('#M0 h2').textContent"),
+    /Question/,
+  );
+  assert.match(
+    await evaluate("document.querySelector('#M1 h2').textContent"),
+    /Planner/,
+  );
+  await waitFor(() =>
+    evaluate("document.querySelectorAll('#M1 .question-card').length > 0"),
+  );
+  assert.equal(
+    await evaluate("document.querySelector('#M1 .badge').textContent.trim()"),
+    "complete",
+  );
+  assert.ok(
+    await evaluate("document.querySelector('#M2 .research-index') !== null"),
+  );
+  assert.equal(
+    await evaluate("document.querySelectorAll('#M1 pre.json').length"),
+    0,
+  );
   assert.ok(
     await evaluate("document.querySelectorAll('#M2 .graph-node').length>0"),
   );
@@ -191,6 +213,21 @@ try {
     await evaluate("document.querySelector('#M7').innerText"),
     /PRIVATE REVIEW/,
   );
+  assert.equal(
+    await evaluate(
+      "getComputedStyle(document.querySelector('#M6 .image-sequence')).display",
+    ),
+    "flex",
+    "Image generation uses a horizontal filmstrip",
+  );
+  assert.match(
+    await evaluate("document.querySelector('.rail-approval').innerText"),
+    /Approved/,
+  );
+  assert.ok(
+    await evaluate("document.querySelector('#M7 .reel-screen video') !== null"),
+  );
+
   assert.ok(
     await evaluate("document.querySelectorAll('.badge.done').length===8"),
   );

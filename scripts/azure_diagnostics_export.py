@@ -174,15 +174,9 @@ def copy_episode(base, episode, directory, bundle):
         if actual_size > MAX_FILE or total + actual_size > MAX_TOTAL:
             skipped += 1
             continue
-        text = blob.read_text(encoding="utf-8", errors="replace")
-        if relative.endswith(".json"):
-            try:
-                content = json_bytes(json.loads(text))
-            except ValueError:
-                content = redact(text).encode("utf-8")
-        else:
-            content = redact(text).encode("utf-8")
-        bundle.writestr(f"episode/{root}/{relative}", content)
+        # The encrypted episode bundle is private. Preserve exact artifact bytes
+        # so receipt hashes and canonical manifest verification remain reproducible.
+        bundle.writestr(f"episode/{root}/{relative}", blob.read_bytes())
         total += actual_size
         included += 1
     return {"included_text_artifacts": included, "skipped_due_to_limits": skipped}

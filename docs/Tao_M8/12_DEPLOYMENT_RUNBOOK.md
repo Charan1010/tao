@@ -98,7 +98,7 @@ or client secret belongs in the workflow environment variables.
 | TAO_AZURE_FLUX_URL | Existing FLUX endpoint |
 | TAO_AZURE_FLUX_DEPLOYMENT | `FLUX.2-pro` (confirm deployment name) |
 | TAO_MAX_TARGET_SECONDS | `180` hard maximum; start live smoke shorter |
-| TAO_API_MIN_REPLICAS | `0` (or 1 if cold start later unacceptable) |
+| TAO_API_MIN_REPLICAS | `1` warm for testing (set `0` to scale down when idle) |
 
 Identity secrets: **none** for OIDC. Provider secret values live only in Key
 Vault; bootstrap references secret names and grants exact secret-scoped

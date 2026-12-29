@@ -22,7 +22,7 @@
     "azureFluxUrl": {"value": "REPLACE_WITH_EXISTING_FLUX_ENDPOINT"},
     "azureFluxDeployment": {"value": "FLUX.2-pro"},
     "enableStudio": {"value": false},
-    "apiMinReplicas": {"value": 0},
+    "apiMinReplicas": {"value": 1},
     "maxTargetSeconds": {"value": 180}
   }
 }

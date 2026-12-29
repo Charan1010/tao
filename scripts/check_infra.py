@@ -76,7 +76,7 @@ def check(bootstrap: dict, studio: dict) -> None:
     assert studio["parameters"]["assignJobDispatchRoles"]["defaultValue"] is False
     dispatch = one(studio, "Microsoft.Authorization/roleAssignments")
     assert "assignJobDispatchRoles" in dispatch["condition"]
-    assert studio["parameters"]["apiMinReplicas"]["defaultValue"] == 0
+    assert studio["parameters"]["apiMinReplicas"]["defaultValue"] == 1
     api_secrets = api["configuration"]["secrets"]
     assert len(api_secrets) == 1 and api_secrets[0]["name"] == "entra-client-secret"
     assert "keyVaultUrl" in api_secrets[0] and "value" not in api_secrets[0]

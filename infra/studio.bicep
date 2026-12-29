@@ -48,7 +48,7 @@ param visvarupaMcpUrl string = 'https://visvarupa.pages.dev/api/mcp'
 param enableStudio bool = false
 
 @allowed([0, 1])
-param apiMinReplicas int = 0
+param apiMinReplicas int = 1
 @minValue(15)
 @maxValue(180)
 param maxTargetSeconds int = 180
@@ -72,6 +72,7 @@ resource jobIdentities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01
 
 var commonEnv = [
   { name: 'STUDIO_MODE', value: 'live' }
+  { name: 'STUDIO_REPLAY_ENABLED', value: 'true' }
   { name: 'STUDIO_STORAGE', value: 'azure' }
   { name: 'STUDIO_EXECUTOR', value: 'azure' }
   { name: 'STUDIO_AUTH', value: 'entra' }
