@@ -50,9 +50,7 @@ BUDGET_FIELDS = (
     "local_lookup_calls",
     "refused_tool_calls",
 )
-EVIDENCE_KEY = re.compile(
-    r"[0-9a-f-]{36}/revisions/[0-9]{4}/attempts/research-01/evidence\.json"
-)
+EVIDENCE_KEY = re.compile(r"[0-9a-f-]{36}/revisions/[0-9]{4}/attempts/research-01/evidence\.json")
 MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
 
 
@@ -270,7 +268,9 @@ def read_logs(base, hours):
         w
         for w in workspaces
         if w.get("tags", {}).get("project") == "tao"
-        and w.get("id", "").lower().startswith(
+        and w.get("id", "")
+        .lower()
+        .startswith(
             (base + "/providers/Microsoft.OperationalInsights/workspaces/tao-logs-").lower()
         )
     ]

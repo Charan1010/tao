@@ -33,6 +33,7 @@ jobs:
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       DIAG_HOURS: ${{ inputs.hours }}
       DIAG_EPISODE: ${{ inputs.episode }}
+      TAO_DIAGNOSTIC_CERT_B64: ${{ vars.TAO_DIAGNOSTIC_CERT_B64 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,3 +46,16 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Read bounded runtime and research diagnostics
         run: python3 -m scripts.azure_diagnostics --hours "$DIAG_HOURS" --episode "$DIAG_EPISODE"
+      - name: Export encrypted private diagnostic bundle
+        if: vars.TAO_DIAGNOSTIC_CERT_B64 != ''
+        run: |
+          python3 -m scripts.azure_diagnostics_export \
+            --hours "$DIAG_HOURS" --episode "$DIAG_EPISODE" \
+            --output "$RUNNER_TEMP/tao-diagnostics.cms"
+      - uses: actions/upload-artifact@v4
+        if: vars.TAO_DIAGNOSTIC_CERT_B64 != ''
+        with:
+          name: tao-encrypted-diagnostics
+          path: ${{ runner.temp }}/tao-diagnostics.cms
+          retention-days: 1
+          if-no-files-found: error

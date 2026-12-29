@@ -26,3 +26,24 @@ workspace; do not grant at subscription scope.
 
 Missing permissions are reported independently for runtime and research reads.
 No application/container image deployment is needed for this workflow.
+
+## Complete private diagnostics
+
+For detailed failure diagnosis, configure `TAO_DIAGNOSTIC_CERT_B64` as an
+environment **variable** in `tao-azure-read`, containing the recipient's base64
+public X.509 certificate only (never a private key). The matching private key
+stays outside GitHub. When configured, the same diagnostic run also saves
+`tao-encrypted-diagnostics`, an AES-256-GCM CMS-encrypted ZIP artifact. It
+includes the selected episode/revision's text and JSON artifacts (M0–M7
+manifests, plans, evidence, receipts, transcripts, validation outputs and
+reports), plus bounded private runtime logs from the requested window. Raw
+payloads are not printed, recognized credentials are redacted, and temporary
+plaintext is deleted before upload. Binary media is deliberately excluded;
+exports are limited to 300 text artifacts and 32 MiB of source artifacts,
+with up to 1,000 log records. The encrypted status file reports omissions.
+The recipient downloads and decrypts the artifact outside GitHub, for example
+with `openssl cms -decrypt -binary -inform DER -in tao-diagnostics.cms
+-recip recipient.pem -inkey private-key.pem -out diagnostic.zip`.
+Do not commit the key, decrypted ZIP or any secret value. The encrypted artifact
+expires after one day. Without a certificate configured, only the safe public
+summary is produced.
