@@ -332,3 +332,16 @@ def test_wait_ingress_retries_only_transient_gateway_failures(monkeypatch):
     monkeypatch.setattr(deploy.time, "sleep", lambda _: pytest.fail("Must fail immediately"))
     with pytest.raises(SystemExit, match="unexpectedly reached"):
         deploy.wait_ingress_auth("https://studio.example", PARAMS)
+
+
+def test_public_ingress_allows_only_the_exact_showcase_paths():
+    public = auth_doc()
+    params = {**PARAMS, "publicDemoOnly": True}
+    paths = public["properties"]["globalValidation"]["excludedPaths"]
+    paths.extend(sorted(deploy.PUBLIC_DEMO_PATHS))
+    deploy.check_auth(public, params)
+    paths.append("/api/episodes")
+    with pytest.raises(SystemExit):
+        deploy.check_auth(public, params)
+    with pytest.raises(SystemExit):
+        deploy.check_auth(auth_doc(), params)

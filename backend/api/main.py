@@ -134,6 +134,10 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
+    if settings.studio_public_demo_only:
+        from backend.api.public_demo import create_public_app
+
+        return create_public_app(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

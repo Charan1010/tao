@@ -47,6 +47,9 @@ param visvarupaMcpUrl string = 'https://visvarupa.pages.dev/api/mcp'
 @description('Must be false on the first deployment. Enable only after Easy Auth, owner allowlist and callback verification.')
 param enableStudio bool = false
 
+@description('Serve only the bundled read-only showcase. All worker entrypoints are disabled.')
+param publicDemoOnly bool = true
+
 @allowed([0, 1])
 param apiMinReplicas int = 1
 @minValue(15)
@@ -70,7 +73,16 @@ resource jobIdentities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01
   name: '${prefix}-${role}-mi'
 }]
 
+var publicDemoPaths = [
+  '/'
+  '/public-demo/config'
+  '/public-demo/data'
+  '/public-demo/media'
+  '/public-demo/script.js'
+  '/public-demo/style.css'
+]
 var commonEnv = [
+  { name: 'STUDIO_PUBLIC_DEMO_ONLY', value: string(publicDemoOnly) }
   { name: 'STUDIO_MODE', value: 'live' }
   { name: 'STUDIO_REPLAY_ENABLED', value: 'true' }
   { name: 'STUDIO_STORAGE', value: 'azure' }
@@ -151,10 +163,10 @@ resource jobs 'Microsoft.App/jobs@2025-07-01' = [for (role, i) in roles: {
           cpu: role == 'draft' ? 1 : 2
           memory: role == 'draft' ? '2Gi' : '4Gi'
         }
-        env: concat(commonEnv, workerEnv, [
+        env: concat(commonEnv, publicDemoOnly ? [] : workerEnv, [
           { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: jobIdentities[i].properties.clientId }
           { name: 'JOB_MODE', value: role }
-        ], role == 'produce' ? mediaEnv : [])
+        ], !publicDemoOnly && role == 'produce' ? mediaEnv : [])
       }]
     }
   }
@@ -232,7 +244,7 @@ resource auth 'Microsoft.App/containerApps/authConfigs@2025-07-01' = {
     globalValidation: {
       unauthenticatedClientAction: 'RedirectToLoginPage'
       redirectToProvider: 'azureactivedirectory'
-      excludedPaths: []
+      excludedPaths: publicDemoOnly ? publicDemoPaths : []
     }
     httpSettings: { requireHttps: true }
     identityProviders: {

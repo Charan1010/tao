@@ -34,6 +34,14 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._()-]{0,89}")
 ARM = "https://management.azure.com"
 ACA_VERSION = "2025-07-01"
+PUBLIC_DEMO_PATHS = {
+    "/",
+    "/public-demo/config",
+    "/public-demo/data",
+    "/public-demo/media",
+    "/public-demo/script.js",
+    "/public-demo/style.css",
+}
 
 
 def require_confirmation(action: str, text: str) -> None:
@@ -375,6 +383,9 @@ def studio_params(
     min_replicas = int(env("TAO_API_MIN_REPLICAS", "1"))
     if not 15 <= max_seconds <= 180 or min_replicas not in (0, 1):
         raise ValueError("Invalid V1 duration/replica limit")
+    public_mode = env("TAO_PUBLIC_DEMO_ONLY", "true").lower()
+    if public_mode not in {"true", "false"}:
+        raise SystemExit("TAO_PUBLIC_DEMO_ONLY must be true or false")
     keys = (
         "environmentId",
         "environmentDefaultDomain",
@@ -405,6 +416,7 @@ def studio_params(
         "azureFluxUrl": flux_url(env("TAO_AZURE_FLUX_URL")),
         "azureFluxDeployment": env("TAO_AZURE_FLUX_DEPLOYMENT", "FLUX.2-pro"),
         "enableStudio": False,
+        "publicDemoOnly": public_mode == "true",
         # First-time role assignment is an owner operation, not a routine Contributor release.
         "assignJobDispatchRoles": False,
         "apiMinReplicas": min_replicas,
@@ -425,7 +437,8 @@ def check_auth(doc: dict, params: dict) -> None:
         p["platform"]["enabled"]
         and v["unauthenticatedClientAction"] == "RedirectToLoginPage"
         and v.get("redirectToProvider") == "azureactivedirectory"
-        and not v.get("excludedPaths")
+        and set(v.get("excludedPaths") or [])
+        == (PUBLIC_DEMO_PATHS if params.get("publicDemoOnly") else set())
         and p["httpSettings"]["requireHttps"]
         and aad["enabled"]
         and aad["registration"]["openIdIssuer"].rstrip("/") == issuer
@@ -481,6 +494,38 @@ def app_resource(subscription: str, rg: str, prefix: str) -> str:
     )
 
 
+def deployed_public_mode(app: dict) -> bool:
+    env_values = {
+        e["name"]: e.get("value") for e in app["properties"]["template"]["containers"][0]["env"]
+    }
+    flag = env_values.get("STUDIO_PUBLIC_DEMO_ONLY", "false")
+    if flag not in {"true", "false"}:
+        raise SystemExit("Unexpected deployed public demo flag")
+    return flag == "true"
+
+
+def assert_public_ingress(origin: str, *, enabled: bool) -> None:
+    """Verify the narrowly excluded public endpoints, not an owner session."""
+    opener = build_opener(NoRedirect())
+    try:
+        with opener.open(Request(origin + "/public-demo/config"), timeout=80) as response:
+            doc = json.loads(response.read(32_768))
+            if (
+                not enabled
+                or doc.get("mode") != "public-demo"
+                or doc.get("read_only") is not True
+                or {row["id"] for row in doc.get("samples", [])} != {"gita", "katha"}
+            ):
+                raise SystemExit("Public demo did not return the exact read-only allowlist")
+    except HTTPError as exc:
+        if not enabled and exc.code == 503:
+            return
+        raise SystemExit(f"Expected public demo, got HTTP {exc.code}") from None
+    with opener.open(Request(origin + "/"), timeout=80) as response:
+        if b"PUBLIC DEMO" not in response.read(65_536):
+            raise SystemExit("Public demo root is not the read-only showcase")
+
+
 def assert_app(app: dict, boot: dict, params: dict, *, enabled: bool) -> str:
     expected = f"https://{params['prefix']}-studio.{boot['environmentDefaultDomain']}"
     p = app["properties"]
@@ -492,6 +537,7 @@ def assert_app(app: dict, boot: dict, params: dict, *, enabled: bool) -> str:
         or p["configuration"]["ingress"]["allowInsecure"]
         or values.get("STUDIO_ALLOWED_ORIGIN") != expected
         or values.get("STUDIO_SERVING_ENABLED", "").lower() != str(enabled).lower()
+        or deployed_public_mode(app) != bool(params.get("publicDemoOnly"))
         or container["image"] != f"{boot['registryLoginServer']}/tao/api@{params['apiImageDigest']}"
     ):
         raise SystemExit("App origin, lock state, or image differs from reviewed deployment")
@@ -507,6 +553,18 @@ def assert_jobs(subscription: str, rg: str, boot: dict, params: dict):
         props = arm_get(rid)["properties"]
         cfg = props["configuration"]
         worker = props["template"]["containers"]
+        worker_env = {e["name"]: e.get("value") for e in worker[0].get("env", [])}
+        if params.get("publicDemoOnly") and (
+            worker_env.get("STUDIO_PUBLIC_DEMO_ONLY") != "true"
+            or {"AZURE_OPENAI_API_KEY", "AZURE_SPEECH_KEY", "AZURE_FLUX_API_KEY"}
+            & worker_env.keys()
+        ):
+            raise SystemExit("Public demo worker kill switch or credential isolation missing")
+        if (
+            not params.get("publicDemoOnly")
+            and worker_env.get("STUDIO_PUBLIC_DEMO_ONLY", "false") != "false"
+        ):
+            raise SystemExit("Private deployment worker mode mismatch")
         if not (
             cfg["triggerType"] == "Manual"
             and cfg["replicaRetryLimit"] == 0
@@ -598,16 +656,20 @@ def locked_release_digests(rg: str, prefix: str) -> dict[str, str]:
     return {role: checked_digest(release[role]) for role in ("api", "draft", "produce")}
 
 
-def wait_ingress_auth(origin: str, params: dict) -> None:
+def wait_ingress_auth(origin: str, params: dict, *, enabled: bool = False) -> None:
     # Retry transient Azure routing/startup errors; never accept them as proof
     # of authentication. Other errors (including readable unauthenticated API)
     # fail immediately.
     for attempt in range(18):
         try:
             assert_ingress_auth(origin, params)
+            if params.get("publicDemoOnly"):
+                assert_public_ingress(origin, enabled=enabled)
             return
         except SystemExit as exc:
-            if not re.fullmatch(r"Expected Entra challenge, got HTTP (502|503|504)", str(exc)):
+            if not re.fullmatch(
+                r"Expected (?:Entra challenge|public demo), got HTTP (502|503|504)", str(exc)
+            ):
                 raise
             if attempt == 17:
                 raise
@@ -688,13 +750,13 @@ def main(action: str, confirmation: str):
                 set_lock(rg, prefix, True)
                 assert_app(arm_get(rid), boot, params, enabled=True)
                 check_auth(arm_get(rid + "/authConfigs/current"), params)
-                wait_ingress_auth(origin, params)
+                wait_ingress_auth(origin, params, enabled=True)
             except BaseException:
                 # The owner approved enabling only if the security checks pass.
                 # Fail closed on an ambiguous or unsuccessful enable.
                 set_lock(rg, prefix, False)
                 raise
-            print("Owner-only studio enabled. No jobs or paid inference were triggered.")
+            print("Studio enabled in configured mode. No jobs or paid inference were triggered.")
 
 
 if __name__ == "__main__":

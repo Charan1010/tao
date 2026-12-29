@@ -157,9 +157,13 @@ def wait_ready(rid: str, boot: dict, params: dict, *, enabled: bool) -> str:
             deploy.check_auth(deploy.arm_get(rid + "/authConfigs/current"), params)
             try:
                 deploy.assert_ingress_auth(origin, params)
+                if params.get("publicDemoOnly"):
+                    deploy.assert_public_ingress(origin, enabled=enabled)
                 return origin
             except SystemExit as exc:
-                if not re.fullmatch(r"Expected Entra challenge, got HTTP (502|503|504)", str(exc)):
+                if not re.fullmatch(
+                    r"Expected (?:Entra challenge|public demo), got HTTP (502|503|504)", str(exc)
+                ):
                     raise
         if attempt + 1 < READY_ATTEMPTS:
             time.sleep(READY_DELAY)
@@ -173,11 +177,13 @@ def verify_current(
     old, enabled = current_images(base, boot)
     params = deploy.studio_params(boot, prefix, revision, image_digests=old)
     rid = deploy.app_resource(subscription, rg, prefix)
-    origin = deploy.assert_app(deploy.arm_get(rid), boot, params, enabled=enabled)
+    current = deploy.arm_get(rid)
+    params["publicDemoOnly"] = deploy.deployed_public_mode(current)
+    origin = deploy.assert_app(current, boot, params, enabled=enabled)
     deploy.check_auth(deploy.arm_get(rid + "/authConfigs/current"), params)
     deploy.assert_jobs(subscription, rg, boot, params)
     deploy.assert_job_dispatch_roles(subscription, rg, boot, params)
-    deploy.wait_ingress_auth(origin, params)
+    deploy.wait_ingress_auth(origin, params, enabled=enabled)
     return old, params, enabled
 
 
