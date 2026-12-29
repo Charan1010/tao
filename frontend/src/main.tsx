@@ -1479,18 +1479,102 @@ function Final({
   stage,
   episode,
   savedReplay,
+  active,
 }: {
   stage: Stage;
   episode: Episode;
   savedReplay: boolean;
+  active: boolean;
 }) {
-  const video = getArt(stage, "video");
+  const mixed = getArt(stage, "music_video");
+  const video = mixed ?? getArt(stage, "video");
+  const player = useRef<HTMLVideoElement | null>(null);
+  const bed = useRef<HTMLAudioElement | null>(null);
+  const [musicOn, setMusicOn] = useState(true);
+  const [musicBlocked, setMusicBlocked] = useState(false);
+  const previewMusic = Boolean(video && !mixed);
+  const syncBed = (seek = false) => {
+    const v = player.current,
+      a = bed.current;
+    if (!a || !v) return;
+    if (
+      !previewMusic ||
+      !active ||
+      !musicOn ||
+      v.paused ||
+      v.ended ||
+      v.muted
+    ) {
+      a.pause();
+      return;
+    }
+    const d = v.duration;
+    const fade = Number.isFinite(d) && d > 0 ? Math.min(1.5, d / 4) : 1.5;
+    const fadeGain = Math.max(
+      0,
+      Math.min(
+        1,
+        v.currentTime / fade,
+        Number.isFinite(d) ? (d - v.currentTime) / fade : 1,
+      ),
+    );
+    a.volume = 0.17 * v.volume * fadeGain;
+    a.playbackRate = v.playbackRate;
+    if (Number.isFinite(a.duration) && a.duration > 0) {
+      const pos = v.currentTime % a.duration;
+      const difference = Math.abs(a.currentTime - pos);
+      if (seek || Math.min(difference, Math.abs(a.duration - difference)) > 0.4)
+        a.currentTime = pos;
+    }
+    if (a.paused && (!musicBlocked || seek)) {
+      void a
+        .play()
+        .then(() => setMusicBlocked(false))
+        .catch(() => setMusicBlocked(true));
+    }
+  };
+  useEffect(() => {
+    if (!active) {
+      player.current?.pause();
+      bed.current?.pause();
+    }
+  }, [active]);
+  useEffect(() => {
+    setMusicBlocked(false);
+  }, [video?.sha256]);
+  useEffect(() => {
+    if (!musicOn) bed.current?.pause();
+    else syncBed(true);
+  }, [musicOn]);
   const { doc } = useArtifact(getArt(stage, "render_report"));
   const report = obj(doc);
   return video ? (
     <div className="final">
       <div className="reel-screen">
-        <video controls playsInline preload="metadata" src={video.url} />
+        <video
+          ref={player}
+          controls
+          playsInline
+          preload="metadata"
+          src={video.url}
+          onPlay={() => syncBed(true)}
+          onPause={() => bed.current?.pause()}
+          onEnded={() => bed.current?.pause()}
+          onSeeking={() => syncBed(true)}
+          onSeeked={() => syncBed(true)}
+          onTimeUpdate={() => syncBed()}
+          onVolumeChange={() => syncBed()}
+          onRateChange={() => syncBed()}
+        />
+        {previewMusic && (
+          <audio
+            ref={bed}
+            preload="auto"
+            loop
+            src="/studio-assets/still-water-loop.mp3"
+            onLoadedMetadata={() => syncBed(true)}
+          />
+        )}
       </div>
       <div className="final-meta">
         <span className="eyebrow">
@@ -1506,9 +1590,42 @@ function Final({
           {secs(report.duration_seconds)} · {pretty(report.frames)} rendered
           frames
         </p>
+        {previewMusic && (
+          <button
+            type="button"
+            className="secondary music-toggle"
+            aria-pressed={musicOn}
+            onClick={() => {
+              if (musicBlocked) {
+                setMusicBlocked(false);
+                syncBed(true);
+              } else setMusicOn((on) => !on);
+            }}
+          >
+            {musicBlocked
+              ? "Enable background music"
+              : musicOn
+                ? "Still Water · on"
+                : "Still Water · off"}
+          </button>
+        )}
         <a className="secondary" href={video.url} download>
-          Download reel ↓
+          {previewMusic
+            ? "Download original reel ↓"
+            : "Download reel with music ↓"}
         </a>
+        {previewMusic && (
+          <p className="fine">
+            Saved reel preview includes the quiet music bed; the original
+            download is unchanged.
+          </p>
+        )}
+        {mixed && (
+          <p className="fine">
+            Still Water mixed under narration; original picture and
+            narration-only reel preserved.
+          </p>
+        )}
         <p className="fine">
           Publication blocked until review.{" "}
           {savedReplay
@@ -1844,6 +1961,14 @@ function ActivityScene({
   }
   if (last?.kind === "speech_generated")
     detail = "Measured narration is available";
+  if (last?.kind === "music_mix")
+    detail =
+      last.payload.phase === "started"
+        ? "Mixing Still Water under the narration"
+        : last.payload.phase === "failed"
+          ? "Original reel ready; music playback available separately"
+          : "Still Water mixed · original picture preserved";
+
   if (outputReady && stage !== "M2") {
     const ready: Partial<Record<StageId, string>> = {
       M3: "Script prepared · revealing its scenes",
@@ -2172,6 +2297,7 @@ function StagePanel({
             stage={shownStage}
             episode={episode}
             savedReplay={savedReplay}
+            active={active}
           />
         )}
       </div>

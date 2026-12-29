@@ -1,0 +1,9 @@
+# Still Water — approved background music
+
+The owner selected the original Still Water preview as the consistent background bed. The included stereo MP3 is a 19.6-second seamless loop derived from the interior of that sample with a two-second crossfade. The preview's start/end fades were removed from the loop. It is original procedural ambient music with a quiet 4 Hz left/right frequency difference, not a third-party track or a health claim.
+
+- On new live reels the existing Remotion output first passes its normal narration-only QA. Then FFmpeg stream-copies the unchanged picture and creates a separate mixed audio track. The bed is trimmed to the entire reel and fades in/out **once** at its endpoints (up to 1.5 seconds), with gain 0.17 beneath narration (voice gain 0.92 for headroom). No model call, new images, speech synthesis or picture render is needed for music.
+- Keep the original video and original QC report intact. Publish the separate music video and mix report only when picture packet hash, picture frame count and audio duration are verified. If optional mixing fails, preserve the verified original and expose a warning rather than discarding paid generation.
+- Existing completed episodes play the same quiet bed alongside their untouched original video. The browser aligns duration, seek, rate, volume and pause to the existing video; this allows a walkthrough recording to include both without new jobs. Existing original downloads remain labeled as original (browser playback does not rewrite the stored MP4).
+- New live reels with a mixed artifact play and download the mixed video directly, avoiding double music. The source narration-only video stays in its original artifact role.
+- Music is the same for every reel; no per-reel model choice or repeated fade cycle is introduced.

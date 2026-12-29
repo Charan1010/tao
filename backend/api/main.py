@@ -382,7 +382,10 @@ def create_app(
 
     # Same-origin build, no third-party scripts/CDN and no filesystem path from a client.
     studio_dist = FilePath(__file__).resolve().parents[2] / "frontend" / "dist"
+    from backend.workflows.music import STILL_WATER
+
     asset_names = {
+        "still-water-loop.mp3": "audio/mpeg",
         "studio.js": "text/javascript",
         "studio.css": "text/css",
         "devanagari.woff2": "font/woff2",
@@ -416,7 +419,11 @@ def create_app(
         owner_for(request, settings)
         if asset_name not in asset_names:
             raise HTTPException(404, "Studio asset not found")
-        path = studio_dist / "assets" / asset_name
+        path = (
+            STILL_WATER
+            if asset_name == "still-water-loop.mp3"
+            else studio_dist / "assets" / asset_name
+        )
         if not await asyncio.to_thread(path.is_file):
             raise HTTPException(404, "Studio asset not found")
         return FileResponse(path, media_type=asset_names[asset_name], headers=studio_headers)

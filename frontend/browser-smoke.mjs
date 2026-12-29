@@ -378,6 +378,15 @@ try {
   assert.ok(
     await evaluate("document.querySelector('#M7 .reel-screen video') !== null"),
   );
+  assert.ok(
+    await evaluate(
+      "Boolean(document.querySelector('#M7 audio[src*=still-water-loop]'))",
+    ),
+  );
+  assert.match(
+    await evaluate("document.querySelector('#M7 .music-toggle').textContent"),
+    /Still Water/,
+  );
 
   assert.ok(
     await evaluate("document.querySelectorAll('.badge.done').length===8"),
