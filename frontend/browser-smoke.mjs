@@ -57,24 +57,28 @@ try {
   const pending = new Map();
   const postRequests = new Map();
   const extraHeaders = new Map();
+  const headerReferer = (headers) => {
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === "referer") return value;
+    }
+  };
   let seq = 0;
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.method === "Network.requestWillBeSent" && m.params.request.method === "POST") {
-      // Keep only the test request metadata, not cookies or authorization headers.
+    if (
+      m.method === "Network.requestWillBeSent" &&
+      m.params.request.method === "POST"
+    ) {
+      // Keep only test request metadata, never cookies or authorization.
       const { requestId, request } = m.params;
       postRequests.set(requestId, {
         path: new URL(request.url).pathname,
-        referer: Object.entries(request.headers).find(
-          ([key]) => key.toLowerCase() === "referer",
-        )?.[1],
+        referer: headerReferer(request.headers),
       });
     }
     if (m.method === "Network.requestWillBeSentExtraInfo") {
       const { requestId, headers } = m.params;
-      const referer = Object.entries(headers).find(
-        ([key]) => key.toLowerCase() === "referer",
-      )?.[1];
+      const referer = headerReferer(headers);
       if (referer) extraHeaders.set(requestId, referer);
     }
     if (m.id && pending.has(m.id)) {
@@ -129,10 +133,16 @@ try {
   const verifyPostReferer = async (matchPath) => {
     const referer = await waitFor(() => {
       for (const [id, request] of postRequests) {
-        if (matchPath(request.path)) return extraHeaders.get(id) ?? request.referer;
+        if (matchPath(request.path)) {
+          return extraHeaders.get(id) ?? request.referer;
+        }
       }
     }, 10000);
-    assert.equal(new URL(referer).origin, base, "Easy Auth requires same-origin Referer");
+    assert.equal(
+      new URL(referer).origin,
+      base,
+      "Easy Auth requires same-origin Referer",
+    );
   };
   await evaluate("document.querySelector('.new-episode button').click()");
   await verifyPostReferer((path) => path === "/api/episodes");
@@ -167,7 +177,7 @@ try {
     evaluate("!document.querySelector('#M3 .approval button').disabled"),
   );
   await evaluate("document.querySelector('#M3 .approval button').click()");
-  await verifyPostReferer((path) => /^\/api\/episodes\/[^/]+\/approve$/.test(path));
+  await verifyPostReferer((path) => path.endsWith("/approve"));
   await waitFor(
     () => evaluate("Boolean(document.querySelector('#M7 video'))"),
     600000,
