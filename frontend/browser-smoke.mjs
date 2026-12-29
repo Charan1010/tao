@@ -293,21 +293,17 @@ try {
   );
   // Starting a new draft while the previous completed episode is still displayed
   // must not navigate to that previous episode's M7.
-  const oldEpisode = await evaluate(
-    "document.querySelector('#M7').dataset.episodeId",
-  );
+  const oldId = await evaluate("document.querySelector('#M7').dataset.episodeId");
   await evaluate("document.querySelector('.new-episode button').click()");
-  const newSeed = await waitFor(() =>
-    evaluate(
+  const newId = await waitFor(async () => {
+    const id = await evaluate(
       "document.querySelector('#M0.visible-stage')?.dataset.episodeId || null",
-    ).then((id) => (id && id !== oldEpisode ? id : null)),
-  );
-  assert.notEqual(newSeed, oldEpisode);
-  assert.equal(
-    await evaluate("document.querySelector('.visible-stage').id"),
-    "M0",
-  );
-
+    );
+    return id && id !== oldId ? id : null;
+  });
+  assert.notEqual(newId, oldId);
+  const stage = await evaluate("document.querySelector('.visible-stage').id");
+  assert.equal(stage, "M0");
 } finally {
   ws?.close();
   chrome.kill();
