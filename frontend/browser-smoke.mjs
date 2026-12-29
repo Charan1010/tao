@@ -293,7 +293,9 @@ try {
   );
   // Starting a new draft while the previous completed episode is still displayed
   // must not navigate to that previous episode's M7.
-  const oldId = await evaluate("document.querySelector('#M7').dataset.episodeId");
+  const oldId = await evaluate(
+    "document.querySelector('#M7').dataset.episodeId",
+  );
   await evaluate("document.querySelector('.new-episode button').click()");
   const newId = await waitFor(async () => {
     const id = await evaluate(
