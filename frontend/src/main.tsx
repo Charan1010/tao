@@ -926,6 +926,7 @@ function Research({
         }
         recorded={recorded}
         outputReady={false}
+        objectiveNumber={current ? questions.indexOf(current) + 1 : undefined}
       />
       {!hasScope && unscoped.length > 0 && (
         <p className="fine">
@@ -1461,33 +1462,41 @@ function ServiceRail({
   events,
   stage,
   recorded,
+  replayService,
+  recordedModel,
 }: {
   events: Event[];
   stage: StageId;
   recorded: boolean;
+  replayService: string | null;
+  recordedModel?: string;
 }) {
-  const e = eventsFor(stage, events)
-    .filter((e) => service(e))
-    .at(-1);
-  const current = service(e);
+  const recent = eventsFor(stage, events);
+  const latest = recent.at(-1);
+  const e = recent.filter((e) => service(e)).at(-1);
+  const current = recorded && replayService ? replayService : service(e);
   const active =
-    !!e &&
-    e.kind !== "planner_ready" &&
-    (e.kind !== "model_activity" || e.payload.phase === "started");
-  const model = events
-    .filter(
-      (e) =>
-        service(e) === "GPT" &&
-        e.payload.model &&
-        e.payload.model !== "scripted",
-    )
-    .at(-1)?.payload.model;
+    (recorded && !!replayService) ||
+    (!!e &&
+      latest === e &&
+      e.kind !== "planner_ready" &&
+      (e.kind !== "model_activity" || e.payload.phase === "started"));
+  const model =
+    events
+      .filter(
+        (e) =>
+          service(e) === "GPT" &&
+          e.payload.model &&
+          e.payload.model !== "scripted",
+      )
+      .at(-1)?.payload.model ?? (recorded ? recordedModel : undefined);
   return (
     <div className="service-rail" aria-label="Agent service activity">
       {["GPT", "Viśvarūpa MCP", "Azure Speech", "FLUX", "Remotion"].map(
         (name) => (
           <span
             key={name}
+            data-service={name}
             className={
               "service-chip " +
               (active && current === name
@@ -1496,14 +1505,16 @@ function ServiceRail({
                   ? "returned"
                   : "")
             }
-            title={name === "GPT" ? (model ?? name) : name}
+            title={
+              (name === "GPT" ? (model ?? name) : name) +
+              (recorded ? " · Replay presentation, no new invocation" : "")
+            }
           >
             <i />
             {name === "GPT" && model ? model : name}
           </span>
         ),
       )}
-      {recorded && <small>RECORDED</small>}
     </div>
   );
 }
@@ -1599,12 +1610,14 @@ function ActivityScene({
   recorded,
   outputReady,
   presentationStep,
+  objectiveNumber,
 }: {
   stage: StageId;
   events: Event[];
   recorded: boolean;
   outputReady: boolean;
   presentationStep?: number;
+  objectiveNumber?: number;
 }) {
   const recent = eventsFor(stage, events);
   const last = recent.at(-1);
@@ -1637,14 +1650,26 @@ function ActivityScene({
     detail = `Python script validation · attempt ${last.payload.attempt ?? 1} · ${last.payload.phase === "failed" ? (last.payload.status === "retry" ? "needs correction; retrying" : "requires review") : last.payload.phase === "completed" ? "passed" : "checking schema and verified quotes"}`;
   if (last?.kind === "visual_review")
     detail = `Image ${last.payload.asset_id ?? ""} · ${pretty(last.payload.status).replaceAll("_", " ")}`;
-  if (last?.kind === "source_receipt")
+  if (last?.kind === "source_receipt") {
+    const tool = pretty(last.payload.tool);
+    const action =
+      tool === "get_entity_network"
+        ? "Expanding the entity knowledge graph"
+        : tool === "get_verse"
+          ? "Retrieving a verified verse"
+          : tool === "search_canon"
+            ? "Searching the scripture catalogue"
+            : tool === "lookup_entities"
+              ? "Discovering relevant entities"
+              : `Retrieving ${tool.replaceAll("_", " ")} results`;
     detail = last.payload.error
-      ? `${pretty(last.payload.tool).replaceAll("_", " ")} · no result returned`
-      : last.payload.cached
-        ? `Reusing recorded ${pretty(last.payload.tool).replaceAll("_", " ")} result`
-        : `Retrieved ${pretty(last.payload.tool).replaceAll("_", " ")} result`;
+      ? `${tool.replaceAll("_", " ")} · no result returned`
+      : action;
+  }
   if (last?.kind === "research_question_started")
-    detail = "Starting research on the active objective";
+    detail = objectiveNumber
+      ? `Exploring Research Objective ${objectiveNumber}`
+      : "Starting research on the active objective";
   if (last?.kind === "research_question_completed")
     detail = `Evidence assessment · ${pretty(last.payload.status).replaceAll("_", " ")}`;
   if (last?.kind === "planner_ready") detail = "Research objectives created";
@@ -1725,7 +1750,10 @@ function ActivityScene({
                 : -1
               : -1;
   return (
-    <div className="activity-scene" aria-live="polite">
+    <div
+      className={"activity-scene" + (stage === "M2" ? " research-focus" : "")}
+      aria-live="polite"
+    >
       <div
         className={"agent-orb " + (!outputReady ? "thinking" : "finished")}
         aria-hidden="true"
@@ -1738,7 +1766,11 @@ function ActivityScene({
         <span className="eyebrow">
           {recorded ? "REPLAY · STAGE ACTIVITY" : "CURRENT ACTIVITY"}
         </span>
-        <strong>{title}</strong>
+        <strong>
+          {stage === "M2" && objectiveNumber
+            ? `Researcher agent · Objective ${objectiveNumber}`
+            : title}
+        </strong>
         <div className="activity-credit">
           <ProgressTitle text={detail} />
         </div>
@@ -1769,6 +1801,8 @@ function StagePanel({
   outputReady,
   paused,
   onDone,
+  onService,
+  presentationComplete,
 }: {
   stage: Stage;
   questions: ResearchQuestion[];
@@ -1780,6 +1814,8 @@ function StagePanel({
   outputReady: boolean;
   paused: boolean;
   onDone: () => void;
+  onService: (service: string | null) => void;
+  presentationComplete: boolean;
 }) {
   const meta = STAGES.find((s) => s.id === stage.id)!;
   const local = events.filter((e) => e.stage === stage.id);
@@ -1802,6 +1838,30 @@ function StagePanel({
     )
       onDone();
   }, [active, stage.id, outputReady, recorded, archive.done, onDone]);
+  const last = eventsFor(stage.id, events).at(-1);
+  let replayService: string | null = null;
+  if (recorded && active) {
+    if (["M1", "M3", "M4"].includes(stage.id) && !presentationComplete)
+      replayService = "GPT";
+    else if (stage.id === "M2") {
+      replayService =
+        last?.kind === "research_question_started" ||
+        last?.kind === "research_question_completed"
+          ? "GPT"
+          : service(last);
+    } else if (stage.id === "M5" && archivePlayback) {
+      replayService =
+        archive.step === 1 ? "GPT" : archive.step === 2 ? "Azure Speech" : null;
+    } else if (stage.id === "M6" && !outputReady) {
+      replayService =
+        service(last) ?? (last?.kind === "stage_started" ? "GPT" : null);
+    } else if (stage.id === "M7" && archivePlayback) {
+      replayService = archive.step === 1 ? "Remotion" : null;
+    } else replayService = service(last);
+  }
+  useEffect(() => {
+    if (active) onService(replayService);
+  }, [active, replayService, onService]);
   const defer =
     (active && !outputReady && ["M3", "M4", "M5", "M7"].includes(stage.id)) ||
     (archivePlayback && archive.step < archiveCount - 1);
@@ -2007,6 +2067,19 @@ function App() {
     newEpisode = useRef<string | null>(null);
   const [shownEvents, setShownEvents] = useState(0);
   const [presented, setPresented] = useState<StageId | null>(null);
+  const [headerService, setHeaderService] = useState<{
+    stage: StageId;
+    name: string | null;
+  } | null>(null);
+  const scriptStage = episode?.stages.find((s) => s.id === "M3");
+  const scriptReview = useArtifact(
+    scriptStage && getArt(scriptStage, "review"),
+  );
+  const archivedModel = obj(scriptReview.doc).model;
+  const knownModel =
+    typeof archivedModel === "string" && archivedModel !== "scripted"
+      ? archivedModel
+      : undefined;
   const { questions, hasPlan } = useResearchPlan(episode, events);
   const displayedStages = (episode?.stages ?? []).map((stage) => {
     if (stage.id === "M2" && !hasPlan && stage.status === "running")
@@ -2093,6 +2166,7 @@ function App() {
   }, [id]);
   const goto = (stage: StageId) => {
     setPresented(null);
+    setHeaderService(null);
     setShownEvents(0);
     setActive(stage);
   };
@@ -2533,6 +2607,10 @@ function App() {
                 events={visibleEvents}
                 stage={active}
                 recorded={episode.mode === "demo"}
+                replayService={
+                  headerService?.stage === active ? headerService.name : null
+                }
+                recordedModel={knownModel}
               />
             )}
           </div>
@@ -2561,6 +2639,14 @@ function App() {
                   outputReady={s.id === active ? !!outputReady : true}
                   paused={paused}
                   onDone={() => setPresented(s.id)}
+                  presentationComplete={presented === s.id}
+                  onService={(name) =>
+                    setHeaderService((prev) =>
+                      prev?.stage === s.id && prev.name === name
+                        ? prev
+                        : { stage: s.id, name },
+                    )
+                  }
                 />
               ))
             ) : (

@@ -27,7 +27,7 @@ The recorded Gita walkthrough (four minutes, repeated passes) and owner narratio
 - Use one vocabulary, “Research Objective N”, throughout Planner and Researcher regardless of internal IDs.
 
 ### M2 Researcher
-- Order: top objective progress boxes with active/status state; full active objective; researcher agent's activity for that objective; existing expanding graph and source discoveries (verified verses and registry).
+- Order: top objective progress boxes with active/status state; full active objective; researcher agent's bold cinematic activity headline for that objective (each recorded tool action/assessment changes the title); existing expanding graph and source discoveries (verified verses and registry).
 - Preserve graph animation, actual scoped discovery receipts and evidence indicators. No unrelated decorative illustration.
 - Show actual MCP calls and status; don't imply receipts exist that did not occur. Repeat the hierarchy for each objective, allowing historical unscoped receipts to remain clearly labeled.
 
@@ -54,7 +54,7 @@ The recorded Gita walkthrough (four minutes, repeated passes) and owner narratio
 - Show audio/image assembly → Remotion rendering → final reel. Keep the large video player and sidebar.
 
 ### Shared visual rules
-- Service labels GPT, Viśvarūpa MCP, Azure Speech, FLUX, Remotion must be readable and active service clearly highlighted.
+- Service labels GPT (actual model where recorded/available), Viśvarūpa MCP, Azure Speech, FLUX, Remotion must be readable. Blink the active header indicator in sync with the visible activity below, including paced archived Planner, voice-direction/speech and Remotion steps. Inactive services remain dim. Remove the redundant RECORDED rail label; Replay remains identified in the mode controls.
 - Cinematic progress titles and controlled display timing are presentation-only. Actual model and tool events drive Live; Replay presents original results and recorded workflow in sequence.
 - Fast backend completion must not cut off scene/shot playback. Pause must stop presentation timers. New drafts always start from Seed, isolated from preceding episode state.
 - Keep a single-screen stage wherever feasible; avoid replacing substantive content with decoration. No raw logs or unneeded technical details in the main presentation.

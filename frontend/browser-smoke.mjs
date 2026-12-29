@@ -165,6 +165,12 @@ try {
   );
   await waitFor(() =>
     evaluate(
+      "Boolean(document.querySelector('[data-service=GPT].illuminated'))",
+    ),
+  );
+  assert.ok(await evaluate("!document.querySelector('.service-rail small')"));
+  await waitFor(() =>
+    evaluate(
       "Boolean(document.querySelector('#M1.visible-stage .plan-ready'))",
     ),
   );
