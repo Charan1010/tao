@@ -105,10 +105,7 @@ def resolve_storage(base):
         raise diag.DiagnosticError("unexpected_storage_account")
     doc = diag.read_cli("storage", "account", "show", "-g", ops.RG, "-n", account)
     expected = f"{base}/providers/Microsoft.Storage/storageAccounts/{account}"
-    if (
-        doc.get("id", "").lower() != expected.lower()
-        or doc.get("tags", {}).get("project") != "tao"
-    ):
+    if doc.get("id", "").lower() != expected.lower() or doc.get("tags", {}).get("project") != "tao":
         raise diag.DiagnosticError("unexpected_storage_account")
     return account
 
@@ -119,8 +116,7 @@ def resolve_workspace(base):
     matches = [
         w
         for w in workspaces
-        if w.get("tags", {}).get("project") == "tao"
-        and w.get("id", "").lower().startswith(prefix)
+        if w.get("tags", {}).get("project") == "tao" and w.get("id", "").lower().startswith(prefix)
     ]
     if len(matches) != 1:
         raise diag.DiagnosticError("unexpected_log_workspace")
