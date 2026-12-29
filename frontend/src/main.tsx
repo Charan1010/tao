@@ -1871,7 +1871,8 @@ function ActivityScene({
   let detail = action;
   if (last?.kind === "model_activity") {
     detail = roleText[last.payload.role ?? ""] ?? action;
-    if (last.payload.phase === "failed" && stage !== "M6") detail += " · failed";
+    if (last.payload.phase === "failed" && stage !== "M6")
+      detail += " · failed";
   }
   if (last?.kind === "source_tool_activity")
     detail =
@@ -1888,8 +1889,7 @@ function ActivityScene({
     last?.kind === "visual_asset_preview"
   )
     detail = `${shotLabel ?? last.payload.asset_id ?? "Image"} · Image available`;
-  if (last?.kind === "visual_candidate_review")
-    detail = "GPT visual review";
+  if (last?.kind === "visual_candidate_review") detail = "GPT visual review";
   if (
     last?.kind === "model_activity" &&
     last.payload.role === "visual_reviewer"
