@@ -131,6 +131,12 @@ try {
     ),
   );
   assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
+  assert.match(await evaluate("document.title"), /Sūtradhāra/);
+  assert.match(
+    await evaluate("document.querySelector('.wordmark strong').textContent"),
+    /SŪTRADHĀRA/,
+  );
+
   assert.ok(await evaluate("Boolean(document.querySelector('.record-demo'))"));
   assert.ok(
     await evaluate(
@@ -213,6 +219,15 @@ try {
       "document.querySelectorAll('#M2.visible-stage .graph-node').length>0",
     ),
   );
+  assert.ok(
+    await evaluate(`(() => {
+    const a = document.querySelector('#M2 .verse-discoveries');
+    const b = document.querySelector('#M2 .entity-discoveries');
+    if (!a || !b) return false;
+    return a.getBoundingClientRect().bottom <= b.getBoundingClientRect().top + 1;
+  })()`),
+    "Research evidence and entity cards do not overlap",
+  );
   await screenshot("M2");
   assert.equal(
     await evaluate("document.querySelectorAll('.visible-stage').length"),
@@ -239,6 +254,12 @@ try {
     await evaluate("document.querySelector('#M3 .approval button').disabled"),
     true,
   );
+  assert.equal(
+    await evaluate("Boolean(document.querySelector('#M3 .next-stage-button'))"),
+    false,
+    "No skip before script approval",
+  );
+
   assert.match(
     await evaluate("document.querySelector('#M0 h2').textContent"),
     /Seed/,
@@ -323,6 +344,17 @@ try {
     () => evaluate("Boolean(document.querySelector('#M6.visible-stage img'))"),
     600000,
   );
+  // Moving activity titles must stay wholly inside the production backdrop.
+  const titleInsideActivity = (stage) =>
+    evaluate(`(() => {
+    const panel = document.querySelector('#' + ${JSON.stringify(stage)} + ' .production-focus');
+    const title = panel?.querySelector('.cinema-credit p');
+    if (!panel || !title) return false;
+    const outer = panel.getBoundingClientRect(), inner = title.getBoundingClientRect();
+    return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1 &&
+      inner.left >= outer.left - 1 && inner.right <= outer.right + 1;
+  })()`);
+  await waitFor(() => titleInsideActivity("M6"));
   await screenshot("M6");
   await waitFor(
     () =>
@@ -352,6 +384,15 @@ try {
   assert.ok(
     await evaluate("document.querySelector('#M7 .reel-screen video') !== null"),
   );
+  assert.ok(
+    await evaluate(
+      "Boolean(document.querySelector('#M7 audio[src*=still-water-loop]'))",
+    ),
+  );
+  assert.match(
+    await evaluate("document.querySelector('#M7 .music-toggle').textContent"),
+    /Still Water/,
+  );
 
   assert.ok(
     await evaluate("document.querySelectorAll('.badge.done').length===8"),
@@ -365,6 +406,19 @@ try {
       "!document.querySelector('#M7 video').seeking && document.querySelector('#M7 video').readyState >= 2",
     ),
   );
+  try {
+    await waitFor(() => titleInsideActivity("M7"));
+  } catch (error) {
+    console.log(
+      "M7 activity geometry",
+      await evaluate(`JSON.stringify((() => {
+      const panel = document.querySelector('#M7 .production-focus');
+      const title = panel?.querySelector('.cinema-credit p');
+      return { panel: panel?.getBoundingClientRect().toJSON(), title: title?.getBoundingClientRect().toJSON(), active: document.querySelector('.visible-stage')?.id };
+    })())`),
+    );
+    throw error;
+  }
   await screenshot("M7");
   // Responsive layout: narrow viewport still allows navigating the stage rail.
   await call("Emulation.setDeviceMetricsOverride", {
@@ -391,6 +445,63 @@ try {
   const oldId = await evaluate(
     "document.querySelector('#M7').dataset.episodeId",
   );
+  // Start a saved completed episode from the Replay picker, reusing the exact original.
+  const postCount = [...postRequests.values()].filter(
+    (r) => r.path === "/api/episodes",
+  ).length;
+  await evaluate(`(() => {
+    const picker = document.querySelector('#question');
+    picker.value = 'saved:' + ${JSON.stringify(oldId)};
+    picker.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('.new-episode button').textContent.includes('Start saved Replay')",
+    ),
+  );
+  await evaluate("document.querySelector('.new-episode button').click()");
+  await waitFor(() =>
+    evaluate(
+      `document.querySelector('#M0.visible-stage')?.dataset.episodeId === ${JSON.stringify(oldId)}`,
+    ),
+  );
+  assert.equal(
+    [...postRequests.values()].filter((r) => r.path === "/api/episodes").length,
+    postCount,
+  );
+  assert.match(
+    await evaluate("document.querySelector('.header-right .mode').textContent"),
+    /SAVED REPLAY/,
+  );
+  // Saved Seed is complete, so its presentation may be skipped explicitly.
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M0.visible-stage .next-stage-button'))",
+    ),
+  );
+  await evaluate(
+    "document.querySelector('#M0.visible-stage .next-stage-button').click()",
+  );
+  await waitFor(() =>
+    evaluate("Boolean(document.querySelector('#M1.visible-stage'))"),
+  );
+  assert.equal(
+    [...postRequests.values()].filter((r) => r.path === "/api/episodes").length,
+    postCount,
+  );
+
+  // A new built-in draft still reserves a new episode, never stale completed progress.
+  await evaluate(`(() => {
+    const picker = document.querySelector('#question');
+    picker.value = picker.querySelector('optgroup:first-child option').value;
+    picker.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('.new-episode button').textContent.includes('Start draft')",
+    ),
+  );
+
   await evaluate("document.querySelector('.new-episode button').click()");
   const newId = await waitFor(async () => {
     const id = await evaluate(

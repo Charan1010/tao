@@ -26,6 +26,7 @@ EventKind = Literal[
     "validation_activity",
     "visual_review",
     "visual_candidate_review",
+    "music_mix",
 ]
 MAX_EVENTS = 2000
 MAX_EVENT_BYTES = 24_000

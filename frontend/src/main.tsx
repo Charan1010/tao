@@ -562,9 +562,11 @@ function Script({
   active,
   paused,
   onDone,
+  savedReplay,
 }: {
   stage: Stage;
   episode: Episode;
+  savedReplay: boolean;
   onApprove: () => void;
   busy: boolean;
   active: boolean;
@@ -668,7 +670,11 @@ function Script({
         <summary>Read complete script · {beats.length} scenes</summary>
         {beats.map(renderBeat)}
       </details>
-      {episode.approval && a?.sha256 === episode.approval.script_sha256 ? (
+      {savedReplay ? (
+        <p className="approved">
+          ✓ Original script approved · saved Replay only, no paid production.
+        </p>
+      ) : episode.approval && a?.sha256 === episode.approval.script_sha256 ? (
         <div className="approval">
           <div className="eyebrow">HUMAN APPROVAL GATE</div>
           <p>
@@ -966,63 +972,75 @@ function Research({
       <div className="research-grid">
         <Graph key={selected ?? "all"} events={visibleResults} />
         <div className="research-index">
-          <div className="eyebrow">SOURCE DISCOVERIES</div>
-          <h3>
-            Verified verses <small>{verses.length}</small>
-          </h3>
-          {verses.length ? (
-            <ul>
-              {verses.slice(-3).map((v) => {
-                const preview = visibleResults
-                  .filter(
-                    (e) => e.payload.locus === v.id && e.payload.verse_preview,
-                  )
-                  .at(-1)?.payload.verse_preview;
-                return (
-                  <li key={v.id}>
-                    <strong>{v.label}</strong>
-                    {v.label !== v.id && <small>{v.id}</small>}
-                    {preview && (
-                      <>
-                        <p
-                          className={
-                            preview.language === "sa"
-                              ? "retrieved-sanskrit"
-                              : ""
-                          }
-                        >
-                          {preview.text}
-                        </p>
-                        {preview.attribution && (
-                          <small>
-                            {preview.attribution}
-                            {preview.licence && " · " + preview.licence}
-                          </small>
-                        )}
-                      </>
-                    )}
+          <section
+            className="research-section verse-discoveries"
+            aria-label="Verified verses"
+          >
+            <div className="eyebrow">SOURCE DISCOVERIES</div>
+            <h3>
+              Verified verses <small>{verses.length}</small>
+            </h3>
+            {verses.length ? (
+              <ul>
+                {[...verses].reverse().map((v) => {
+                  const preview = visibleResults
+                    .filter(
+                      (e) =>
+                        e.payload.locus === v.id && e.payload.verse_preview,
+                    )
+                    .at(-1)?.payload.verse_preview;
+                  return (
+                    <li key={v.id}>
+                      <strong>{v.label}</strong>
+                      {v.label !== v.id && <small>{v.id}</small>}
+                      {preview && (
+                        <>
+                          <p
+                            className={
+                              preview.language === "sa"
+                                ? "retrieved-sanskrit"
+                                : ""
+                            }
+                          >
+                            {preview.text}
+                          </p>
+                          {preview.attribution && (
+                            <small>
+                              {preview.attribution}
+                              {preview.licence && " · " + preview.licence}
+                            </small>
+                          )}
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="muted">No verses returned yet.</p>
+            )}
+          </section>
+          <section
+            className="research-section entity-discoveries"
+            aria-label="Research index"
+          >
+            <div className="eyebrow">DISCOVERED ENTITIES</div>
+            <h3>
+              Research index <small>{entities.length}</small>
+            </h3>
+            {entities.length ? (
+              <ul>
+                {[...entities].reverse().map((entity) => (
+                  <li key={entity.id}>
+                    <strong>{entity.label}</strong>
+                    <small>{entity.kind}</small>
                   </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="muted">No verses returned yet.</p>
-          )}
-          <h3>
-            Research index <small>{entities.length}</small>
-          </h3>
-          {entities.length ? (
-            <ul>
-              {entities.slice(-5).map((entity) => (
-                <li key={entity.id}>
-                  <strong>{entity.label}</strong>
-                  <small>{entity.kind}</small>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">Entities appear as the graph expands.</p>
-          )}
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">Entities appear as the graph expands.</p>
+            )}
+          </section>
         </div>
       </div>
       {Boolean(doc) && completions.length >= questions.length && (
@@ -1457,35 +1475,168 @@ function Images({
     </>
   );
 }
-function Final({ stage, episode }: { stage: Stage; episode: Episode }) {
-  const video = getArt(stage, "video");
+function Final({
+  stage,
+  episode,
+  savedReplay,
+  active,
+}: {
+  stage: Stage;
+  episode: Episode;
+  savedReplay: boolean;
+  active: boolean;
+}) {
+  const mixed = getArt(stage, "music_video");
+  const video = mixed ?? getArt(stage, "video");
+  const player = useRef<HTMLVideoElement | null>(null);
+  const bed = useRef<HTMLAudioElement | null>(null);
+  const [musicOn, setMusicOn] = useState(true);
+  const [musicBlocked, setMusicBlocked] = useState(false);
+  const previewMusic = Boolean(video && !mixed);
+  const syncBed = (seek = false) => {
+    const v = player.current,
+      a = bed.current;
+    if (!a || !v) return;
+    if (
+      !previewMusic ||
+      !active ||
+      !musicOn ||
+      v.paused ||
+      v.ended ||
+      v.muted
+    ) {
+      a.pause();
+      return;
+    }
+    const d = v.duration;
+    const fade = Number.isFinite(d) && d > 0 ? Math.min(1.5, d / 4) : 1.5;
+    const fadeGain = Math.max(
+      0,
+      Math.min(
+        1,
+        v.currentTime / fade,
+        Number.isFinite(d) ? (d - v.currentTime) / fade : 1,
+      ),
+    );
+    a.volume = 0.17 * v.volume * fadeGain;
+    a.playbackRate = v.playbackRate;
+    if (Number.isFinite(a.duration) && a.duration > 0) {
+      const pos = v.currentTime % a.duration;
+      const difference = Math.abs(a.currentTime - pos);
+      if (seek || Math.min(difference, Math.abs(a.duration - difference)) > 0.4)
+        a.currentTime = pos;
+    }
+    if (a.paused && (!musicBlocked || seek)) {
+      void a
+        .play()
+        .then(() => setMusicBlocked(false))
+        .catch(() => setMusicBlocked(true));
+    }
+  };
+  useEffect(() => {
+    if (!active) {
+      player.current?.pause();
+      bed.current?.pause();
+    }
+  }, [active]);
+  useEffect(() => {
+    setMusicBlocked(false);
+  }, [video?.sha256]);
+  useEffect(() => {
+    if (!musicOn) bed.current?.pause();
+    else syncBed(true);
+  }, [musicOn]);
   const { doc } = useArtifact(getArt(stage, "render_report"));
   const report = obj(doc);
   return video ? (
     <div className="final">
       <div className="reel-screen">
-        <video controls playsInline preload="metadata" src={video.url} />
+        <video
+          ref={player}
+          controls
+          playsInline
+          preload="metadata"
+          src={video.url}
+          onPlay={() => syncBed(true)}
+          onPause={() => bed.current?.pause()}
+          onEnded={() => bed.current?.pause()}
+          onSeeking={() => syncBed(true)}
+          onSeeked={() => syncBed(true)}
+          onTimeUpdate={() => syncBed()}
+          onVolumeChange={() => syncBed()}
+          onRateChange={() => syncBed()}
+        />
+        {previewMusic && (
+          <audio
+            ref={bed}
+            preload="auto"
+            loop
+            src="/studio-assets/still-water-loop.mp3"
+            onLoadedMetadata={() => syncBed(true)}
+          />
+        )}
       </div>
       <div className="final-meta">
         <span className="eyebrow">
           PRIVATE REVIEW ·{" "}
-          {episode.mode === "demo" ? "RECORDED DEMO" : "LIVE GENERATION"}
+          {savedReplay
+            ? "SAVED REPLAY"
+            : episode.mode === "demo"
+              ? "RECORDED DEMO"
+              : "LIVE GENERATION"}
         </span>
         <h3>From question to film.</h3>
         <p>
           {secs(report.duration_seconds)} · {pretty(report.frames)} rendered
           frames
         </p>
+        {previewMusic && (
+          <button
+            type="button"
+            className="secondary music-toggle"
+            aria-pressed={musicOn}
+            onClick={() => {
+              if (musicBlocked) {
+                setMusicBlocked(false);
+                syncBed(true);
+              } else setMusicOn((on) => !on);
+            }}
+          >
+            {musicBlocked
+              ? "Enable background music"
+              : musicOn
+                ? "Still Water · on"
+                : "Still Water · off"}
+          </button>
+        )}
         <a className="secondary" href={video.url} download>
-          Download reel ↓
+          {previewMusic
+            ? "Download original reel ↓"
+            : "Download reel with music ↓"}
         </a>
+        {previewMusic && (
+          <p className="fine">
+            Saved reel preview includes the quiet music bed; the original
+            download is unchanged.
+          </p>
+        )}
+        {mixed && (
+          <p className="fine">
+            Still Water mixed under narration; original picture and
+            narration-only reel preserved.
+          </p>
+        )}
         <p className="fine">
           Publication blocked until review.{" "}
-          {episode.mode === "demo"
-            ? stage.warnings.some((w) => w.includes("Original recorded review"))
-              ? "Original recorded reel · no new inference or rendering."
-              : "Demo film contains synthetic media."
-            : ""}
+          {savedReplay
+            ? "Original completed reel · no new inference or rendering."
+            : episode.mode === "demo"
+              ? stage.warnings.some((w) =>
+                  w.includes("Original recorded review"),
+                )
+                ? "Original recorded reel · no new inference or rendering."
+                : "Demo film contains synthetic media."
+              : ""}
         </p>
       </div>
     </div>
@@ -1810,6 +1961,14 @@ function ActivityScene({
   }
   if (last?.kind === "speech_generated")
     detail = "Measured narration is available";
+  if (last?.kind === "music_mix")
+    detail =
+      last.payload.phase === "started"
+        ? "Mixing Still Water under the narration"
+        : last.payload.phase === "failed"
+          ? "Original reel ready; music playback available separately"
+          : "Still Water mixed · original picture preserved";
+
   if (outputReady && stage !== "M2") {
     const ready: Partial<Record<StageId, string>> = {
       M3: "Script prepared · revealing its scenes",
@@ -1944,6 +2103,9 @@ function StagePanel({
   onDone,
   onService,
   presentationComplete,
+  savedReplay,
+  onNext,
+  nextName,
 }: {
   stage: Stage;
   questions: ResearchQuestion[];
@@ -1957,10 +2119,13 @@ function StagePanel({
   onDone: () => void;
   onService: (service: string | null) => void;
   presentationComplete: boolean;
+  savedReplay: boolean;
+  onNext?: () => void;
+  nextName?: string;
 }) {
   const meta = STAGES.find((s) => s.id === stage.id)!;
   const local = events.filter((e) => e.stage === stage.id);
-  const recorded = episode.mode === "demo";
+  const recorded = episode.mode === "demo" || savedReplay;
   const archiveCount = stage.id === "M5" ? 4 : stage.id === "M7" ? 3 : 0;
   const archivePlayback = active && recorded && outputReady && archiveCount > 0;
   const archive = useSequence(
@@ -2045,7 +2210,20 @@ function StagePanel({
           <Glyph id={stage.id} />
           <span>{stage.id} / 07</span>
         </div>
-        <Badge status={stage.status} />
+        <div className="stage-actions">
+          <Badge status={stage.status} />
+          {active && onNext && nextName && (
+            <button
+              type="button"
+              className="next-stage-button"
+              aria-label={`Next stage: ${nextName}`}
+              title={`Output ready. Skip the remaining presentation and go to ${nextName}.`}
+              onClick={onNext}
+            >
+              Next <span aria-hidden="true">→</span>
+            </button>
+          )}
+        </div>
       </div>
       <h2>{meta.name}</h2>
       <p className="stage-description">{meta.description}</p>
@@ -2096,6 +2274,7 @@ function StagePanel({
             active={active}
             paused={paused}
             onDone={onDone}
+            savedReplay={savedReplay}
           />
         ) : stage.id === "M4" ? (
           <Storyboard
@@ -2114,7 +2293,12 @@ function StagePanel({
             revealing={active && !outputReady}
           />
         ) : (
-          <Final stage={shownStage} episode={episode} />
+          <Final
+            stage={shownStage}
+            episode={episode}
+            savedReplay={savedReplay}
+            active={active}
+          />
         )}
       </div>
     </section>
@@ -2317,6 +2501,19 @@ function App() {
     [scale, setScale] = useState(0.5),
     [paid, setPaid] = useState(false),
     [mode, setMode] = useState<"demo" | "live">("demo");
+  const [savedReplayId, setSavedReplayId] = useState<string | null>(null);
+  const [playbackVersion, setPlaybackVersion] = useState(0);
+  const savedSources = list.filter(
+    (row) => row.status === "complete" && row.next_stage === null,
+  );
+  const selectedSaved =
+    mode === "demo"
+      ? savedSources.find((row) => question === "saved:" + row.episode_id)
+      : undefined;
+  const replayingSaved =
+    !!episode &&
+    episode.status === "complete" &&
+    savedReplayId === episode.episode_id;
   const cursor = useRef(0),
     createKey = useRef<string | null>(null),
     requestFingerprint = useRef(""),
@@ -2432,6 +2629,16 @@ function App() {
       ? queuedEvents.slice(0, shownEvents)
       : queuedEvents;
   const activeStage = displayedStages.find((s) => s.id === active);
+  const nextStage =
+    STAGES[STAGES.findIndex((stage) => stage.id === active) + 1];
+  // Backend completion is separate from presentation completion. A skip is
+  // never offered while the output is pending, or before exact script approval.
+  const canAdvance =
+    !!episode &&
+    episode.episode_id === id &&
+    !!nextStage &&
+    activeStage?.status === "complete" &&
+    (active !== "M3" || episode.approved);
   const outputReady =
     (!follow ||
       newEpisode.current !== episode?.episode_id ||
@@ -2522,6 +2729,28 @@ function App() {
   async function create(e: React.FormEvent) {
     e.preventDefault();
     if (!config || busy) return;
+    if (mode === "demo" && question.startsWith("saved:")) {
+      if (!selectedSaved) {
+        setError(
+          "That saved episode is no longer complete or available. Choose another Replay.",
+        );
+        return;
+      }
+      setError("");
+      newEpisode.current = selectedSaved.episode_id;
+      setSavedReplayId(selectedSaved.episode_id);
+      setPlaybackVersion((n) => n + 1);
+      if (selectedSaved.episode_id !== id) {
+        setEpisode(null);
+        setEvents([]);
+        setId(selectedSaved.episode_id);
+      }
+      goto("M0");
+      setPaused(false);
+      setFollow(true);
+      return; // only GETs to the existing owner-owned episode; never launch or pay for a job
+    }
+    setSavedReplayId(null);
     setBusy(true);
     setError("");
     const body = {
@@ -2566,7 +2795,7 @@ function App() {
     }
   }
   async function approve() {
-    if (!episode?.approval || busy) return;
+    if (!episode?.approval || busy || replayingSaved) return;
     setBusy(true);
     try {
       await api(`/api/episodes/${episode.episode_id}/approve`, {
@@ -2595,16 +2824,18 @@ function App() {
             T
           </span>
           <div>
-            <strong>TAO</strong>
+            <strong>TAO · SŪTRADHĀRA</strong>
             <small>SEED TO REEL</small>
           </div>
         </div>
         <div className="header-right">
           <span className="mode">
             {config
-              ? mode === "live"
-                ? "PRIVATE LIVE STUDIO"
-                : "RECORDED DEMO · NO PAID CALLS"
+              ? replayingSaved
+                ? "SAVED REPLAY · NO PAID CALLS"
+                : mode === "live"
+                  ? "PRIVATE LIVE STUDIO"
+                  : "RECORDED DEMO · NO PAID CALLS"
               : "CONNECTING"}
           </span>
           <Recorder onError={setError} />
@@ -2717,9 +2948,26 @@ function App() {
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
               >
-                {config.demo_questions.map((q) => (
-                  <option key={q}>{q}</option>
-                ))}
+                <optgroup label="Original recorded examples">
+                  {config.demo_questions.map((q) => (
+                    <option key={q}>{q}</option>
+                  ))}
+                </optgroup>
+                {savedSources.length > 0 && (
+                  <optgroup label="Your completed episodes">
+                    {savedSources.map((row) => (
+                      <option
+                        key={row.episode_id}
+                        value={"saved:" + row.episode_id}
+                      >
+                        {row.question} ·{" "}
+                        {row.mode === "live"
+                          ? "saved live run"
+                          : "saved Replay"}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             ) : (
               <textarea
@@ -2732,7 +2980,12 @@ function App() {
                 required
               />
             )}
-            {mode === "demo" && config?.recorded_samples?.[question] ? (
+            {selectedSaved ? (
+              <p className="fine">
+                Original completed episode · existing script, media and events ·
+                no new jobs or paid calls.
+              </p>
+            ) : mode === "demo" && config?.recorded_samples?.[question] ? (
               <p className="fine">
                 Original recorded review · {config.recorded_samples[question]}s
                 · Atmospheric · no new model calls
@@ -2799,7 +3052,11 @@ function App() {
                 (mode === "live" && !paid)
               }
             >
-              {busy ? "Working…" : "Start draft →"}
+              {busy
+                ? "Working…"
+                : selectedSaved
+                  ? "Start saved Replay →"
+                  : "Start draft →"}
             </button>
           </form>
           {activeStage && (
@@ -2820,6 +3077,7 @@ function App() {
                 className={s.episode_id === id ? "selected" : ""}
                 key={s.episode_id}
                 onClick={() => {
+                  setSavedReplayId(null);
                   setId(s.episode_id);
                   setFollow(true);
                 }}
@@ -2854,6 +3112,9 @@ function App() {
                 className="playback-control"
                 onClick={() => {
                   newEpisode.current = episode.episode_id;
+                  if (episode.status === "complete")
+                    setSavedReplayId(episode.episode_id);
+                  setPlaybackVersion((n) => n + 1);
                   goto("M0");
                   setFollow(true);
                   setPaused(false);
@@ -2866,7 +3127,7 @@ function App() {
               <ServiceRail
                 events={visibleEvents}
                 stage={active}
-                recorded={episode.mode === "demo"}
+                recorded={episode.mode === "demo" || replayingSaved}
                 replayService={
                   headerService?.stage === active ? headerService.name : null
                 }
@@ -2888,7 +3149,7 @@ function App() {
             {episode && episode.episode_id === id ? (
               displayedStages.map((s) => (
                 <StagePanel
-                  key={episode.episode_id + s.id}
+                  key={episode.episode_id + s.id + playbackVersion}
                   stage={s}
                   questions={questions}
                   episode={episode}
@@ -2900,6 +3161,18 @@ function App() {
                   paused={paused}
                   onDone={() => setPresented(s.id)}
                   presentationComplete={presented === s.id}
+                  savedReplay={replayingSaved}
+                  nextName={
+                    s.id === active && canAdvance ? nextStage?.name : undefined
+                  }
+                  onNext={
+                    s.id === active && canAdvance
+                      ? () => {
+                          newEpisode.current = episode.episode_id;
+                          goto(nextStage.id);
+                        }
+                      : undefined
+                  }
                   onService={(name) =>
                     setHeaderService((prev) =>
                       prev?.stage === s.id && prev.name === name

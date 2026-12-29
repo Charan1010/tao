@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from backend.providers.llm_factory import build_language_model
 from backend.storage.workflow_state import StateConflict
 from backend.workflows.boundary import StageBoundary, guarded_model
 from backend.workflows.contracts import BlobPointer, EpisodeState, Stage
+from backend.workflows.music import mix_still_water
 
 _RENDER_ENTRY = Path(__file__).resolve().parents[2] / "renderer" / "remotion" / "render.mjs"
 
@@ -263,6 +265,30 @@ async def run_video_stage(work: StageBoundary, runtime: VideoRuntime) -> Episode
                 failure_reason="render_or_verification_failed",
             )
 
+        # Preserve the strict narration-only verification; a music mix is a
+        # separate derived artifact and never overwrites that verified master.
+        music_warnings = []
+        mixed = False
+        if not demo:
+            await work.event(Stage.M7, "music_mix", {"phase": "started", "track": "Still Water"})
+            try:
+                music_report = await asyncio.to_thread(
+                    mix_still_water, out / "review.mp4", out / "review_with_music.mp4"
+                )
+                await asyncio.to_thread(
+                    (out / "music_report.json").write_text,
+                    json.dumps(music_report, indent=2),
+                    encoding="utf-8",
+                )
+                mixed = True
+                await work.event(
+                    Stage.M7, "music_mix", {"phase": "completed", "track": "Still Water"}
+                )
+            except (ValueError, OSError, subprocess.SubprocessError, KeyError, StopIteration):
+                # Do not throw away a correctly rendered reel or retry paid stages
+                # because an optional local post-processing mix failed.
+                music_warnings.append("background_music_mix_failed")
+                await work.event(Stage.M7, "music_mix", {"phase": "failed", "track": "Still Water"})
         # Only a successfully verified preview reaches this point.
         files = {
             "video": ("review.mp4", "video/mp4"),
@@ -272,6 +298,9 @@ async def run_video_stage(work: StageBoundary, runtime: VideoRuntime) -> Episode
             "editor_report": ("editor_report.json", "application/json"),
             "renderer_log": ("renderer.log", "text/plain"),
         }
+        if mixed:
+            files["music_video"] = ("review_with_music.mp4", "video/mp4")
+            files["music_report"] = ("music_report.json", "application/json")
         for role, (name, media_type) in files.items():
             file = out / name
             if not file.is_file():
@@ -292,5 +321,7 @@ async def run_video_stage(work: StageBoundary, runtime: VideoRuntime) -> Episode
         return await work.publish(
             Stage.M7,
             outputs,
-            warnings=["private_review_required"] + (["synthetic_demo"] if demo else []),
+            warnings=["private_review_required"]
+            + (["synthetic_demo"] if demo else [])
+            + music_warnings,
         )

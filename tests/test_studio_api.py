@@ -274,6 +274,10 @@ def test_studio_shell_same_origin_and_fixed_assets(tmp_path):
             assert "frame-ancestors 'none'" in root.headers["content-security-policy"]
             assert 'src="/studio-assets/studio.js"' in root.text
             assert client.get("/studio-assets/studio.js").status_code == 200
+        soundtrack = client.get("/studio-assets/still-water-loop.mp3")
+        assert soundtrack.status_code == 200
+        assert soundtrack.headers["content-type"].startswith("audio/mpeg")
+        assert len(soundtrack.content) > 1000
         assert client.get("/studio-assets/package.json").status_code == 404
     with TestClient(app, client=("192.0.2.1", 50000)) as client:
         assert client.get("/").status_code == 403
