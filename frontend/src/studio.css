@@ -2485,3 +2485,101 @@ audio {
 .candidate-generating .shot-pending strong {
   color: #b9dcff;
 }
+
+/* Keep the moving activity headline and its process rail inside the same
+   production card. A grid avoids wrapping the process rail underneath and
+   shifting it by an independent flex padding offset. */
+.cinematic-stage .activity-scene.production-focus {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  gap: 8px 13px;
+  align-items: start;
+  padding: 13px 16px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.production-focus .agent-orb {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+}
+.production-focus > div:nth-child(2) {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+.production-focus .activity-credit .cinema-credit {
+  padding: 4px 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.production-focus .activity-credit .cinema-credit p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  animation-name: production-credit-rise;
+}
+.production-focus .component-flow {
+  grid-column: 2;
+  grid-row: 2;
+  padding: 0;
+  min-width: 0;
+  max-width: 100%;
+  align-self: start;
+}
+@keyframes production-credit-rise {
+  0% {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  25%,
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@media (max-width: 550px) {
+  .cinematic-stage .activity-scene.production-focus {
+    grid-template-columns: 30px minmax(0, 1fr);
+    padding: 9px 10px;
+  }
+  .production-focus .agent-orb {
+    width: 30px;
+    height: 30px;
+  }
+  .production-focus .component-flow {
+    grid-column: 1 / -1;
+  }
+}
+
+.stage-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+}
+.next-stage-button {
+  border: 1px solid #80a8d5;
+  border-radius: 8px;
+  background: #263e60;
+  color: #e8f1ff;
+  padding: 8px 13px;
+  font-size: 14px;
+  font-weight: 680;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  animation: reveal-stage 0.5s both;
+}
+.next-stage-button span {
+  font-size: 20px;
+  line-height: 1;
+}
+.next-stage-button:hover,
+.next-stage-button:focus-visible {
+  background: #39587d;
+  outline: 2px solid #99bde8;
+  outline-offset: 1px;
+}

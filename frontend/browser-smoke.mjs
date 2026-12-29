@@ -239,6 +239,12 @@ try {
     await evaluate("document.querySelector('#M3 .approval button').disabled"),
     true,
   );
+  assert.equal(
+    await evaluate("Boolean(document.querySelector('#M3 .next-stage-button'))"),
+    false,
+    "No skip before script approval",
+  );
+
   assert.match(
     await evaluate("document.querySelector('#M0 h2').textContent"),
     /Seed/,
@@ -323,6 +329,17 @@ try {
     () => evaluate("Boolean(document.querySelector('#M6.visible-stage img'))"),
     600000,
   );
+  // Moving activity titles must stay wholly inside the production backdrop.
+  const titleInsideActivity = (stage) =>
+    evaluate(`(() => {
+    const panel = document.querySelector('#' + ${JSON.stringify(stage)} + ' .production-focus');
+    const title = panel?.querySelector('.cinema-credit p');
+    if (!panel || !title) return false;
+    const outer = panel.getBoundingClientRect(), inner = title.getBoundingClientRect();
+    return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1 &&
+      inner.left >= outer.left - 1 && inner.right <= outer.right + 1;
+  })()`);
+  await waitFor(() => titleInsideActivity("M6"));
   await screenshot("M6");
   await waitFor(
     () =>
@@ -365,6 +382,7 @@ try {
       "!document.querySelector('#M7 video').seeking && document.querySelector('#M7 video').readyState >= 2",
     ),
   );
+  await waitFor(() => titleInsideActivity("M7"));
   await screenshot("M7");
   // Responsive layout: narrow viewport still allows navigating the stage rail.
   await call("Emulation.setDeviceMetricsOverride", {
@@ -419,6 +437,23 @@ try {
     await evaluate("document.querySelector('.header-right .mode').textContent"),
     /SAVED REPLAY/,
   );
+  // Saved Seed is complete, so its presentation may be skipped explicitly.
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M0.visible-stage .next-stage-button'))",
+    ),
+  );
+  await evaluate(
+    "document.querySelector('#M0.visible-stage .next-stage-button').click()",
+  );
+  await waitFor(() =>
+    evaluate("Boolean(document.querySelector('#M1.visible-stage'))"),
+  );
+  assert.equal(
+    [...postRequests.values()].filter((r) => r.path === "/api/episodes").length,
+    postCount,
+  );
+
   // A new built-in draft still reserves a new episode, never stale completed progress.
   await evaluate(`(() => {
     const picker = document.querySelector('#question');

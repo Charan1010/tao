@@ -1967,6 +1967,8 @@ function StagePanel({
   onService,
   presentationComplete,
   savedReplay,
+  onNext,
+  nextName,
 }: {
   stage: Stage;
   questions: ResearchQuestion[];
@@ -1981,6 +1983,8 @@ function StagePanel({
   onService: (service: string | null) => void;
   presentationComplete: boolean;
   savedReplay: boolean;
+  onNext?: () => void;
+  nextName?: string;
 }) {
   const meta = STAGES.find((s) => s.id === stage.id)!;
   const local = events.filter((e) => e.stage === stage.id);
@@ -2069,7 +2073,20 @@ function StagePanel({
           <Glyph id={stage.id} />
           <span>{stage.id} / 07</span>
         </div>
-        <Badge status={stage.status} />
+        <div className="stage-actions">
+          <Badge status={stage.status} />
+          {active && onNext && nextName && (
+            <button
+              type="button"
+              className="next-stage-button"
+              aria-label={`Next stage: ${nextName}`}
+              title={`Output ready. Skip the remaining presentation and go to ${nextName}.`}
+              onClick={onNext}
+            >
+              Next <span aria-hidden="true">→</span>
+            </button>
+          )}
+        </div>
       </div>
       <h2>{meta.name}</h2>
       <p className="stage-description">{meta.description}</p>
@@ -2474,6 +2491,16 @@ function App() {
       ? queuedEvents.slice(0, shownEvents)
       : queuedEvents;
   const activeStage = displayedStages.find((s) => s.id === active);
+  const nextStage =
+    STAGES[STAGES.findIndex((stage) => stage.id === active) + 1];
+  // Backend completion is separate from presentation completion. A skip is
+  // never offered while the output is pending, or before exact script approval.
+  const canAdvance =
+    !!episode &&
+    episode.episode_id === id &&
+    !!nextStage &&
+    activeStage?.status === "complete" &&
+    (active !== "M3" || episode.approved);
   const outputReady =
     (!follow ||
       newEpisode.current !== episode?.episode_id ||
@@ -2997,6 +3024,17 @@ function App() {
                   onDone={() => setPresented(s.id)}
                   presentationComplete={presented === s.id}
                   savedReplay={replayingSaved}
+                  nextName={
+                    s.id === active && canAdvance ? nextStage?.name : undefined
+                  }
+                  onNext={
+                    s.id === active && canAdvance
+                      ? () => {
+                          newEpisode.current = episode.episode_id;
+                          goto(nextStage.id);
+                        }
+                      : undefined
+                  }
                   onService={(name) =>
                     setHeaderService((prev) =>
                       prev?.stage === s.id && prev.name === name
