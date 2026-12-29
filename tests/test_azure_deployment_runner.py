@@ -219,3 +219,64 @@ def test_job_dispatch_assignments_required_before_enable(monkeypatch):
     missing = True
     with pytest.raises(SystemExit):
         deploy.assert_job_dispatch_roles(subscription, rg, boot, params)
+
+
+@pytest.mark.parametrize("location", ["Central India", "centralindia", "central india"])
+def test_bootstrap_outputs_accepts_azure_display_region(monkeypatch, location):
+    monkeypatch.setenv("TAO_LOCATION", "centralindia")
+    monkeypatch.setenv("TAO_VAULT_NAME", "tao-vault")
+    outputs = {
+        "identityNames": {
+            "api": "tao-api-mi",
+            "draft": "tao-draft-mi",
+            "produce": "tao-produce-mi",
+        },
+        "environmentLocation": location,
+        "registryLoginServer": "taoacr.azurecr.io",
+        "vaultUri": "https://tao-vault.vault.azure.net/",
+    }
+
+    def az(*args, **kwargs):
+        assert args[:3] == ("deployment", "group", "show")
+        return {key: {"value": value} for key, value in outputs.items()}
+
+    monkeypatch.setattr(deploy, "az", az)
+    assert deploy.bootstrap_outputs("tao-rg", "tao")["environmentLocation"] == "centralindia"
+    outputs["environmentLocation"] = "South India"
+    with pytest.raises(ValueError, match="Bootstrap location differs"):
+        deploy.bootstrap_outputs("tao-rg", "tao")
+
+
+@pytest.mark.parametrize("actual", ["central-india", "Central India!", "", None, "East US"])
+def test_reviewed_location_rejects_invalid_or_different_regions(actual):
+    assert not deploy.reviewed_location(actual, "centralindia")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://tao-model.services.ai.azure.com",
+        "https://tao-model.services.ai.azure.com/providers/blackforestlabs/v1/flux-2-pro",
+        "https://tao-model.services.ai.azure.com/providers/blackforestlabs/v1/flux-2-pro?api-version=preview",
+    ],
+)
+def test_flux_url_accepts_provider_endpoint_without_relaxing_other_checks(endpoint):
+    assert deploy.flux_url(endpoint) == endpoint
+    if "?" in endpoint:
+        with pytest.raises(ValueError):
+            deploy.https_url(endpoint, suffixes=(".azure.com",))
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://tao-model.services.ai.azure.com/?key=abc",
+        "https://tao-model.services.ai.azure.com/?api-version=preview&key=abc",
+        "https://tao-model.services.ai.azure.com/providers/other?api-version=preview",
+        "https://untrusted.azure.com/providers/blackforestlabs/v1/flux-2-pro?api-version=preview",
+        "https://name:password@tao-model.services.ai.azure.com",
+    ],
+)
+def test_flux_url_rejects_unapproved_path_host_or_query(endpoint):
+    with pytest.raises(ValueError):
+        deploy.flux_url(endpoint)

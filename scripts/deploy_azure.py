@@ -61,20 +61,55 @@ def name_value(value: str) -> str:
     return value
 
 
-def https_url(value: str, *, suffixes: tuple[str, ...] | None = None) -> str:
+def https_url(
+    value: str,
+    *,
+    suffixes: tuple[str, ...] | None = None,
+    allowed_queries: tuple[str, ...] = ("",),
+) -> str:
     parsed = urlsplit(value)
     if (
         parsed.scheme != "https"
         or not parsed.hostname
         or parsed.username
         or parsed.password
-        or parsed.query
+        or parsed.query not in allowed_queries
         or parsed.fragment
         or parsed.port not in (None, 443)
         or (suffixes is not None and not parsed.hostname.endswith(suffixes))
     ):
         raise ValueError("Expected a reviewed HTTPS service endpoint")
     return value
+
+
+def flux_url(value: str) -> str:
+    # Match the provider's accepted Azure hosts, path and fixed preview version.
+    # Other service URLs retain the no-query policy.
+    https_url(
+        value,
+        suffixes=(
+            ".api.cognitive.microsoft.com",
+            ".cognitiveservices.azure.com",
+            ".services.ai.azure.com",
+        ),
+        allowed_queries=("", "api-version=preview"),
+    )
+    if urlsplit(value).path.rstrip("/") not in (
+        "",
+        "/providers/blackforestlabs/v1/flux-2-pro",
+    ):
+        raise ValueError("Expected a reviewed FLUX.2-pro endpoint")
+    return value
+
+
+def reviewed_location(actual: str, expected: str) -> bool:
+    # ARM may return a display name such as Central India rather than centralindia.
+    return (
+        isinstance(actual, str)
+        and re.fullmatch(r"[a-z0-9]+", expected) is not None
+        and re.fullmatch(r"[A-Za-z0-9 ]+", actual) is not None
+        and actual.lower().replace(" ", "") == expected
+    )
 
 
 def run(*args: str, capture: bool = True) -> str:
@@ -149,7 +184,7 @@ def bootstrap_params(rg: str, prefix: str) -> dict:
             "location",
             output="tsv",
         )
-        if actual != location:
+        if not reviewed_location(actual, location):
             raise ValueError("Existing environment location differs from reviewed location")
     vault = env("TAO_VAULT_NAME")
     vault_rg = name_value(env("TAO_VAULT_RG", rg))
@@ -256,8 +291,10 @@ def bootstrap_outputs(rg: str, prefix: str) -> dict:
     output = {k: row["value"] for k, row in raw.items()}
     if output["identityNames"] != {r: f"{prefix}-{r}-mi" for r in ("api", "draft", "produce")}:
         raise ValueError("The existing bootstrap does not match the reviewed prefix")
-    if output["environmentLocation"] != env("TAO_LOCATION"):
+    location = env("TAO_LOCATION")
+    if not reviewed_location(output["environmentLocation"], location):
         raise ValueError("Bootstrap location differs from reviewed location")
+    output["environmentLocation"] = location
     if not re.fullmatch(r"[a-z0-9]+\.azurecr\.io", output["registryLoginServer"]):
         raise ValueError("Unexpected ACR endpoint")
     vault = https_url(output["vaultUri"], suffixes=(".vault.azure.net",))
@@ -352,7 +389,7 @@ def studio_params(boot: dict, prefix: str, revision: str) -> dict:
         "azureOpenAiBaseUrl": https_url(env("TAO_AZURE_OPENAI_BASE_URL"), suffixes=(".azure.com",)),
         "azureOpenAiDeployment": env("TAO_AZURE_OPENAI_DEPLOYMENT", "gpt-4.1-mini"),
         "azureSpeechRegion": env("TAO_AZURE_SPEECH_REGION"),
-        "azureFluxUrl": https_url(env("TAO_AZURE_FLUX_URL"), suffixes=(".azure.com",)),
+        "azureFluxUrl": flux_url(env("TAO_AZURE_FLUX_URL")),
         "azureFluxDeployment": env("TAO_AZURE_FLUX_DEPLOYMENT", "FLUX.2-pro"),
         "enableStudio": False,
         # First-time role assignment is an owner operation, not a routine Contributor release.

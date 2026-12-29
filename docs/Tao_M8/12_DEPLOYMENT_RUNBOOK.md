@@ -128,6 +128,13 @@ complete-mode. An unsupported what-if is a blocker, not an invitation to
 skip it. Do not invent subscription IDs or change existing unrelated
 resources to satisfy a plan.
 
+For an initial owner-run bootstrap, ARM what-if may report Unsupported for
+secret-scoped role assignments in the nested vault module, even on a repeat
+preview. Do not relax the automated plan gate. Inspect the exact intended five
+assignments, review the incremental owner-run plan explicitly, and verify the
+assignments after deployment. Routine release actions reuse the verified
+bootstrap outputs and do not rerun this template.
+
 After bootstrap, ensure the role assignments propagated, storage and ACR
 exist, and provider secrets are present. Image publish must finish all three
 roles from the exact main SHA (same commit as release); no automatic overwrite.
