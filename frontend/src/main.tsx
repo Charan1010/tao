@@ -87,6 +87,7 @@ type Config = {
   mode: "demo" | "live";
   supported_modes?: ("demo" | "live")[];
   demo_questions: string[];
+  recorded_samples?: Record<string, number>;
   max_duration_seconds: number;
   private_review_only: boolean;
 };
@@ -1218,7 +1219,11 @@ function Final({ stage, episode }: { stage: Stage; episode: Episode }) {
         </a>
         <p className="fine">
           Publication blocked until review.{" "}
-          {episode.mode === "demo" ? "Demo film contains synthetic media." : ""}
+          {episode.mode === "demo"
+            ? stage.warnings.some((w) => w.includes("Original recorded review"))
+              ? "Original recorded reel · no new inference or rendering."
+              : "Demo film contains synthetic media."
+            : ""}
         </p>
       </div>
     </div>
@@ -1762,35 +1767,42 @@ function App() {
                 required
               />
             )}
-            <div className="settings">
-              <label>
-                Duration
-                <select
-                  value={duration}
-                  onChange={(e) => setDuration(+e.target.value)}
-                >
-                  {[15, 30, 60, 90, 120, 180]
-                    .filter((n) => n <= (config?.max_duration_seconds ?? 180))
-                    .map((n) => (
-                      <option key={n} value={n}>
-                        {n}s
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label>
-                Art direction
-                <select
-                  value={style}
-                  onChange={(e) => setStyle(+e.target.value)}
-                >
-                  <option value={2}>Atmospheric</option>
-                  <option value={1}>Golden</option>
-                  <option value={0}>Realism</option>
-                  <option value={3}>Soft animation</option>
-                </select>
-              </label>
-            </div>
+            {mode === "demo" && config?.recorded_samples?.[question] ? (
+              <p className="fine">
+                Original recorded review · {config.recorded_samples[question]}s
+                · Atmospheric · no new model calls
+              </p>
+            ) : (
+              <div className="settings">
+                <label>
+                  Duration
+                  <select
+                    value={duration}
+                    onChange={(e) => setDuration(+e.target.value)}
+                  >
+                    {[15, 30, 60, 90, 120, 180]
+                      .filter((n) => n <= (config?.max_duration_seconds ?? 180))
+                      .map((n) => (
+                        <option key={n} value={n}>
+                          {n}s
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label>
+                  Art direction
+                  <select
+                    value={style}
+                    onChange={(e) => setStyle(+e.target.value)}
+                  >
+                    <option value={2}>Atmospheric</option>
+                    <option value={1}>Golden</option>
+                    <option value={0}>Realism</option>
+                    <option value={3}>Soft animation</option>
+                  </select>
+                </label>
+              </div>
+            )}
             {mode === "live" && (
               <>
                 <label>

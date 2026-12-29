@@ -114,7 +114,10 @@ def _validate_request(settings: Settings, inputs: EpisodeInput) -> None:
         from backend.workflows.offline_replay import corpus_for_question
 
         try:
-            corpus_for_question(inputs.question)
+            from backend.workflows.recorded_replay import available_questions
+
+            if inputs.question not in available_questions():
+                corpus_for_question(inputs.question)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
     elif settings.studio_executor == ExecutorKind.LOCAL and settings.missing_settings_for("draft"):
@@ -254,14 +257,18 @@ def create_app(
     async def config(request: Request) -> dict:
         owner_for(request, settings)
         samples = []
+        recorded_samples = {}
         if "demo" in settings.supported_studio_modes():
             from backend.workflows.offline_replay import QUESTIONS
+            from backend.workflows.recorded_replay import available_samples
 
-            samples = list(QUESTIONS.values())
+            recorded_samples = available_samples()
+            samples = list(recorded_samples) or list(QUESTIONS.values())
         return {
             "mode": settings.studio_mode.value,
             "supported_modes": settings.supported_studio_modes(),
             "demo_questions": samples,
+            "recorded_samples": recorded_samples,
             "max_duration_seconds": min(180, settings.max_target_seconds),
             "private_review_only": True,
         }
@@ -275,6 +282,14 @@ def create_app(
         owner = owner_for(request, settings)
         require_mutation_origin(request, settings)
         _validate_request(settings, inputs)
+        if inputs.mode == StudioMode.DEMO:
+            from backend.workflows.recorded_replay import available_samples
+
+            duration = available_samples().get(inputs.question)
+            if duration is not None:
+                inputs = inputs.model_copy(
+                    update={"target_seconds": duration, "preview_scale": 0.5, "visual_style": 2}
+                )
         if inputs.target_seconds > settings.max_target_seconds:
             raise HTTPException(422, "Requested duration exceeds configured budget")
         c: WorkflowCoordinator = request.app.state.coordinator
