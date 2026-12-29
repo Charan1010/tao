@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from backend.providers.azure_llm import LanguageModel, LlmResponse, Message
 from backend.storage.interface import put_json, revision_key, sha256_hex
@@ -21,10 +21,16 @@ from backend.workflows.events import EventKind
 class GuardedModel:
     """Recheck ownership before each planner/research/script model call, including retries."""
 
-    def __init__(self, inner: LanguageModel, boundary: StageBoundary, stage: Stage) -> None:
+    def __init__(
+        self, inner: LanguageModel, boundary: StageBoundary, stage: Stage, role: str
+    ) -> None:
         self._inner_model = inner
         self._boundary = boundary
         self._stage = stage
+        self._role = role
+
+    def set_role(self, role: str) -> None:
+        self._role = role
 
     def __getattr__(self, name: str) -> Any:
         # Existing Usage/provider/model introspection remains available.
@@ -39,20 +45,39 @@ class GuardedModel:
         max_output_tokens: int | None = None,
     ) -> LlmResponse:
         await self._boundary.check(self._stage)
-        return await self._inner_model.complete(
-            messages,
-            tools=tools,
-            response_schema=response_schema,
-            max_output_tokens=max_output_tokens,
+        call_id = str(uuid4())
+        metadata = {
+            "call_id": call_id,
+            "role": self._role,
+            "provider": str(getattr(self._inner_model, "provider", "replay"))[:60],
+            "model": str(getattr(self._inner_model, "model", "scripted"))[:80],
+            "schema": response_schema[0][:80] if response_schema else None,
+        }
+        await self._boundary.event(self._stage, "model_activity", {**metadata, "phase": "started"})
+        try:
+            result = await self._inner_model.complete(
+                messages,
+                tools=tools,
+                response_schema=response_schema,
+                max_output_tokens=max_output_tokens,
+            )
+        except Exception:
+            await self._boundary.event(
+                self._stage, "model_activity", {**metadata, "phase": "failed"}
+            )
+            raise
+        await self._boundary.event(
+            self._stage, "model_activity", {**metadata, "phase": "completed"}
         )
+        return result
 
 
 @asynccontextmanager
 async def guarded_model(
-    model: LanguageModel, work: StageBoundary, stage: Stage
+    model: LanguageModel, work: StageBoundary, stage: Stage, role: str = "model"
 ) -> AsyncIterator[GuardedModel]:
     try:
-        yield GuardedModel(model, work, stage)
+        yield GuardedModel(model, work, stage, role)
     finally:
         close = getattr(model, "aclose", None)
         if close is not None:

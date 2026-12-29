@@ -108,9 +108,9 @@ async def _reconcile_exit(
 
 
 def _validate_request(settings: Settings, inputs: EpisodeInput) -> None:
-    if inputs.mode != settings.studio_mode.value:
+    if inputs.mode not in settings.supported_studio_modes():
         raise HTTPException(409, "Request mode does not match configured studio mode")
-    if settings.studio_mode == StudioMode.DEMO:
+    if inputs.mode == StudioMode.DEMO:
         from backend.workflows.offline_replay import corpus_for_question
 
         try:
@@ -254,12 +254,13 @@ def create_app(
     async def config(request: Request) -> dict:
         owner_for(request, settings)
         samples = []
-        if settings.studio_mode == StudioMode.DEMO:
+        if "demo" in settings.supported_studio_modes():
             from backend.workflows.offline_replay import QUESTIONS
 
             samples = list(QUESTIONS.values())
         return {
             "mode": settings.studio_mode.value,
+            "supported_modes": settings.supported_studio_modes(),
             "demo_questions": samples,
             "max_duration_seconds": min(180, settings.max_target_seconds),
             "private_review_only": True,
@@ -326,9 +327,9 @@ def create_app(
         require_mutation_origin(request, settings)
         c: WorkflowCoordinator = request.app.state.coordinator
         state = await c.read_owned(episode_id, owner)
-        if state.input.mode != settings.studio_mode.value:
+        if state.input.mode not in settings.supported_studio_modes():
             raise HTTPException(409, "Episode mode does not match configured studio mode")
-        if settings.studio_mode == StudioMode.LIVE:
+        if state.input.mode == StudioMode.LIVE:
             if not body.authorize_paid_calls:
                 raise HTTPException(400, "Explicit paid production approval required")
             if settings.studio_executor == ExecutorKind.LOCAL and settings.missing_settings_for(

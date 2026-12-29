@@ -13,7 +13,16 @@ from backend.core.models import StrictModel
 from backend.providers.visvarupa_mcp import ToolCallResult
 from backend.workflows.contracts import Stage
 
-EventKind = Literal["stage_started", "source_receipt", "speech_generated", "image_candidate"]
+EventKind = Literal[
+    "stage_started",
+    "source_receipt",
+    "speech_generated",
+    "image_candidate",
+    "planner_ready",
+    "research_question_started",
+    "research_question_completed",
+    "model_activity",
+]
 MAX_EVENTS = 2000
 MAX_EVENT_BYTES = 24_000
 
@@ -127,6 +136,30 @@ def source_projection(result: ToolCallResult, receipt_id: str) -> dict:
                 "kind": "verse",
             }
             payload["locus"] = locus
+            english = data.get("english")
+            sanskrit = data.get("sanskrit")
+            if isinstance(english, dict) and english.get("alignment") == "verse":
+                preview = _text(english.get("text"), 600)
+                attribution = _text(english.get("translator"))
+                licence = _text(english.get("licence"))
+                if preview and attribution and licence:
+                    payload["verse_preview"] = {
+                        "text": preview,
+                        "language": "English",
+                        "attribution": attribution,
+                        "licence": licence,
+                    }
+            if "verse_preview" not in payload and isinstance(sanskrit, dict):
+                preview = _text(sanskrit.get("devanagari"), 600)
+                attribution = _text(sanskrit.get("source"))
+                licence = _text(sanskrit.get("licence"))
+                if preview and attribution and licence:
+                    payload["verse_preview"] = {
+                        "text": preview,
+                        "language": "Sanskrit",
+                        "attribution": attribution,
+                        "licence": licence,
+                    }
             linked = data.get("linked_entities")
             if isinstance(linked, list):
                 for entity in linked[:40]:
@@ -147,7 +180,7 @@ def source_projection(result: ToolCallResult, receipt_id: str) -> dict:
     payload["nodes"] = list(nodes.values())
     payload["edges"] = edges
     # Limit worst-case string sizes without truncating identifiers individually.
-    while len(json.dumps(payload, ensure_ascii=False).encode()) > MAX_EVENT_BYTES:
+    while len(json.dumps(payload, ensure_ascii=False).encode()) > MAX_EVENT_BYTES - 128:
         if not edges:
             payload["nodes"] = []
             break

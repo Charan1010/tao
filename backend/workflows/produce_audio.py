@@ -97,8 +97,24 @@ class _GuardedSpeech:
     ) -> SpeechSynthesisOutput:
         # Omni sends per-shot requests; recitation is another explicit per-verse request.
         await self._work.check(Stage.M5)
-        output = await self._inner.synthesize(
-            ssml=ssml, shot_plans=shot_plans, output_wav_path=output_wav_path
+        meta = {
+            "role": "speech",
+            "provider": type(self._inner).__name__,
+            "model": "speech synthesis",
+            "call_id": str(uuid4()),
+        }
+        await self._work.event(Stage.M5, "model_activity", {**meta, "phase": "started"})
+        try:
+            output = await self._inner.synthesize(
+                ssml=ssml, shot_plans=shot_plans, output_wav_path=output_wav_path
+            )
+        except Exception:
+            await self._work.event(Stage.M5, "model_activity", {**meta, "phase": "failed"})
+            raise
+        await self._work.event(
+            Stage.M5,
+            "model_activity",
+            {**meta, "provider": output.provider, "model": output.voice, "phase": "completed"},
         )
         await self._work.event(
             Stage.M5,
@@ -186,7 +202,9 @@ async def _storyboard(
             script_report=script_report,
             source=source,
         )
-        async with guarded_model(runtime.storyboard_model(context), work, Stage.M4) as llm:
+        async with guarded_model(
+            runtime.storyboard_model(context), work, Stage.M4, role="storyboard"
+        ) as llm:
             result = await StoryboardPlanner(
                 llm, max_output_tokens=settings.llm_max_output_tokens
             ).create(context)
@@ -261,7 +279,9 @@ async def _audio(work: StageBoundary, runtime: ProduceAudioRuntime) -> EpisodeSt
         with TemporaryDirectory(prefix="tao-audio-") as temp:
             root = Path(temp)
             await _materialize(work, root, files)
-            async with guarded_model(runtime.narration_model(), work, Stage.M5) as llm:
+            async with guarded_model(
+                runtime.narration_model(), work, Stage.M5, role="voice_director"
+            ) as llm:
                 result = await run_audio_pipeline(
                     episode_id=str(work.episode_id),
                     revision=work.revision,

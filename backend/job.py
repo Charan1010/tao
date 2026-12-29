@@ -100,7 +100,12 @@ async def job_main(
         log.error("Offline replay is unavailable in live mode")
         return EXIT_CONFIG
     injected = runtime if run.mode == JobMode.DRAFT else produce_runtime
-    if injected is None and settings.studio_mode == StudioMode.DEMO and not run.demo_replay:
+    hosted_replay = settings.studio_mode == StudioMode.DEMO and settings.studio_replay_enabled
+    if (
+        injected is None
+        and settings.studio_mode == StudioMode.DEMO
+        and not (run.demo_replay or hosted_replay)
+    ):
         log.error("Demo job requires an explicit offline replay runtime")
         return EXIT_CONFIG
     async with AsyncExitStack() as stack:
@@ -131,7 +136,9 @@ async def _execute(
     produce_runtime: ProductionRuntime | None,
     injected: DraftRuntime | ProductionRuntime | None,
 ) -> int:
-    if run.demo_replay:
+    if run.demo_replay or (
+        settings.studio_mode == StudioMode.DEMO and settings.studio_replay_enabled
+    ):
         from backend.workflows.offline_replay import (
             corpus_for_question,
             draft_replay,
@@ -139,7 +146,13 @@ async def _execute(
         )
 
         state = (await coordinator.state.read(uuid.UUID(run.episode_id))).state
-        if state.input.mode != "demo" or injected is not None:
+        if (
+            state.input.mode != "demo"
+            or state.active_run_id != uuid.UUID(run.run_id)
+            or state.revision != run.revision
+            or state.active_run.mode != run.mode
+            or injected is not None
+        ):
             log.error("Conflicting offline replay mode")
             return EXIT_CONFIG
         corpus = corpus_for_question(state.input.question)
@@ -147,6 +160,11 @@ async def _execute(
             runtime = draft_replay(corpus)
         else:
             produce_runtime = production_replay()
+    if settings.studio_mode == StudioMode.LIVE and settings.studio_replay_enabled:
+        state = (await coordinator.state.read(uuid.UUID(run.episode_id))).state
+        if state.input.mode != "live" or state.active_run_id != uuid.UUID(run.run_id):
+            log.error("Live worker mode does not match persisted reservation")
+            return EXIT_CONFIG
     kwargs = {
         "episode_id": uuid.UUID(run.episode_id),
         "revision": run.revision,

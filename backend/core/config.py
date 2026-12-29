@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     studio_mode: StudioMode = StudioMode.DEMO
+    studio_replay_enabled: bool = False  # Explicit opt-in for Azure mixed-mode studio
     studio_storage: StorageKind = StorageKind.LOCAL
     studio_executor: ExecutorKind = ExecutorKind.LOCAL
     studio_data_dir: Path = Field(default_factory=default_data_dir)
@@ -201,9 +202,22 @@ class Settings(BaseSettings):
                 == self.azure_produce_job_resource_id.lower()
             ):
                 raise ValueError("Draft and produce must use distinct Azure Jobs")
+        if self.studio_replay_enabled and (
+            self.studio_storage != StorageKind.AZURE
+            or self.studio_executor != ExecutorKind.AZURE
+            or self.studio_auth != "entra"
+        ):
+            raise ValueError(
+                "Hosted replay requires Azure storage, Azure jobs and Entra authentication"
+            )
         if missing:
             raise ValueError(f"Missing required settings for cloud mode: {', '.join(missing)}")
         return self
+
+    def supported_studio_modes(self) -> tuple[str, ...]:
+        if self.studio_mode == StudioMode.LIVE and self.studio_replay_enabled:
+            return ("demo", "live")
+        return (self.studio_mode.value,)
 
     def _llm_requirements(self) -> dict[str, object]:
         if self.llm_provider is LlmProvider.OLLAMA:

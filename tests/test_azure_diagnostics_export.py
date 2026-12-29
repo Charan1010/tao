@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import shutil
 import subprocess
+import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -95,3 +97,24 @@ def test_encrypted_bundle_roundtrip(tmp_path):
         capture_output=True,
     )
     assert restored.read_bytes() == source.read_bytes()
+
+
+def test_episode_export_preserves_exact_receipt_bytes(tmp_path, monkeypatch):
+    raw = b'{"jsonrpc":"2.0", "result":{"text":"verified source"}}'
+    rows = [blob("0001/receipts/R01.json", "2026-01-01")]
+
+    def cli(*args, **kwargs):
+        if args[:3] == ("storage", "blob", "list"):
+            return rows
+        assert args[:3] == ("storage", "blob", "download")
+        assert args[args.index("--auth-mode") + 1] == "login"
+        Path(args[args.index("--file") + 1]).write_bytes(raw)
+
+    monkeypatch.setattr(export, "resolve_storage", lambda _: "taostorage")
+    monkeypatch.setattr(export.diag, "read_cli", cli)
+    archive = tmp_path / "test.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        result = export.copy_episode("base", EPISODE, tmp_path, bundle)
+    assert result["included_text_artifacts"] == 1
+    with zipfile.ZipFile(archive) as bundle:
+        assert bundle.read("episode/" + rows[0]["name"]) == raw

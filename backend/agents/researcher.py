@@ -421,6 +421,11 @@ def _bounded(text: str, limit: int) -> str:
     return text[:limit] + f"\n… [truncated {len(text) - limit} characters; full text in receipt]"
 
 
+ResearchProgressKind = Literal[
+    "question_started", "question_completed", "cached_receipt", "local_discovery"
+]
+
+
 class ResearchAgent:
     def __init__(
         self,
@@ -429,6 +434,8 @@ class ResearchAgent:
         ledger: ReceiptLedger,
         limits: ResearchLimits = ResearchLimits(),
         entity_catalog: EntityCatalogue | None = None,
+        progress_observer: Callable[[ResearchProgressKind, dict[str, Any]], Awaitable[None]]
+        | None = None,
     ) -> None:
         self._llm = llm
         self._mcp = mcp
@@ -437,6 +444,7 @@ class ResearchAgent:
             ledger._store, ledger._episode_id, ledger._revision
         )
         self._limits = limits
+        self._progress_observer = progress_observer
         self.usage = Usage()
         self._llm_usage_baseline = self._extract_llm_usage()
         self._seen_calls: dict[str, ToolReceipt] = {}
@@ -448,6 +456,10 @@ class ResearchAgent:
         self._call_outcomes: dict[str, str] = {}
         self._evidence_cache_by_receipt: dict[str, EvidenceRecord] = {}
         self._shared_findings: list[dict[str, Any]] = []
+
+    async def _progress(self, kind: ResearchProgressKind, **payload: Any) -> None:
+        if self._progress_observer is not None:
+            await self._progress_observer(kind, payload)
 
     async def _complete(self, messages: list[Message], **kwargs: Any) -> LlmResponse:
         response = await self._llm.complete(messages, **kwargs)
@@ -1446,6 +1458,7 @@ class ResearchAgent:
         )
 
         for idx, rq in enumerate(plan.research_questions):
+            await self._progress("question_started", question_id=rq.id, objective=rq.objective)
             if rounds >= self._limits.max_rounds or calls_used >= total_tool_budget:
                 budget_exhausted = True
                 assessments.append(
@@ -1460,6 +1473,12 @@ class ResearchAgent:
                         confidence_coverage=0.0,
                         notes="[harness] skipped due to budget",
                     ).model_dump(mode="json")
+                )
+                await self._progress(
+                    "question_completed",
+                    question_id=rq.id,
+                    status="budget_limited",
+                    support_count=0,
                 )
                 continue
             remaining_questions = question_count - idx
@@ -1567,6 +1586,16 @@ class ResearchAgent:
                     q_report["assessment"] = q_assessment.model_dump(mode="json")
                     question_reports.append(q_report)
                     all_messages.extend(q_messages)
+                    for sup in q_assessment.supports:
+                        await self._progress(
+                            "cached_receipt", question_id=rq.id, receipt_id=sup.receipt_id
+                        )
+                    await self._progress(
+                        "question_completed",
+                        question_id=rq.id,
+                        status=q_assessment.status,
+                        support_count=len(q_assessment.supports),
+                    )
                     continue
             while (
                 rounds < self._limits.max_rounds
@@ -1915,6 +1944,12 @@ class ResearchAgent:
                         call_args,
                         call_error,
                     ) = await self._execute(call, merged_before)
+                    if receipt is not None and not executed:
+                        await self._progress(
+                            "cached_receipt", question_id=rq.id, receipt_id=receipt.receipt_id
+                        )
+                    elif call_name == "lookup_entities" and not call_error:
+                        await self._progress("local_discovery", question_id=rq.id, candidates=cands)
                     calls_used += executed
                     question_calls_used += executed
                     q_messages.append(tool_result_message(call.id, text))
@@ -2045,6 +2080,12 @@ class ResearchAgent:
             q_report["search_terms"] = list(dict.fromkeys(q_report["search_terms"]))
             q_report["lookup_queries"] = list(dict.fromkeys(q_report["lookup_queries"]))
             question_reports.append(q_report)
+            await self._progress(
+                "question_completed",
+                question_id=rq.id,
+                status=q_assessment.status,
+                support_count=len(q_assessment.supports),
+            )
             self._shared_findings.append(
                 {
                     "question_id": rq.id,

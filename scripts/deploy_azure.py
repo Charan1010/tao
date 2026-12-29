@@ -372,7 +372,7 @@ def studio_params(
     if tenant != uuid_value(env("AZURE_TENANT_ID")):
         raise ValueError("Owner tenant must be the reviewed Azure tenant")
     max_seconds = int(env("TAO_MAX_TARGET_SECONDS", "180"))
-    min_replicas = int(env("TAO_API_MIN_REPLICAS", "0"))
+    min_replicas = int(env("TAO_API_MIN_REPLICAS", "1"))
     if not 15 <= max_seconds <= 180 or min_replicas not in (0, 1):
         raise ValueError("Invalid V1 duration/replica limit")
     keys = (

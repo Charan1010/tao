@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from backend.agents.cinematic_editor import direct_episode
 from backend.agents.video_context import Snapshot, VideoFailed, compile_episode
@@ -213,11 +214,25 @@ async def run_video_stage(work: StageBoundary, runtime: VideoRuntime) -> Episode
                 if not demo:
                     if runtime.editor is None:
                         raise StateConflict("Live M7 requires the creative cinematographer")
-                    async with guarded_model(runtime.editor(), work, Stage.M7) as llm:
+                    async with guarded_model(
+                        runtime.editor(), work, Stage.M7, role="cinematographer"
+                    ) as llm:
                         plan = await direct_episode(llm, snapshot, plan, out, "creative")
             await work.check(Stage.M7)
-            await runtime.render(out, state.input.preview_scale, runtime.concurrency)
-            report = await asyncio.to_thread(verify_video, out, plan, state.input.preview_scale)
+            meta = {
+                "role": "renderer",
+                "provider": "Remotion",
+                "model": "renderer",
+                "call_id": str(uuid4()),
+            }
+            await work.event(Stage.M7, "model_activity", {**meta, "phase": "started"})
+            try:
+                await runtime.render(out, state.input.preview_scale, runtime.concurrency)
+                report = await asyncio.to_thread(verify_video, out, plan, state.input.preview_scale)
+            except Exception:
+                await work.event(Stage.M7, "model_activity", {**meta, "phase": "failed"})
+                raise
+            await work.event(Stage.M7, "model_activity", {**meta, "phase": "completed"})
             if not demo and report["audio_sync"].get("silent_source"):
                 raise VideoFailed("Live narration unexpectedly silent")
             if bool(report.get("demo")) != demo:

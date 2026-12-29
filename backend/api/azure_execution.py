@@ -137,13 +137,43 @@ class AzureJobStarter:
         env = {entry["name"]: dict(entry) for entry in worker.get("env", [])}
         if len(env) != len(worker.get("env", [])):
             raise ValueError("Duplicate configured environment variable")
-        # The trusted deployed job determines actual worker configuration. Match mode,
-        # retain secretRef and resource/image settings, override opaque identifiers only.
-        if (
-            env.get("STUDIO_MODE", {}).get("value") != state.input.mode
-            or env.get("STUDIO_STORAGE", {}).get("value") != "azure"
-        ):
+        # A live job may run an explicitly enabled replay, never the reverse. Select
+        # mode from the persisted reservation, not arbitrary request-supplied variables.
+        deployed_mode = env.get("STUDIO_MODE", {}).get("value")
+        hosted_replay = (
+            state.input.mode == "demo"
+            and deployed_mode == "live"
+            and env.get("STUDIO_REPLAY_ENABLED", {}).get("value") == "true"
+            and env.get("STUDIO_EXECUTOR", {}).get("value") == "azure"
+            and env.get("STUDIO_AUTH", {}).get("value") == "entra"
+        )
+        if (deployed_mode != state.input.mode and not hosted_replay) or env.get(
+            "STUDIO_STORAGE", {}
+        ).get("value") != "azure":
             raise ValueError("Deployed job mode/storage do not match the reservation")
+        if hosted_replay:
+            # No inference credentials are passed to the replay execution, even though
+            # the base live job template uses Key Vault. Azure managed identity remains
+            # available for episode state and artifacts only through the storage adapter.
+            prefixes = (
+                "AZURE_OPENAI_",
+                "AZURE_FLUX_",
+                "AZURE_SPEECH_",
+                "AZURE_VIDEO_",
+                "GROQ_",
+                "GEMINI_",
+                "XAI_",
+                "OLLAMA_",
+            )
+            env = {
+                name: entry
+                for name, entry in env.items()
+                if not entry.get("secretRef")
+                and not name.startswith(prefixes)
+                and name not in {"LLM_PROVIDER", "VISVARUPA_MCP_URL", "MUSIC_FILE"}
+            }
+            env["STUDIO_MODE"] = {"name": "STUDIO_MODE", "value": "demo"}
+            env["ENABLE_ANIMATION"] = {"name": "ENABLE_ANIMATION", "value": "false"}
         if state.input.mode == "live":
             # Cloud API must never hold provider credentials. Inspect only the deployed
             # worker's environment and named Key Vault references; the worker verifies

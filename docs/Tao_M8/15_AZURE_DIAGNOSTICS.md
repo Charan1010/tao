@@ -37,7 +37,8 @@ stays outside GitHub. When configured, the same diagnostic run also saves
 includes the selected episode/revision's text and JSON artifacts (M0–M7
 manifests, plans, evidence, receipts, transcripts, validation outputs and
 reports), plus bounded private runtime logs from the requested window. Raw
-payloads are not printed, recognized credentials are redacted, and temporary
+payloads are not printed; runtime logs are redacted, episode artifact bytes are
+preserved exactly for manifest and receipt verification, and temporary
 plaintext is deleted before upload. Binary media is deliberately excluded;
 exports are limited to 300 text artifacts and 32 MiB of source artifacts,
 with up to 1,000 log records. The encrypted status file reports omissions.

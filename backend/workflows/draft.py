@@ -11,12 +11,19 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID, uuid4
 
 from backend.agents.catalog import CatalogBuilder, build_context_index, persist_context_index
 from backend.agents.entity_catalogue import EntityCatalogue
 from backend.agents.planner import plan_episode
-from backend.agents.researcher import ReceiptLedger, ResearchAgent, ResearchLimits, persist_research
+from backend.agents.researcher import (
+    ReceiptLedger,
+    ResearchAgent,
+    ResearchLimits,
+    ResearchProgressKind,
+    persist_research,
+)
 from backend.agents.scriptwriter import (
     ScriptContext,
     Scriptwriter,
@@ -164,20 +171,75 @@ async def _research(
         await work.start(Stage.M2)
         catalog_manifest = await c.read_manifest(state, Stage.M1, verify_outputs=True)
         catalog = await work.load_json(catalog_manifest.outputs["catalog"])
-        async with guarded_model(runtime.research_model(), work, Stage.M2) as llm:
+        async with guarded_model(runtime.research_model(), work, Stage.M2, role="planner") as llm:
             plan = await plan_episode(
                 llm,
                 question=question,
                 corpus_overview=catalog["overview"],
                 target_seconds=state.input.target_seconds,
             )
+            llm.set_role("researcher")
             plan_pointer = await work.json_pointer(
                 work.key("research_plan.json"), plan.model_dump()
             )
 
+            await work.event(
+                Stage.M2,
+                "planner_ready",
+                {"questions": [q.model_dump() for q in plan.research_questions]},
+            )
+            active_question: str | None = None
+            projections: dict[str, dict] = {}
+
+            async def progress(kind: ResearchProgressKind, payload: dict[str, Any]) -> None:
+                nonlocal active_question
+                if kind == "question_started":
+                    active_question = payload["question_id"]
+                    await work.event(Stage.M2, "research_question_started", payload)
+                elif kind == "question_completed":
+                    await work.event(Stage.M2, "research_question_completed", payload)
+                    active_question = None
+                elif kind == "cached_receipt":
+                    projection = projections.get(payload["receipt_id"])
+                    if projection is not None:
+                        await work.event(
+                            Stage.M2,
+                            "source_receipt",
+                            {**projection, "question_id": payload["question_id"], "cached": True},
+                        )
+                elif kind == "local_discovery":
+                    nodes: dict[str, dict] = {}
+                    for candidate in payload["candidates"][:40]:
+                        identity = candidate.get("value")
+                        if isinstance(identity, str) and 1 <= len(identity) <= 250:
+                            nodes.setdefault(
+                                identity,
+                                {
+                                    "id": identity,
+                                    "label": identity,
+                                    "kind": "verse"
+                                    if candidate.get("type") == "verse_locus"
+                                    else candidate.get("kind") or "entity",
+                                },
+                            )
+                    await work.event(
+                        Stage.M2,
+                        "source_receipt",
+                        {
+                            "tool": "lookup_entities",
+                            "question_id": payload["question_id"],
+                            "local": True,
+                            "error": False,
+                            "nodes": list(nodes.values()),
+                            "edges": [],
+                        },
+                    )
+
             async def received(result, receipt):
+                projection = source_projection(result, receipt.receipt_id)
+                projections[receipt.receipt_id] = projection
                 await work.event(
-                    Stage.M2, "source_receipt", source_projection(result, receipt.receipt_id)
+                    Stage.M2, "source_receipt", {**projection, "question_id": active_question}
                 )
 
             ledger = ReceiptLedger(
@@ -193,7 +255,12 @@ async def _research(
             )
             try:
                 result = await ResearchAgent(
-                    llm, mcp, ledger, limits, entity_catalog=entity_catalog
+                    llm,
+                    mcp,
+                    ledger,
+                    limits,
+                    entity_catalog=entity_catalog,
+                    progress_observer=progress,
                 ).run(plan, original_question=question)
             finally:
                 await entity_catalog.aclose()
@@ -214,10 +281,22 @@ async def _research(
             if pointer.sha256 != receipt.content_sha256:
                 raise StateConflict("Receipt hash does not match recorded source")
             outputs[f"receipt_{receipt.receipt_id}"] = pointer
+        # The model's coverage verdict is advisory. M3 independently validates
+        # and promotes exact retrieved source receipts, including passages the
+        # assessor did not select. Zero successful verse retrievals still stop
+        # deterministically instead of spending on an ungrounded script.
+        has_verse = any(
+            r.tool_name == "get_verse" and r.success and not r.is_tool_error
+            for r in result.receipts
+        )
+        warnings = [] if result.sufficient else ["research_coverage_partial"]
+        if result.budget_exhausted:
+            warnings.append("research_budget_exhausted")
         return await work.publish(
             Stage.M2,
             outputs,
-            review_reason="insufficient_evidence" if not result.sufficient else None,
+            warnings=warnings,
+            review_reason=None if has_verse else "insufficient_evidence",
         )
 
 
@@ -257,7 +336,9 @@ async def _script(work: StageBoundary, settings: Settings, runtime: DraftRuntime
                 }
             }
         )
-        async with guarded_model(runtime.script_model(context), work, Stage.M3) as llm:
+        async with guarded_model(
+            runtime.script_model(context), work, Stage.M3, role="scriptwriter"
+        ) as llm:
             result = await Scriptwriter(
                 llm, max_output_tokens=settings.llm_max_output_tokens
             ).write(context)
