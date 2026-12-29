@@ -7,6 +7,8 @@ Contributor identity, exact-main CI gate, and concurrency group.
 
 ## Automatic routine releases
 
+A read-only GitHub change detector first compares main to the last successful actual deployment. Documentation, tests and GitHub CI-only changes skip Azure login, image work, and app updates. Runtime prompt documents under Tao_M3–M7 remain deployment inputs. A failed or skipped deployment does not hide pending code changes, because the baseline is the last successful deployment job. Manual dispatch remains an explicit deploy/repair option.
+
 After a merge to main, successful push CI automatically triggers **Tao routine
 update**. The workflow checks the CI run's repository, event, branch and exact
 commit SHA; before Azure login it verifies that the commit is still the main
