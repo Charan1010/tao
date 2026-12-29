@@ -82,7 +82,9 @@ def check(bootstrap: dict, studio: dict) -> None:
     assert len(api_secrets) == 1 and api_secrets[0]["name"] == "entra-client-secret"
     assert "keyVaultUrl" in api_secrets[0] and "value" not in api_secrets[0]
     assert all(not e["name"].endswith("_KEY") for e in studio["variables"]["commonEnv"])
-    assert "STUDIO_SERVING_ENABLED" in api["template"]["containers"][0]["env"]
+    api_env = api["template"]["containers"][0]["env"]
+    assert "STUDIO_SERVING_ENABLED" in api_env
+    assert "if(parameters('enableStudio'), 'true', 'false')" in api_env
     assert "@{1}" in api["template"]["containers"][0]["image"]
     auth = one(studio, "Microsoft.App/containerApps/authConfigs")["properties"]
     assert auth["platform"]["enabled"] and auth["httpSettings"]["requireHttps"]
@@ -98,7 +100,12 @@ def check(bootstrap: dict, studio: dict) -> None:
         "/public-demo/script.js",
         "/public-demo/style.css",
     }
-    assert any(e["name"] == "STUDIO_PUBLIC_DEMO_ONLY" for e in studio["variables"]["commonEnv"])
+    public_flags = [
+        e["value"]
+        for e in studio["variables"]["commonEnv"]
+        if e["name"] == "STUDIO_PUBLIC_DEMO_ONLY"
+    ]
+    assert public_flags == ["[if(parameters('publicDemoOnly'), 'true', 'false')]"]
     aad = auth["identityProviders"]["azureActiveDirectory"]
     assert aad["validation"]["defaultAuthorizationPolicy"]["allowedPrincipals"]["identities"] == [
         "[parameters('ownerObjectId')]"

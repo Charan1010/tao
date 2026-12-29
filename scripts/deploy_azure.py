@@ -494,14 +494,29 @@ def app_resource(subscription: str, rg: str, prefix: str) -> str:
     )
 
 
+def deployed_bool(entries: list[dict], name: str, *, absent: bool | None = None) -> bool:
+    """Parse ARM's string bool representation without accepting malformed or duplicate flags."""
+    matches = [e for e in entries if e.get("name") == name]
+    if not matches and absent is not None:
+        return absent
+    if len(matches) != 1:
+        raise SystemExit(f"Missing or duplicate deployed boolean flag: {name}")
+    value = matches[0].get("value")
+    if not isinstance(value, str) or value.lower() not in {"true", "false"}:
+        raise SystemExit(f"Unexpected deployed boolean flag: {name}")
+    if matches[0].get("secretRef"):
+        raise SystemExit(f"Unexpected deployed boolean secret reference: {name}")
+    return value.lower() == "true"
+
+
 def deployed_public_mode(app: dict) -> bool:
-    env_values = {
-        e["name"]: e.get("value") for e in app["properties"]["template"]["containers"][0]["env"]
-    }
-    flag = env_values.get("STUDIO_PUBLIC_DEMO_ONLY", "false")
-    if flag not in {"true", "false"}:
-        raise SystemExit("Unexpected deployed public demo flag")
-    return flag == "true"
+    # Missing is only the pre-public-demo private deployment compatibility case;
+    # assert_app and check_auth still compare the expected mode and exact exclusions.
+    return deployed_bool(
+        app["properties"]["template"]["containers"][0]["env"],
+        "STUDIO_PUBLIC_DEMO_ONLY",
+        absent=False,
+    )
 
 
 def assert_public_ingress(origin: str, *, enabled: bool) -> None:
@@ -536,7 +551,7 @@ def assert_app(app: dict, boot: dict, params: dict, *, enabled: bool) -> str:
         actual != expected
         or p["configuration"]["ingress"]["allowInsecure"]
         or values.get("STUDIO_ALLOWED_ORIGIN") != expected
-        or values.get("STUDIO_SERVING_ENABLED", "").lower() != str(enabled).lower()
+        or deployed_bool(container["env"], "STUDIO_SERVING_ENABLED") != enabled
         or deployed_public_mode(app) != bool(params.get("publicDemoOnly"))
         or container["image"] != f"{boot['registryLoginServer']}/tao/api@{params['apiImageDigest']}"
     ):
@@ -553,17 +568,19 @@ def assert_jobs(subscription: str, rg: str, boot: dict, params: dict):
         props = arm_get(rid)["properties"]
         cfg = props["configuration"]
         worker = props["template"]["containers"]
-        worker_env = {e["name"]: e.get("value") for e in worker[0].get("env", [])}
-        if params.get("publicDemoOnly") and (
-            worker_env.get("STUDIO_PUBLIC_DEMO_ONLY") != "true"
-            or {"AZURE_OPENAI_API_KEY", "AZURE_SPEECH_KEY", "AZURE_FLUX_API_KEY"}
-            & worker_env.keys()
+        if len(worker) != 1:
+            raise SystemExit(
+                "A worker image or manual job contract differs from the reviewed release"
+            )
+        entries = worker[0].get("env", [])
+        worker_env = {e["name"] for e in entries}
+        public_mode = bool(params.get("publicDemoOnly"))
+        if public_mode and (
+            not deployed_bool(entries, "STUDIO_PUBLIC_DEMO_ONLY")
+            or {"AZURE_OPENAI_API_KEY", "AZURE_SPEECH_KEY", "AZURE_FLUX_API_KEY"} & worker_env
         ):
             raise SystemExit("Public demo worker kill switch or credential isolation missing")
-        if (
-            not params.get("publicDemoOnly")
-            and worker_env.get("STUDIO_PUBLIC_DEMO_ONLY", "false") != "false"
-        ):
+        if not public_mode and deployed_bool(entries, "STUDIO_PUBLIC_DEMO_ONLY", absent=False):
             raise SystemExit("Private deployment worker mode mismatch")
         if not (
             cfg["triggerType"] == "Manual"

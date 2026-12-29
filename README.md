@@ -1,6 +1,10 @@
 # Tao · Sūtradhāra
 
+![Tao · Sūtradhāra — Seed to Reel](docs/architecture/tao-banner.svg)
+
 **Plant a seed. Create a reel.**
+
+[Public showcase](https://tao-studio.thankfulsky-13529b85.centralindia.azurecontainerapps.io/) · [Pipeline diagrams](#architecture) · [Setup](#setup) · [Deployment design](docs/Tao_M8/00_READ_ME_FIRST.md)
 
 Tao is a knowledge-graph-based agentic AI pipeline that converts a philosophical thought into
 an evidence-grounded cinematic reel. It plans research, retrieves and verifies source passages,
@@ -16,18 +20,19 @@ reviewed adapters; they are not automatically interchangeable today.
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    Q[Philosophical question] --> P[Planner]
-    P --> R[Researcher]
-    R <--> K[Viśvarūpa knowledge graph / MCP]
-    R --> S[Grounded script]
-    S --> A{Owner approval}
-    A --> B[Storyboard]
-    B --> N[Voice direction + Azure Speech]
-    N --> I[Visual direction + FLUX + bounded image review]
-    I --> V[Remotion final reel]
-```
+[![Whole Tao pipeline, M0–M7](docs/architecture/overview.png)](docs/architecture/overview.png)
+
+| Stage | Workflow |
+|---|---|
+| [M1 · Planner](docs/architecture/m1-planner.png) | Turn a seed into ordered research objectives |
+| [M2 · Researcher](docs/architecture/m2-researcher.png) | Discover entities, expand the graph and retrieve exact source passages |
+| [M3 · Scriptwriter](docs/architecture/m3-scriptwriter.png) | Write a grounded narrative; validate citations; approve the exact revision |
+| [M4 · Storyboard](docs/architecture/m4-storyboard.png) | Map approved narration to ordered shots |
+| [M5 · Audio](docs/architecture/m5-audio.png) | Direct speech and measure the actual audio timeline |
+| [M6 · Image generation](docs/architecture/m6-image-generation.png) | Direct, generate, review and select images |
+| [M7 · Final reel](docs/architecture/m7-final-reel.png) | Compile measured cues, render and verify the final video |
+
+The diagrams preserve the original PR #100/#102 live pipeline reference. The public demo now replays curated, already generated media without running these stages. The later M6 update publishes the first usable image immediately, swaps retained replacements quietly, and does not show rejection labels.
 
 The deployed private studio uses a FastAPI API, independently dispatched Azure Container Apps
 Jobs, Azure Blob/Table Storage, ACR and Entra Easy Auth. Read more in

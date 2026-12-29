@@ -1,4 +1,24 @@
-# Tao — architecture handoff
+# Tao · Sūtradhāra — architecture
+
+## Visual reference: seed to reel
+
+[![Tao overview](overview.png)](overview.png)
+
+| Stage | Workflow |
+|---|---|
+| [M1 · Planner](m1-planner.png) | Turn a seed into ordered research objectives |
+| [M2 · Researcher](m2-researcher.png) | Discover entities, expand the graph and retrieve exact source passages |
+| [M3 · Scriptwriter](m3-scriptwriter.png) | Write a grounded narrative; validate citations; approve the exact revision |
+| [M4 · Storyboard](m4-storyboard.png) | Map approved narration to ordered shots |
+| [M5 · Audio](m5-audio.png) | Direct speech and measure the actual audio timeline |
+| [M6 · Image generation](m6-image-generation.png) | Direct, generate, review and select images |
+| [M7 · Final reel](m7-final-reel.png) | Compile measured cues, render and verify the final video |
+
+The diagrams preserve the original PR #100/#102 live pipeline reference. The public demo now replays curated, already generated media without running these stages. The later M6 update publishes the first usable image immediately, swaps retained replacements quietly, and does not show rejection labels.
+
+The historical implementation handoff below is retained for context, not as the current deployment configuration. Current deployment uses a separate Draft job and Produce job, as shown above; consult the [root README](../../README.md) and [deployment design](../Tao_M8/00_READ_ME_FIRST.md) for current operation and security.
+
+## Original implementation handoff
 
 **To the VS Code coding agent:** read these files in order, then implement the milestones in the original Build Spec. The numbered architecture files clarify decisions that were not explicit in the first version. Where they add detail, use the newer detailed contracts; do not create alternate architectures or duplicate components.
 

@@ -345,3 +345,130 @@ def test_public_ingress_allows_only_the_exact_showcase_paths():
         deploy.check_auth(public, params)
     with pytest.raises(SystemExit):
         deploy.check_auth(auth_doc(), params)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("true", True),
+        ("True", True),
+        ("TRUE", True),
+        ("false", False),
+        ("False", False),
+        ("FALSE", False),
+    ],
+)
+def test_deployed_boolean_preserves_value_across_arm_casing(text, expected):
+    entries = [{"name": "STUDIO_PUBLIC_DEMO_ONLY", "value": text}]
+    assert deploy.deployed_bool(entries, "STUDIO_PUBLIC_DEMO_ONLY") is expected
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [],
+        [{"name": "flag", "value": None}],
+        [{"name": "flag", "value": True}],
+        [{"name": "flag", "value": "1"}],
+        [{"name": "flag", "value": " true"}],
+        [{"name": "flag", "value": ""}],
+        [{"name": "flag", "value": "true", "secretRef": "some-secret"}],
+        [{"name": "flag", "value": "true"}, {"name": "flag", "value": "false"}],
+        [{"name": "flag", "value": "true"}, {"name": "flag", "value": "true"}],
+    ],
+)
+def test_deployed_boolean_rejects_missing_duplicate_or_malformed(entries):
+    with pytest.raises(SystemExit):
+        deploy.deployed_bool(entries, "flag")
+    if entries:
+        with pytest.raises(SystemExit):
+            deploy.deployed_bool(entries, "flag", absent=False)
+    else:
+        assert deploy.deployed_bool(entries, "flag", absent=False) is False
+
+
+def test_deployed_app_accepts_arm_casing_but_not_mode_or_lock_mismatch():
+    digest = "sha256:" + "a" * 64
+    boot = {"environmentDefaultDomain": "example.net", "registryLoginServer": "taoacr.azurecr.io"}
+    params = {"prefix": "tao", "apiImageDigest": digest, "publicDemoOnly": True}
+    origin = "https://tao-studio.example.net"
+    env = [
+        {"name": "STUDIO_PUBLIC_DEMO_ONLY", "value": "True"},
+        {"name": "STUDIO_SERVING_ENABLED", "value": "False"},
+        {"name": "STUDIO_ALLOWED_ORIGIN", "value": origin},
+    ]
+    app = {
+        "properties": {
+            "configuration": {
+                "ingress": {"fqdn": origin.removeprefix("https://"), "allowInsecure": False}
+            },
+            "template": {
+                "containers": [{"image": f"taoacr.azurecr.io/tao/api@{digest}", "env": env}]
+            },
+        }
+    }
+    assert deploy.assert_app(app, boot, params, enabled=False) == origin
+    with pytest.raises(SystemExit):
+        deploy.assert_app(app, boot, params, enabled=True)
+    with pytest.raises(SystemExit):
+        deploy.assert_app(app, boot, {**params, "publicDemoOnly": False}, enabled=False)
+    env.pop(0)
+    with pytest.raises(SystemExit):
+        deploy.assert_app(app, boot, params, enabled=False)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "missing",
+        "false",
+        "invalid",
+        "duplicate",
+        "openai",
+        "speech",
+        "flux",
+    ],
+)
+def test_public_demo_workers_accept_arm_case_but_require_isolation(monkeypatch, bad):
+    d = "sha256:" + "b" * 64
+    params = {
+        "prefix": "tao",
+        "publicDemoOnly": True,
+        "draftImageDigest": d,
+        "produceImageDigest": d,
+    }
+    boot = {"registryLoginServer": "taoacr.azurecr.io"}
+    entries = [{"name": "STUDIO_PUBLIC_DEMO_ONLY", "value": "True"}]
+
+    def arm_get(rid):
+        role = rid.split("-")[-1]
+        return {
+            "properties": {
+                "configuration": {
+                    "triggerType": "Manual",
+                    "replicaRetryLimit": 0,
+                    "manualTriggerConfig": {"parallelism": 1, "replicaCompletionCount": 1},
+                },
+                "template": {
+                    "containers": [{"image": f"taoacr.azurecr.io/tao/{role}@{d}", "env": entries}]
+                },
+            }
+        }
+
+    monkeypatch.setattr(deploy, "arm_get", arm_get)
+    deploy.assert_jobs("sub", "tao-rg", boot, params)
+    if bad == "missing":
+        entries.clear()
+    elif bad in {"false", "invalid"}:
+        entries[0]["value"] = "False" if bad == "false" else "unknown"
+    elif bad == "duplicate":
+        entries.append({"name": "STUDIO_PUBLIC_DEMO_ONLY", "value": "True"})
+    else:
+        keys = {
+            "openai": "AZURE_OPENAI_API_KEY",
+            "speech": "AZURE_SPEECH_KEY",
+            "flux": "AZURE_FLUX_API_KEY",
+        }
+        entries.append({"name": keys[bad], "secretRef": "provider-key"})
+    with pytest.raises(SystemExit):
+        deploy.assert_jobs("sub", "tao-rg", boot, params)
