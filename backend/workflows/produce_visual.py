@@ -229,6 +229,15 @@ async def run_visual_stage(work: StageBoundary, runtime: VisualRuntime) -> Episo
             if ref.sha256 != asset.get("sha256"):
                 raise StateConflict("Selected image digest mismatch")
             outputs[f"asset_{asset['asset_id']}"] = ref
+            await work.event(
+                Stage.M6,
+                "visual_review",
+                {
+                    "asset_id": asset["asset_id"],
+                    "status": asset.get("status", "selected"),
+                    "phase": "completed",
+                },
+            )
         if (
             not result.report.get("technical_handoff_ready")
             or result.report.get("synthetic") != demo

@@ -74,6 +74,9 @@ async def test_fresh_corpus_application_uuid_visual_handoff(
         pointer = m6.outputs[f"asset_{row['asset_id']}"]
         assert pointer.sha256 == row["sha256"]
         assert pointer.content_type.startswith("image/")
+    events = await c.state.list_events(state.episode_id, after=0, limit=100)
+    reviews = [e.payload for e in events if e.kind == "visual_review"]
+    assert {r["asset_id"] for r in reviews} == {a["asset_id"] for a in selected["assets"]}
     # The same state also contains the original approved script hash.
     assert result.approval == state.approval
 

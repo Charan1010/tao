@@ -22,6 +22,9 @@ EventKind = Literal[
     "research_question_started",
     "research_question_completed",
     "model_activity",
+    "source_tool_activity",
+    "validation_activity",
+    "visual_review",
 ]
 MAX_EVENTS = 2000
 MAX_EVENT_BYTES = 24_000

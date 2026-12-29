@@ -104,7 +104,7 @@ try {
   };
   const screenshot = async (stage) => {
     await evaluate(
-      `document.getElementById("${stage}").scrollIntoView({behavior:"instant",block:"start"})`,
+      `document.querySelectorAll(".rail-item")[${Number(stage.slice(1))}].click()`,
     );
     await new Promise((r) => setTimeout(r, 400));
     const screen = await call("Page.captureScreenshot", { format: "png" });
@@ -130,6 +130,7 @@ try {
     ),
   );
   assert.match(await evaluate("document.body.innerText"), /RECORDED DEMO/);
+  assert.ok(await evaluate("Boolean(document.querySelector('.record-demo'))"));
   const verifyPostReferer = async (matchPath) => {
     const referer = await waitFor(() => {
       for (const [id, request] of postRequests) {
@@ -147,7 +148,34 @@ try {
   await evaluate("document.querySelector('.new-episode button').click()");
   await verifyPostReferer((path) => path === "/api/episodes");
   await waitFor(() =>
-    evaluate("Boolean(document.querySelector('#M3 .approval input'))"),
+    evaluate(
+      "Boolean(document.querySelector('#M0.visible-stage .seed-reveal'))",
+    ),
+  );
+  const plantedAt = Date.now();
+  await waitFor(() =>
+    evaluate("Boolean(document.querySelector('#M1.visible-stage'))"),
+  );
+  assert.ok(
+    Date.now() - plantedAt >= 2500,
+    "Seed presentation remains visible before Planner",
+  );
+  assert.equal(
+    await evaluate("document.querySelectorAll('.visible-stage').length"),
+    1,
+  );
+  assert.equal(
+    await evaluate("getComputedStyle(document.querySelector('#M0')).display"),
+    "none",
+  );
+  await waitFor(() =>
+    evaluate(
+      "Boolean(document.querySelector('#M3.visible-stage .approval input'))",
+    ),
+  );
+  assert.equal(
+    await evaluate("document.querySelectorAll('.visible-stage').length"),
+    1,
   );
   assert.match(
     await evaluate("document.querySelector('#M3').innerText"),
@@ -159,7 +187,7 @@ try {
   );
   assert.match(
     await evaluate("document.querySelector('#M0 h2').textContent"),
-    /Question/,
+    /Seed/,
   );
   assert.match(
     await evaluate("document.querySelector('#M1 h2').textContent"),

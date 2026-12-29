@@ -25,7 +25,7 @@ Suggested minimum presentation beats (tunable after viewing): Seed 3–5 seconds
 
 ### M0 — Seed
 - Start recording before entering a brief. Capture choosing duration and art direction (fixed and clearly labeled for archived Replay), then pressing Start Draft.
-- Once sent, present the seed text once. Animate a seed being planted and beginning to germinate, suggesting a creative idea rather than a search. Briefly show the available scripture/source context only when useful.
+- Once sent, present the seed text once. Animate a seed being planted and beginning to germinate, suggesting a creative idea rather than a search. Reveal the initialization details one at a time with a text wipe: target reel duration in seconds, human-readable art direction, then the creative brief ready for Planner. Never expose internal codes such as style 2 or revision 1. Briefly show the available scripture/source context only when useful.
 - Transition into Planner, with the active rail stage lit.
 
 ### M1 — Planner

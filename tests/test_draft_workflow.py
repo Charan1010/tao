@@ -295,6 +295,11 @@ async def test_partial_source_assessment_proceeds_to_grounded_script(tmp_path, m
     assert kinds.index("planner_ready") < kinds.index("research_question_started")
     assert kinds.index("research_question_started") < kinds.index("research_question_completed")
     assert any(
+        e.kind == "source_tool_activity" and e.payload.get("phase") == "started" for e in events
+    )
+    checks = [e.payload.get("phase") for e in events if e.kind == "validation_activity"]
+    assert checks[0] == "started" and checks[-1] == "completed"
+    assert any(
         e.kind == "source_receipt" and e.payload.get("question_id") == "rq01" for e in events
     )
 
