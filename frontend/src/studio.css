@@ -2583,3 +2583,90 @@ audio {
   outline: 2px solid #99bde8;
   outline-offset: 1px;
 }
+
+/* The research sources and entity registry grow independently. Keep both
+   headings visible, preserve every item, and scroll their actual lists rather
+   than cramping two independently scrolling lists into one scrolling box. */
+.cinematic-stage .research-grid {
+  grid-template-columns: minmax(320px, 1.4fr) minmax(290px, 1fr);
+  align-items: stretch;
+}
+.cinematic-stage .research-index {
+  display: grid;
+  grid-template-rows: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px;
+  height: clamp(292px, 43vh, 485px);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  border: 0;
+  min-height: 0;
+}
+.research-section {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid #424b60;
+  background: #1a2231;
+  overflow: hidden;
+}
+.research-section > .eyebrow,
+.research-section > h3 {
+  flex-shrink: 0;
+}
+.cinematic-stage .research-section h3 {
+  font-size: 15px;
+  margin: 3px 0 5px;
+}
+.research-section ul {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  padding: 0 3px 0 0;
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.cinematic-stage .research-section li {
+  padding: 8px 8px 9px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.cinematic-stage .research-section li p {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.cinematic-stage .research-section li small {
+  font-size: 11px;
+  line-height: 1.35;
+}
+@media (max-width: 850px) {
+  .cinematic-stage .research-grid {
+    grid-template-columns: 1fr;
+  }
+  .cinematic-stage .research-index {
+    height: 420px;
+  }
+}
+
+/* Do not let a tall reel preview consume the activity card's intrinsic
+   block size. When a viewport is short the stage itself may scroll, but the
+   activity card cannot collapse or clip its animated title and rail. */
+.cinematic-stage .activity-scene.production-focus {
+  flex: 0 0 auto;
+  min-height: max-content;
+  grid-template-rows: max-content max-content;
+  align-content: start;
+}
+.cinematic-stage .production-focus > div:nth-child(2) {
+  min-height: max-content;
+}
+.cinematic-stage .production-focus .activity-credit {
+  display: flow-root;
+}

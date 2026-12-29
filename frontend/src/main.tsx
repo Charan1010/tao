@@ -972,63 +972,75 @@ function Research({
       <div className="research-grid">
         <Graph key={selected ?? "all"} events={visibleResults} />
         <div className="research-index">
-          <div className="eyebrow">SOURCE DISCOVERIES</div>
-          <h3>
-            Verified verses <small>{verses.length}</small>
-          </h3>
-          {verses.length ? (
-            <ul>
-              {verses.slice(-3).map((v) => {
-                const preview = visibleResults
-                  .filter(
-                    (e) => e.payload.locus === v.id && e.payload.verse_preview,
-                  )
-                  .at(-1)?.payload.verse_preview;
-                return (
-                  <li key={v.id}>
-                    <strong>{v.label}</strong>
-                    {v.label !== v.id && <small>{v.id}</small>}
-                    {preview && (
-                      <>
-                        <p
-                          className={
-                            preview.language === "sa"
-                              ? "retrieved-sanskrit"
-                              : ""
-                          }
-                        >
-                          {preview.text}
-                        </p>
-                        {preview.attribution && (
-                          <small>
-                            {preview.attribution}
-                            {preview.licence && " · " + preview.licence}
-                          </small>
-                        )}
-                      </>
-                    )}
+          <section
+            className="research-section verse-discoveries"
+            aria-label="Verified verses"
+          >
+            <div className="eyebrow">SOURCE DISCOVERIES</div>
+            <h3>
+              Verified verses <small>{verses.length}</small>
+            </h3>
+            {verses.length ? (
+              <ul>
+                {[...verses].reverse().map((v) => {
+                  const preview = visibleResults
+                    .filter(
+                      (e) =>
+                        e.payload.locus === v.id && e.payload.verse_preview,
+                    )
+                    .at(-1)?.payload.verse_preview;
+                  return (
+                    <li key={v.id}>
+                      <strong>{v.label}</strong>
+                      {v.label !== v.id && <small>{v.id}</small>}
+                      {preview && (
+                        <>
+                          <p
+                            className={
+                              preview.language === "sa"
+                                ? "retrieved-sanskrit"
+                                : ""
+                            }
+                          >
+                            {preview.text}
+                          </p>
+                          {preview.attribution && (
+                            <small>
+                              {preview.attribution}
+                              {preview.licence && " · " + preview.licence}
+                            </small>
+                          )}
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="muted">No verses returned yet.</p>
+            )}
+          </section>
+          <section
+            className="research-section entity-discoveries"
+            aria-label="Research index"
+          >
+            <div className="eyebrow">DISCOVERED ENTITIES</div>
+            <h3>
+              Research index <small>{entities.length}</small>
+            </h3>
+            {entities.length ? (
+              <ul>
+                {[...entities].reverse().map((entity) => (
+                  <li key={entity.id}>
+                    <strong>{entity.label}</strong>
+                    <small>{entity.kind}</small>
                   </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="muted">No verses returned yet.</p>
-          )}
-          <h3>
-            Research index <small>{entities.length}</small>
-          </h3>
-          {entities.length ? (
-            <ul>
-              {entities.slice(-5).map((entity) => (
-                <li key={entity.id}>
-                  <strong>{entity.label}</strong>
-                  <small>{entity.kind}</small>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">Entities appear as the graph expands.</p>
-          )}
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">Entities appear as the graph expands.</p>
+            )}
+          </section>
         </div>
       </div>
       {Boolean(doc) && completions.length >= questions.length && (

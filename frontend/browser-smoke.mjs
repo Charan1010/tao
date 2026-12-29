@@ -213,6 +213,15 @@ try {
       "document.querySelectorAll('#M2.visible-stage .graph-node').length>0",
     ),
   );
+  assert.ok(
+    await evaluate(`(() => {
+    const a = document.querySelector('#M2 .verse-discoveries');
+    const b = document.querySelector('#M2 .entity-discoveries');
+    if (!a || !b) return false;
+    return a.getBoundingClientRect().bottom <= b.getBoundingClientRect().top + 1;
+  })()`),
+    "Research evidence and entity cards do not overlap",
+  );
   await screenshot("M2");
   assert.equal(
     await evaluate("document.querySelectorAll('.visible-stage').length"),
@@ -382,7 +391,19 @@ try {
       "!document.querySelector('#M7 video').seeking && document.querySelector('#M7 video').readyState >= 2",
     ),
   );
-  await waitFor(() => titleInsideActivity("M7"));
+  try {
+    await waitFor(() => titleInsideActivity("M7"));
+  } catch (error) {
+    console.log(
+      "M7 activity geometry",
+      await evaluate(`JSON.stringify((() => {
+      const panel = document.querySelector('#M7 .production-focus');
+      const title = panel?.querySelector('.cinema-credit p');
+      return { panel: panel?.getBoundingClientRect().toJSON(), title: title?.getBoundingClientRect().toJSON(), active: document.querySelector('.visible-stage')?.id };
+    })())`),
+    );
+    throw error;
+  }
   await screenshot("M7");
   // Responsive layout: narrow viewport still allows navigating the stage rail.
   await call("Emulation.setDeviceMetricsOverride", {
