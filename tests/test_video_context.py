@@ -87,7 +87,13 @@ def test_measured_read_window_and_conservative_camera():
     )
 
 
-def _fixture(root: Path, ep: str = EPISODES["gita"], revision: int = 1) -> tuple[Path, Path]:
+def _fixture(
+    root: Path,
+    ep: str = EPISODES["gita"],
+    revision: int = 1,
+    *,
+    spoken_recitation: bool = False,
+) -> tuple[Path, Path]:
     """Tiny deterministic test-only media, no copyrighted or private real assets."""
     stem = f"artifacts/{ep}/revisions/{revision:04d}/attempts"
     m5, m6 = root / "m5", root / "m6"
@@ -132,6 +138,22 @@ def _fixture(root: Path, ep: str = EPISODES["gita"], revision: int = 1) -> tuple
             }
         ],
     }
+    if spoken_recitation:
+        # The lead-in spans frames 30..39; the recitation starts at 40.
+        # The PCM is a deterministic silent fixture, not a synthesized verse.
+        t["recitations"] = [
+            {
+                "locus": "test:1",
+                "text": "कर्म ।",
+                "locale": "hi-IN",
+                "evidence_id": "E01",
+                "receipt_id": "R01",
+                "synthetic": False,
+                "start_sample": 32000,
+                "end_sample": 40000,
+                "pcm_sha256": digest(b"\0" * 16000),
+            }
+        ]
     put(a / "audio_timeline.json", t)
     (p / "source" / "audio_timeline.json").write_bytes((a / "audio_timeline.json").read_bytes())
     v = {

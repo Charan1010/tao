@@ -2558,30 +2558,19 @@ audio {
   justify-content: flex-end;
   gap: 9px;
 }
-.next-stage-button {
-  border: 1px solid #80a8d5;
-  border-radius: 8px;
-  background: #263e60;
-  color: #e8f1ff;
-  padding: 8px 13px;
-  font-size: 14px;
-  font-weight: 680;
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  cursor: pointer;
-  white-space: nowrap;
-  animation: reveal-stage 0.5s both;
+.badge.active i,
+.rail-item.current.active > i {
+  animation: studio-pulse 0.9s ease-in-out infinite;
 }
-.next-stage-button span {
-  font-size: 20px;
-  line-height: 1;
+.studio:has(.presentation-paused) .badge.active i,
+.studio:has(.presentation-paused) .rail-item.current.active > i {
+  animation-play-state: paused;
 }
-.next-stage-button:hover,
-.next-stage-button:focus-visible {
-  background: #39587d;
-  outline: 2px solid #99bde8;
-  outline-offset: 1px;
+@media (prefers-reduced-motion: reduce) {
+  .badge.active i,
+  .rail-item.current.active > i {
+    animation: none;
+  }
 }
 
 /* The research sources and entity registry grow independently. Keep both

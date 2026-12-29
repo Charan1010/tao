@@ -5,11 +5,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Protocol
+from uuid import UUID
 
 from fastapi import Request
 from fastapi.responses import FileResponse, Response
 
 from backend.core.models import EpisodeStatus as Status
+from backend.core.models import JobMode
+from backend.providers.azure_image import MAX_IMAGE_BYTES
+from backend.storage.interface import get_json, revision_key
 from backend.storage.local import LocalArtifactStore
 from backend.storage.workflow_state import StateNotFound
 from backend.workflows.contracts import STAGES, BlobPointer, EpisodeState, Stage, StageManifest
@@ -137,6 +141,69 @@ async def resolve_artifact(
     if not pointer or not visible_role(stage, role, pointer):
         raise StateNotFound("Artifact not found")
     return pointer
+
+
+async def resolve_visual_preview(
+    coordinator: WorkflowCoordinator, state: EpisodeState, run_id: UUID, sequence: int
+) -> BlobPointer:
+    """Resolve one immutable, owner-authorized selected-image event (never a raw path)."""
+    if run_id != state.active_run_id or state.active_run.mode != JobMode.PRODUCE:
+        raise StateNotFound("Preview not found")
+    rows = await coordinator.state.list_events(state.episode_id, after=sequence - 1, limit=1)
+    if not rows:
+        raise StateNotFound("Preview not found")
+    event = rows[0]
+    if (
+        event.sequence != sequence
+        or event.episode_id != state.episode_id
+        or event.revision != state.revision
+        or event.run_id != run_id
+        or event.stage != Stage.M6
+        or event.kind != "visual_asset_selected"
+    ):
+        raise StateNotFound("Preview not found")
+    payload = event.payload
+    aid = payload.get("asset_id")
+    attempt = payload.get("attempt")
+    content_type = payload.get("content_type")
+    size = payload.get("size_bytes")
+    expected_review = "synthetic_fixture" if state.input.mode == "demo" else "critic_pass"
+    if (
+        payload.get("status") != "selected"
+        or payload.get("review_status") != expected_review
+        or not isinstance(aid, str)
+        or not re.fullmatch(r"[AI]\d{1,6}", aid)
+        or type(attempt) is not int
+        or not 1 <= attempt <= 3
+        or content_type not in ("image/png", "image/jpeg")
+        or type(size) is not int
+        or not 1 <= size <= MAX_IMAGE_BYTES
+    ):
+        raise StateNotFound("Preview not found")
+    prefix = revision_key(
+        str(state.episode_id),
+        state.revision,
+        "attempts",
+        "visual-01",
+        "assets",
+        aid,
+        f"attempt-{attempt:02d}",
+    )
+    # The persisted critic receipt must agree as well. This path is exclusively
+    # derived from a scoped event, and never accepts a caller-provided blob key.
+    review = await get_json(coordinator.artifacts, prefix + "/review.json")
+    if not isinstance(review, dict) or review.get("status") != expected_review:
+        raise StateNotFound("Preview not found")
+    ext = "png" if content_type == "image/png" else "jpg"
+    try:
+        return BlobPointer(
+            key=prefix + f"/image.{ext}",
+            sha256=payload.get("sha256"),
+            size=size,
+            content_type=content_type,
+        )
+    except ValueError:
+        raise StateNotFound("Preview not found") from None
 
 
 def episode_summary(state: EpisodeState) -> dict:

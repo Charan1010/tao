@@ -350,6 +350,7 @@ async def run_visual_pipeline(
     resume: ResumeVisual | None = None,
     cinematic_refine: bool = False,
     on_candidate_review: Callable[[str, int, str], Awaitable[None]] | None = None,
+    on_asset_selected: Callable[[dict], Awaitable[None]] | None = None,
 ) -> VisualResult:
     limits = limits or VisualLimits()
     style = selected_style(context)
@@ -834,8 +835,19 @@ async def run_visual_pipeline(
             return False
         return False
 
+    async def emit_selected(asset: dict) -> None:
+        # A passed critic response alone is not enough: emit only the actual retained
+        # candidate, after all per-image repair/selection decisions have settled.
+        if (
+            on_asset_selected is not None
+            and asset.get("status") == "ready_for_review"
+            and asset.get("review", {}).get("status") in {"critic_pass", "synthetic_fixture"}
+        ):
+            await on_asset_selected(asset)
+
     for aid in [r["asset_id"] for r in plan["asset_directions"]]:
         await render_asset(next(r for r in plan["asset_directions"] if r["asset_id"] == aid))
+        await emit_selected(assets[aid])
 
     # Fresh runs do their actual-image sequence critique and optional targeted
     # repair in this SAME workflow. No fresh image batch or separate dispatch.
@@ -914,6 +926,7 @@ async def run_visual_pipeline(
                     target_row, sequence_repair=True, reason=target.reason
                 )
                 if replaced:
+                    await emit_selected(assets[aid])
                     geometry_invalidated.add(aid)
                     sequence_repair_results.append(
                         {
@@ -1118,6 +1131,7 @@ async def run_visual_pipeline(
             image_results.append(entry)
             insert_rows.append(entry)
             if ready:
+                await emit_selected(entry)
                 image_data[iid] = result.data
                 parent_cue["start_sample"] = cut["parent_start_sample"]
                 parent_cue["end_sample"] = cut["start_sample"]

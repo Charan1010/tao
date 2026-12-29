@@ -171,11 +171,20 @@ try {
   );
   const plantedAt = Date.now();
   await waitFor(() =>
+    evaluate(
+      "document.querySelector('#M0.visible-stage .badge')?.textContent.includes('Presenting results')",
+    ),
+  );
+  assert.equal(
+    await evaluate("Boolean(document.querySelector('.next-stage-button'))"),
+    false,
+  );
+  await waitFor(() =>
     evaluate("Boolean(document.querySelector('#M1.visible-stage'))"),
   );
   assert.ok(
-    Date.now() - plantedAt >= 10000,
-    "Seed credits and completed brief remain visible before Planner",
+    Date.now() - plantedAt >= 7000,
+    "All four Seed credits remain visible before automatic Planner advance",
   );
   await waitFor(() =>
     evaluate("Boolean(document.querySelector('#M1 .planner-branches'))"),
@@ -394,8 +403,8 @@ try {
     /Still Water/,
   );
 
-  assert.ok(
-    await evaluate("document.querySelectorAll('.badge.done').length===8"),
+  await waitFor(() =>
+    evaluate("document.querySelectorAll('.badge.done').length===8"),
   );
   await waitFor(() =>
     evaluate("document.querySelector('#M7 video').readyState >= 1"),
@@ -473,14 +482,28 @@ try {
     await evaluate("document.querySelector('.header-right .mode').textContent"),
     /SAVED REPLAY/,
   );
-  // Saved Seed is complete, so its presentation may be skipped explicitly.
+  // A saved output still has an active presentation; it must not advance
+  // or show Complete while paused. Resume then advances automatically.
   await waitFor(() =>
     evaluate(
-      "Boolean(document.querySelector('#M0.visible-stage .next-stage-button'))",
+      "document.querySelector('#M0.visible-stage .badge')?.textContent.includes('Presenting results')",
+    ),
+  );
+  assert.equal(
+    await evaluate("Boolean(document.querySelector('.next-stage-button'))"),
+    false,
+  );
+  await evaluate(
+    "document.querySelector('[aria-label=\"Pause walkthrough\"]').click()",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 9000));
+  assert.ok(
+    await evaluate(
+      "Boolean(document.querySelector('#M0.visible-stage .badge.active'))",
     ),
   );
   await evaluate(
-    "document.querySelector('#M0.visible-stage .next-stage-button').click()",
+    "document.querySelector('[aria-label=\"Resume walkthrough\"]').click()",
   );
   await waitFor(() =>
     evaluate("Boolean(document.querySelector('#M1.visible-stage'))"),

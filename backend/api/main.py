@@ -21,6 +21,7 @@ from backend.api.studio import (
     episode_summary,
     episode_view,
     resolve_artifact,
+    resolve_visual_preview,
 )
 from backend.core.config import (
     APP_VERSION,
@@ -378,6 +379,25 @@ def create_app(
         if revision != state.revision:
             raise StateNotFound("Artifact not found")
         pointer = await resolve_artifact(c, state, stage, role)
+        return await request.app.state.delivery.respond(request, pointer)
+
+    @app.api_route(
+        "/api/episodes/{episode_id}/revisions/{revision}/visual-previews/{run_id}/{sequence}",
+        methods=["GET", "HEAD"],
+    )
+    async def visual_preview(
+        request: Request,
+        episode_id: UUID,
+        revision: int,
+        run_id: UUID,
+        sequence: Annotated[int, Path(ge=1, le=2000)],
+    ) -> Response:
+        owner = owner_for(request, settings)
+        c: WorkflowCoordinator = request.app.state.coordinator
+        state = await c.read_owned(episode_id, owner)
+        if revision != state.revision:
+            raise StateNotFound("Preview not found")
+        pointer = await resolve_visual_preview(c, state, run_id, sequence)
         return await request.app.state.delivery.respond(request, pointer)
 
     # Same-origin build, no third-party scripts/CDN and no filesystem path from a client.

@@ -912,15 +912,27 @@ async def test_v3_same_reviewer_repairs_once_and_no_second_sequence_repair(tmp_p
         ]
     )
     provider = ActualReviewFixture()
+    store = LocalArtifactStore(tmp_path)
+    selected_previews = []
+
+    async def selected(asset):
+        assert asset["review"]["status"] == "critic_pass"
+        assert not await store.exists(asset["file"].split("/assets/")[0] + "/asset_manifest.json")
+        selected_previews.append((asset["asset_id"], asset["file"], len(provider.calls)))
+
     result = await run_visual_pipeline(
         c,
-        LocalArtifactStore(tmp_path),
+        store,
         director=director,
         provider=provider,
         review_model=review,
         cinematic_refine=True,
         limits=VisualLimits(max_images=len(ids) + 2, max_repairs=2),
+        on_asset_selected=selected,
     )
+    assert [row[0] for row in selected_previews] == ids
+    assert selected_previews[0][2] == 1
+    assert "/attempt-02/" in selected_previews[-1][1]
     assert len(director.requests) == 1
     assert [r.asset_id for r in provider.calls] == [*ids, target]
     assert result.report["replacement_attempted_asset_ids"] == [target]
@@ -1013,3 +1025,49 @@ async def test_v3_sequence_repair_uses_actual_neighbours_without_new_director(tm
     content = review.requests[-1]["messages"][1]["content"]
     assert "Original candidate" in json.dumps(content)
     assert sum(x["type"] == "image_url" for x in content) >= 3
+
+
+@pytest.mark.asyncio
+async def test_director_and_critic_prioritize_exact_shot_narration_and_emotion():
+    from backend.agents.visual_director import direct_visuals
+    from backend.agents.visual_review import review_image
+
+    context = measured_fixture()
+    plan = anchor_plan(context)
+    first_asset = context.assets[0]
+    first_shot = next(s for s in context.shots if s["asset_id"] == first_asset["asset_id"])
+    context.payload["optional_audio"]["directions"] = [
+        {
+            "shot_id": first_shot["shot_id"],
+            "span_id": "test-span",
+            "intent": "puzzled realization",
+            "style": "reflective",
+            "reason": "Illustrates a shift in emotional delivery.",
+        }
+    ]
+    director = ScriptedLanguageModel([scripted_json(cinematic_wire_plan(plan))])
+    result = await direct_visuals(context, director, mode="llm", canonical_anchors=True)
+    assert result.plan is not None
+    request = director.requests[0]["messages"]
+    assert "Prioritize the exact consuming narration" in request[0]["content"]
+    assert "observable puzzled expression" in request[0]["content"]
+    constraints = json.loads(request[1]["content"])["asset_constraints"]
+    alignment = constraints[0]["narration_alignment"]
+    assert alignment[0]["shot_id"] == first_shot["shot_id"]
+    assert alignment[0]["narration_text_exact"] == first_shot["narration_text_exact"]
+    assert alignment[0]["narration_text_exact"]
+    assert (
+        alignment[0]["visual_intent"]
+        == context.payload["beats"][first_shot["beat_id"]]["visual_intent"]
+    )
+    assert alignment[0]["m5_performance_intents"][0]["intent"] == "puzzled realization"
+
+    reviewer = ScriptedLanguageModel([scripted_json(good_review())])
+    verdict, _ = await review_image(
+        context, plan, plan["asset_directions"][0], bitmap(), [], reviewer
+    )
+    assert verdict["status"] == "critic_pass"
+    messages = reviewer.requests[0]["messages"]
+    assert "major semantic defect" in messages[0]["content"]
+    description = json.loads(messages[1]["content"][0]["text"])
+    assert description["narration_alignment"] == alignment
