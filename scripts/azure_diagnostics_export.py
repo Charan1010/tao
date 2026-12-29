@@ -19,8 +19,8 @@ from scripts import azure_operations as ops
 
 ROOT = re.compile(r"([0-9a-f-]{36}/revisions/[0-9]{4})/([A-Za-z0-9_.\-/]+)")
 SENSITIVE = re.compile(
-    r"(?i)^(authorization|api.?key|azure_.*_key|.*_secret|.*_token|password|client.?secret|"
-    r"connection.?string|.*sas.*|access.?token|refresh.?token|id.?token)$"
+    r"(?i)^(authorization|api.?key|azure_.*_key|secret|token|.*_secret|.*_token|password|"
+    r"client.?secret|connection.?string|.*sas.*|access.?token|refresh.?token|id.?token)$"
 )
 MAX_FILES = 300
 MAX_TOTAL = 32 * 1024 * 1024
