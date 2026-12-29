@@ -391,6 +391,46 @@ try {
   const oldId = await evaluate(
     "document.querySelector('#M7').dataset.episodeId",
   );
+  // Start a saved completed episode from the Replay picker, reusing the exact original.
+  const postCount = [...postRequests.values()].filter(
+    (r) => r.path === "/api/episodes",
+  ).length;
+  await evaluate(`(() => {
+    const picker = document.querySelector('#question');
+    picker.value = 'saved:' + ${JSON.stringify(oldId)};
+    picker.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('.new-episode button').textContent.includes('Start saved Replay')",
+    ),
+  );
+  await evaluate("document.querySelector('.new-episode button').click()");
+  await waitFor(() =>
+    evaluate(
+      `document.querySelector('#M0.visible-stage')?.dataset.episodeId === ${JSON.stringify(oldId)}`,
+    ),
+  );
+  assert.equal(
+    [...postRequests.values()].filter((r) => r.path === "/api/episodes").length,
+    postCount,
+  );
+  assert.match(
+    await evaluate("document.querySelector('.header-right .mode').textContent"),
+    /SAVED REPLAY/,
+  );
+  // A new built-in draft still reserves a new episode, never stale completed progress.
+  await evaluate(`(() => {
+    const picker = document.querySelector('#question');
+    picker.value = picker.querySelector('optgroup:first-child option').value;
+    picker.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await waitFor(() =>
+    evaluate(
+      "document.querySelector('.new-episode button').textContent.includes('Start draft')",
+    ),
+  );
+
   await evaluate("document.querySelector('.new-episode button').click()");
   const newId = await waitFor(async () => {
     const id = await evaluate(

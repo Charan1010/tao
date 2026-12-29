@@ -562,9 +562,11 @@ function Script({
   active,
   paused,
   onDone,
+  savedReplay,
 }: {
   stage: Stage;
   episode: Episode;
+  savedReplay: boolean;
   onApprove: () => void;
   busy: boolean;
   active: boolean;
@@ -668,7 +670,11 @@ function Script({
         <summary>Read complete script · {beats.length} scenes</summary>
         {beats.map(renderBeat)}
       </details>
-      {episode.approval && a?.sha256 === episode.approval.script_sha256 ? (
+      {savedReplay ? (
+        <p className="approved">
+          ✓ Original script approved · saved Replay only, no paid production.
+        </p>
+      ) : episode.approval && a?.sha256 === episode.approval.script_sha256 ? (
         <div className="approval">
           <div className="eyebrow">HUMAN APPROVAL GATE</div>
           <p>
@@ -1457,7 +1463,15 @@ function Images({
     </>
   );
 }
-function Final({ stage, episode }: { stage: Stage; episode: Episode }) {
+function Final({
+  stage,
+  episode,
+  savedReplay,
+}: {
+  stage: Stage;
+  episode: Episode;
+  savedReplay: boolean;
+}) {
   const video = getArt(stage, "video");
   const { doc } = useArtifact(getArt(stage, "render_report"));
   const report = obj(doc);
@@ -1469,7 +1483,11 @@ function Final({ stage, episode }: { stage: Stage; episode: Episode }) {
       <div className="final-meta">
         <span className="eyebrow">
           PRIVATE REVIEW ·{" "}
-          {episode.mode === "demo" ? "RECORDED DEMO" : "LIVE GENERATION"}
+          {savedReplay
+            ? "SAVED REPLAY"
+            : episode.mode === "demo"
+              ? "RECORDED DEMO"
+              : "LIVE GENERATION"}
         </span>
         <h3>From question to film.</h3>
         <p>
@@ -1481,11 +1499,15 @@ function Final({ stage, episode }: { stage: Stage; episode: Episode }) {
         </a>
         <p className="fine">
           Publication blocked until review.{" "}
-          {episode.mode === "demo"
-            ? stage.warnings.some((w) => w.includes("Original recorded review"))
-              ? "Original recorded reel · no new inference or rendering."
-              : "Demo film contains synthetic media."
-            : ""}
+          {savedReplay
+            ? "Original completed reel · no new inference or rendering."
+            : episode.mode === "demo"
+              ? stage.warnings.some((w) =>
+                  w.includes("Original recorded review"),
+                )
+                ? "Original recorded reel · no new inference or rendering."
+                : "Demo film contains synthetic media."
+              : ""}
         </p>
       </div>
     </div>
@@ -1944,6 +1966,7 @@ function StagePanel({
   onDone,
   onService,
   presentationComplete,
+  savedReplay,
 }: {
   stage: Stage;
   questions: ResearchQuestion[];
@@ -1957,10 +1980,11 @@ function StagePanel({
   onDone: () => void;
   onService: (service: string | null) => void;
   presentationComplete: boolean;
+  savedReplay: boolean;
 }) {
   const meta = STAGES.find((s) => s.id === stage.id)!;
   const local = events.filter((e) => e.stage === stage.id);
-  const recorded = episode.mode === "demo";
+  const recorded = episode.mode === "demo" || savedReplay;
   const archiveCount = stage.id === "M5" ? 4 : stage.id === "M7" ? 3 : 0;
   const archivePlayback = active && recorded && outputReady && archiveCount > 0;
   const archive = useSequence(
@@ -2096,6 +2120,7 @@ function StagePanel({
             active={active}
             paused={paused}
             onDone={onDone}
+            savedReplay={savedReplay}
           />
         ) : stage.id === "M4" ? (
           <Storyboard
@@ -2114,7 +2139,11 @@ function StagePanel({
             revealing={active && !outputReady}
           />
         ) : (
-          <Final stage={shownStage} episode={episode} />
+          <Final
+            stage={shownStage}
+            episode={episode}
+            savedReplay={savedReplay}
+          />
         )}
       </div>
     </section>
@@ -2317,6 +2346,19 @@ function App() {
     [scale, setScale] = useState(0.5),
     [paid, setPaid] = useState(false),
     [mode, setMode] = useState<"demo" | "live">("demo");
+  const [savedReplayId, setSavedReplayId] = useState<string | null>(null);
+  const [playbackVersion, setPlaybackVersion] = useState(0);
+  const savedSources = list.filter(
+    (row) => row.status === "complete" && row.next_stage === null,
+  );
+  const selectedSaved =
+    mode === "demo"
+      ? savedSources.find((row) => question === "saved:" + row.episode_id)
+      : undefined;
+  const replayingSaved =
+    !!episode &&
+    episode.status === "complete" &&
+    savedReplayId === episode.episode_id;
   const cursor = useRef(0),
     createKey = useRef<string | null>(null),
     requestFingerprint = useRef(""),
@@ -2522,6 +2564,28 @@ function App() {
   async function create(e: React.FormEvent) {
     e.preventDefault();
     if (!config || busy) return;
+    if (mode === "demo" && question.startsWith("saved:")) {
+      if (!selectedSaved) {
+        setError(
+          "That saved episode is no longer complete or available. Choose another Replay.",
+        );
+        return;
+      }
+      setError("");
+      newEpisode.current = selectedSaved.episode_id;
+      setSavedReplayId(selectedSaved.episode_id);
+      setPlaybackVersion((n) => n + 1);
+      if (selectedSaved.episode_id !== id) {
+        setEpisode(null);
+        setEvents([]);
+        setId(selectedSaved.episode_id);
+      }
+      goto("M0");
+      setPaused(false);
+      setFollow(true);
+      return; // only GETs to the existing owner-owned episode; never launch or pay for a job
+    }
+    setSavedReplayId(null);
     setBusy(true);
     setError("");
     const body = {
@@ -2566,7 +2630,7 @@ function App() {
     }
   }
   async function approve() {
-    if (!episode?.approval || busy) return;
+    if (!episode?.approval || busy || replayingSaved) return;
     setBusy(true);
     try {
       await api(`/api/episodes/${episode.episode_id}/approve`, {
@@ -2602,9 +2666,11 @@ function App() {
         <div className="header-right">
           <span className="mode">
             {config
-              ? mode === "live"
-                ? "PRIVATE LIVE STUDIO"
-                : "RECORDED DEMO · NO PAID CALLS"
+              ? replayingSaved
+                ? "SAVED REPLAY · NO PAID CALLS"
+                : mode === "live"
+                  ? "PRIVATE LIVE STUDIO"
+                  : "RECORDED DEMO · NO PAID CALLS"
               : "CONNECTING"}
           </span>
           <Recorder onError={setError} />
@@ -2717,9 +2783,26 @@ function App() {
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
               >
-                {config.demo_questions.map((q) => (
-                  <option key={q}>{q}</option>
-                ))}
+                <optgroup label="Original recorded examples">
+                  {config.demo_questions.map((q) => (
+                    <option key={q}>{q}</option>
+                  ))}
+                </optgroup>
+                {savedSources.length > 0 && (
+                  <optgroup label="Your completed episodes">
+                    {savedSources.map((row) => (
+                      <option
+                        key={row.episode_id}
+                        value={"saved:" + row.episode_id}
+                      >
+                        {row.question} ·{" "}
+                        {row.mode === "live"
+                          ? "saved live run"
+                          : "saved Replay"}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             ) : (
               <textarea
@@ -2732,7 +2815,12 @@ function App() {
                 required
               />
             )}
-            {mode === "demo" && config?.recorded_samples?.[question] ? (
+            {selectedSaved ? (
+              <p className="fine">
+                Original completed episode · existing script, media and events ·
+                no new jobs or paid calls.
+              </p>
+            ) : mode === "demo" && config?.recorded_samples?.[question] ? (
               <p className="fine">
                 Original recorded review · {config.recorded_samples[question]}s
                 · Atmospheric · no new model calls
@@ -2799,7 +2887,11 @@ function App() {
                 (mode === "live" && !paid)
               }
             >
-              {busy ? "Working…" : "Start draft →"}
+              {busy
+                ? "Working…"
+                : selectedSaved
+                  ? "Start saved Replay →"
+                  : "Start draft →"}
             </button>
           </form>
           {activeStage && (
@@ -2820,6 +2912,7 @@ function App() {
                 className={s.episode_id === id ? "selected" : ""}
                 key={s.episode_id}
                 onClick={() => {
+                  setSavedReplayId(null);
                   setId(s.episode_id);
                   setFollow(true);
                 }}
@@ -2854,6 +2947,9 @@ function App() {
                 className="playback-control"
                 onClick={() => {
                   newEpisode.current = episode.episode_id;
+                  if (episode.status === "complete")
+                    setSavedReplayId(episode.episode_id);
+                  setPlaybackVersion((n) => n + 1);
                   goto("M0");
                   setFollow(true);
                   setPaused(false);
@@ -2866,7 +2962,7 @@ function App() {
               <ServiceRail
                 events={visibleEvents}
                 stage={active}
-                recorded={episode.mode === "demo"}
+                recorded={episode.mode === "demo" || replayingSaved}
                 replayService={
                   headerService?.stage === active ? headerService.name : null
                 }
@@ -2888,7 +2984,7 @@ function App() {
             {episode && episode.episode_id === id ? (
               displayedStages.map((s) => (
                 <StagePanel
-                  key={episode.episode_id + s.id}
+                  key={episode.episode_id + s.id + playbackVersion}
                   stage={s}
                   questions={questions}
                   episode={episode}
@@ -2900,6 +2996,7 @@ function App() {
                   paused={paused}
                   onDone={() => setPresented(s.id)}
                   presentationComplete={presented === s.id}
+                  savedReplay={replayingSaved}
                   onService={(name) =>
                     setHeaderService((prev) =>
                       prev?.stage === s.id && prev.name === name
