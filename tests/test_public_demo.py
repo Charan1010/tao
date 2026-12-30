@@ -1,6 +1,8 @@
 """Offline tests of the same FastAPI entrypoint used in the deployed Container App."""
 
+import io
 import json
+import wave
 from hashlib import sha256
 from uuid import uuid4
 from zipfile import ZipFile
@@ -38,13 +40,80 @@ def pack(tmp_path, monkeypatch):
                 "content_type": kind,
             }
 
-        add("M2", "plan", {"research_questions": [{"objective": "Recorded objective"}]})
+        add(
+            "M2",
+            "plan",
+            {"research_questions": [{"id": "rq01", "objective": "Recorded objective"}]},
+        )
         add(
             "M2",
             "evidence",
             {"evidence": [{"work": "Gita", "locus": "bg:2.47", "secret": "private"}]},
         )
-        add("M2", "transcript", {"private": "never expose this"})
+        add(
+            "M2",
+            "transcript",
+            {
+                "private": "never expose this",
+                "question_reports": [
+                    {
+                        "question_id": "rq01",
+                        "tool_calls": [{"receipt_id": "R01"}, {"receipt_id": "R02"}],
+                    }
+                ],
+            },
+        )
+        add(
+            "M2",
+            "receipt_index",
+            {
+                "receipts": [
+                    {
+                        "receipt_id": "R01",
+                        "tool_name": "get_entity_network",
+                        "arguments": {"private": "never"},
+                    },
+                    {"receipt_id": "R02", "tool_name": "get_verse"},
+                ]
+            },
+        )
+        add(
+            "M2",
+            "receipt_R01",
+            {
+                "result": {
+                    "structuredContent": {
+                        "id": "private/entity-1",
+                        "label": "Karma",
+                        "connections": [
+                            {
+                                "other": {"id": "private/entity-2", "label": "Action"},
+                                "direction": "outgoing",
+                                "predicate": "relates_to",
+                                "private": "never expose",
+                            }
+                        ],
+                    }
+                }
+            },
+        )
+        add(
+            "M2",
+            "receipt_R02",
+            {
+                "result": {
+                    "structuredContent": {
+                        "locus": "bg:2.47",
+                        "english": {
+                            "alignment": "verse",
+                            "text": "Recorded excerpt",
+                            "translator": "Recorded translator",
+                            "licence": "Recorded licence",
+                        },
+                    }
+                }
+            },
+        )
         add(
             "M3",
             "script",
@@ -55,8 +124,27 @@ def pack(tmp_path, monkeypatch):
                 ],
             },
         )
-        add("M4", "storyboard", {"shots": [{"asset_id": "A001"}]})
-        add("M5", "narration_master", b"sample-narration", "audio/wav", "wav")
+        add(
+            "M4",
+            "storyboard",
+            {
+                "shots": [
+                    {
+                        "asset_id": "A001",
+                        "framing": "Close view",
+                        "motion": "slow_push",
+                        "transition": "cut",
+                        "narration_text_exact": "A thought",
+                        "private": "never expose this",
+                    }
+                ]
+            },
+        )
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as recording:
+            recording.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+            recording.writeframes(b"\x00\x20" * 480)
+        add("M5", "narration_master", wav.getvalue(), "audio/wav", "wav")
         add(
             "M6",
             "asset_manifest",
@@ -64,11 +152,17 @@ def pack(tmp_path, monkeypatch):
                 "assets": [
                     {"asset_id": "A001", "status": "ready_for_review"},
                     {"asset_id": "A002", "status": "needs_review"},
+                    {"asset_id": "A003", "status": "ready_for_review"},
+                    {"asset_id": "A004", "status": "selected"},
+                    {"asset_id": "A005", "status": "ready_for_review"},
+                    {"asset_id": "A006", "status": "selected"},
                 ]
             },
         )
         add("M6", "asset_A001", b"selected-image", "image/png", "png")
         add("M6", "asset_A002", b"rejected-image", "image/png", "png")
+        for i in range(3, 7):
+            add("M6", f"asset_A{i:03d}", f"selected-image-{i}".encode(), "image/png", "png")
         add("M7", "video", b"pre-rendered-video", "video/mp4", "mp4")
         meta["episodes"][name] = {
             "question": recorded_replay.QUESTIONS[name],
@@ -108,7 +202,54 @@ def test_public_routes_only_and_no_azure_clients(tmp_path, monkeypatch, pack):
         data = client.get("/public-demo/data?sample=gita")
         assert data.status_code == 200
         assert data.json()["sources"] == [{"work": "Gita", "locus": "bg:2.47"}]
-        assert data.json()["images"] == ["image-1"]
+        assert data.json()["images"] == [f"image-{i}" for i in range(1, 6)]
+        assert (
+            client.get("/public-demo/media?sample=gita&role=image-5").content == b"selected-image-6"
+        )
+        projected = data.json()
+        assert projected["research"] == [
+            {
+                "events": [
+                    {
+                        "tool": "get_entity_network",
+                        "nodes": [
+                            {"id": "n1", "label": "Karma", "kind": "entity"},
+                            {"id": "n2", "label": "Action", "kind": "entity"},
+                        ],
+                        "edges": [{"source": "n1", "target": "n2", "predicate": "relates_to"}],
+                    },
+                    {
+                        "tool": "get_verse",
+                        "nodes": [{"id": "n3", "label": "bg:2.47", "kind": "verse"}],
+                        "edges": [],
+                        "verse": {
+                            "locus": "bg:2.47",
+                            "text": "Recorded excerpt",
+                            "language": "English",
+                            "attribution": "Recorded translator",
+                            "licence": "Recorded licence",
+                        },
+                    },
+                ]
+            }
+        ]
+        assert projected["shots"] == [
+            {
+                "framing": "Close view",
+                "motion": "slow_push",
+                "transition": "cut",
+                "narration": "A thought",
+                "verse_locus": "",
+                "verse_card": False,
+                "image": "image-1",
+                "quotes": [],
+            }
+        ]
+        assert len(projected["waveform"]) == 180 and all(p == 0.25 for p in projected["waveform"])
+        assert (
+            client.get("/public-demo/data?sample=katha").json()["research"] == projected["research"]
+        )
+        assert "receipt_id" not in data.text and "result_blob" not in data.text
         assert "private" not in data.text and "source_episode_id" not in data.text
         video = client.get("/public-demo/media?sample=gita&role=reel")
         assert video.content == b"pre-rendered-video"
@@ -128,7 +269,7 @@ def test_public_routes_only_and_no_azure_clients(tmp_path, monkeypatch, pack):
             "/public-demo/data?sample=gita&episode_id=secret",
             "/public-demo/data?sample=gita&sample=katha",
             "/public-demo/media?sample=gita&role=transcript",
-            "/public-demo/media?sample=gita&role=image-2",
+            "/public-demo/media?sample=gita&role=image-6",
             "/public-demo/media?sample=../../&role=reel",
             "/public-demo/media?sample=gita&role=../../secret",
             "/public-demo/media?sample=gita&role=reel&blob=/private",

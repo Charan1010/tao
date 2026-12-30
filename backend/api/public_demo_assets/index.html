@@ -1,28 +1,43 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tao · Sūtradhāra — Public Demo</title>
-<link rel="stylesheet" href="/public-demo/style.css">
-<script defer src="/public-demo/script.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tao · Sūtradhāra — Public Demo</title>
+  <link rel="stylesheet" href="/public-demo/style.css">
+  <script defer src="/public-demo/script.js"></script>
 </head>
 <body>
-<main>
-<header><p class="eyebrow">TAO · SŪTRADHĀRA</p><h1>Plant a seed.<br>Create a reel.</h1>
-<p>Watch how a knowledge graph and an agentic AI pipeline turn a philosophical thought into a cinematic reel.</p>
-<p class="badge">PUBLIC DEMO · Recorded examples only · No new AI calls</p></header>
-<section class="panel">
-<label for="sample">Choose a recorded example</label>
-<select id="sample" disabled></select>
-<button id="start" disabled>Replay example</button>
-<p class="muted">Everything shown is pre-generated. No account, new queries, paid generation, or jobs are available in this public preview.</p>
-<p id="error" role="alert"></p>
-</section>
-<section id="walkthrough" hidden aria-label="Recorded walkthrough">
-<nav id="stages" aria-label="Pipeline stages"></nav>
-<section id="stage" class="panel" aria-live="polite"></section>
-<div class="controls"><button id="previous">Previous stage</button><button id="next">Next stage</button></div>
-</section>
-<footer>Current source integration: Viśvarūpa knowledge graph, created by Himanshu Mohanty. Recorded presentation, not a live execution.</footer>
-</main>
-</body></html>
+  <main class="studio">
+    <header class="top">
+      <div class="wordmark"><span class="logo" aria-hidden="true">T</span><div><strong>TAO · SŪTRADHĀRA</strong><small>SEED TO REEL</small></div></div>
+      <span class="mode">PUBLIC DEMO · PRERECORDED · NO NEW AI CALLS</span>
+    </header>
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-title"><span class="eyebrow">PHILOSOPHY STUDIO</span><h1>Plant a seed.<br>Create a reel.</h1><p>Watch a recorded journey from question to film.</p></div>
+        <div class="pipeline-nav"><div class="rail-title"><span class="eyebrow">PIPELINE</span><span id="completion">0/8</span></div><nav id="stages" aria-label="Pipeline stages"></nav></div>
+        <section class="new-episode"><span class="eyebrow">RECORDED REPLAY</span><label for="sample">Choose a creative seed</label><select id="sample" disabled></select><button id="start" class="primary" disabled>Start replay →</button><p>No account, custom questions, new generation or jobs.</p><p id="error" role="alert"></p></section>
+        <footer>Knowledge graph: Viśvarūpa, created by Himanshu Mohanty. <br>Recorded examples only.</footer>
+      </aside>
+      <div class="main-column">
+        <div class="walkthrough-bar">
+          <div class="playback"><button id="pause" disabled aria-label="Pause walkthrough">Ⅱ Pause</button><button id="restart" disabled>Restart walkthrough</button></div>
+          <div class="service-rail" id="services" aria-label="Recorded workflow roles"></div>
+        </div>
+        <div class="cinematic-canvas">
+          <div id="welcome" class="welcome">
+            <span class="seed-emblem" aria-hidden="true">T</span><span class="eyebrow">A SOURCE-GROUNDED PHILOSOPHY STUDIO</span>
+            <h2>Plant a seed.<br>Watch a reel grow.</h2>
+            <p>Choose a recorded question to follow the original research, script, storyboard, narration, imagery and finished reel.</p>
+            <span class="welcome-note">Prerendered examples · no new AI calls</span>
+          </div>
+          <section id="walkthrough" hidden aria-label="Recorded walkthrough">
+            <section id="stage" class="stage-panel cinematic-stage" aria-label="Current stage"></section>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
