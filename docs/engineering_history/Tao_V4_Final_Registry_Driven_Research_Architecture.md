@@ -153,16 +153,13 @@ Simplified from the actual implementation (not standalone production code):
 
 ```python
 pending_loci = {
-    locus for locus in registry["verse_locus"]
+    locus
+    for locus in registry["verse_locus"]
     if is_exact_verse_locus(locus)
     and locus not in fetched_loci
     and locus not in attempted_verse_loci
 }
-pending_entities = (
-    registry["entity_id"]
-    - expanded_entities
-    - attempted_entity_ids
-)
+pending_entities = registry["entity_id"] - expanded_entities - attempted_entity_ids
 
 has_core_work = bool(pending_loci or pending_entities)
 
