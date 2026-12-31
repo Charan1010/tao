@@ -20,6 +20,8 @@ reviewed adapters; they are not automatically interchangeable today.
 
 ## Architecture
 
+[Engineering history and failure ledger](docs/engineering_history/README.md) — original design decisions, actual research failures and fixes, and stage-specific implementation notes.
+
 [![Whole Tao pipeline, M0–M7](docs/architecture/overview.png)](docs/architecture/overview.png)
 
 | Stage | Workflow |
