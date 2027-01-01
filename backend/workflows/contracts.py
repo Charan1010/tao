@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
@@ -182,6 +182,19 @@ class WorkflowRun(StrictModel):
     operation_ref: str | None = Field(default=None, min_length=1, max_length=1024)
 
 
+class AutonomousDemoBinding(StrictModel):
+    """Internal-only scheduling provenance; never accepted by public EpisodeInput."""
+
+    policy_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,63}$")
+    local_day: date
+    attempt: int = Field(ge=1, le=2)
+    dry_run: Literal[True] = True
+
+    @property
+    def request_key(self) -> str:
+        return f"daily-demo-{self.policy_id}-{self.local_day.isoformat()}-{self.attempt}"
+
+
 class Approval(StrictModel):
     owner: OwnerIdentity
     revision: Revision
@@ -189,6 +202,17 @@ class Approval(StrictModel):
     draft_manifest: BlobPointer
     approved_at: datetime
     authorize_paid_calls: bool
+    source: Literal["human", "machine_offline"] = "human"
+    review_proof: BlobPointer | None = None
+
+    @model_validator(mode="after")
+    def _machine_proof(self) -> Approval:
+        if self.source == "machine_offline":
+            if self.authorize_paid_calls or self.review_proof is None:
+                raise ValueError("Offline machine approval requires review proof and no paid calls")
+        elif self.review_proof is not None:
+            raise ValueError("Human approval must not carry an autonomous review proof")
+        return self
 
 
 class EpisodeState(StrictModel):
@@ -208,7 +232,19 @@ class EpisodeState(StrictModel):
     failure_manifest: BlobPointer | None = None
     candidate_script: BlobPointer | None = None
     approval: Approval | None = None
+    autonomous_demo: AutonomousDemoBinding | None = None
     safe_error: str | None = None
+
+    @model_validator(mode="after")
+    def _autonomous_integrity(self) -> EpisodeState:
+        if self.autonomous_demo is not None:
+            if self.input.mode != "demo" or self.input.draft_paid_authorized:
+                raise ValueError("Autonomous offline binding cannot authorize live input")
+            if self.approval is not None and self.approval.source != "machine_offline":
+                raise ValueError("Autonomous demo cannot use human approval provenance")
+        elif self.approval is not None and self.approval.source != "human":
+            raise ValueError("Machine approval requires explicit offline binding")
+        return self
 
     @property
     def active_run(self) -> WorkflowRun:

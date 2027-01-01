@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from backend.core.models import EpisodeStatus as S
@@ -16,6 +17,7 @@ from backend.storage.workflow_state import StateConflict, StateNotFound, StateSt
 from backend.workflows.contracts import (
     STAGES,
     Approval,
+    AutonomousDemoBinding,
     BlobPointer,
     EpisodeInput,
     EpisodeState,
@@ -25,6 +27,9 @@ from backend.workflows.contracts import (
     StageManifest,
     WorkflowRun,
 )
+
+if TYPE_CHECKING:
+    from backend.workflows.daily_approval import IndependentJudge
 
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
@@ -79,12 +84,39 @@ def _replay_allowed(state: EpisodeState, manifest: StageManifest, claim_id: UUID
 
 
 class WorkflowCoordinator:
-    def __init__(self, state: StateStore, artifacts: ArtifactStore) -> None:
+    def __init__(
+        self, state: StateStore, artifacts: ArtifactStore, *, autonomous_demo_enabled: bool = False
+    ) -> None:
         self.state = state
         self.artifacts = artifacts
+        self.autonomous_demo_enabled = autonomous_demo_enabled
 
     async def create_episode(
         self, owner: OwnerIdentity, inputs: EpisodeInput, *, idempotency_key: str
+    ) -> LaunchReservation:
+        return await self._create_episode(owner, inputs, idempotency_key=idempotency_key)
+
+    async def reserve_autonomous_demo(
+        self, owner: OwnerIdentity, inputs: EpisodeInput, binding: AutonomousDemoBinding
+    ) -> LaunchReservation:
+        if (
+            not self.autonomous_demo_enabled
+            or inputs.mode != "demo"
+            or inputs.draft_paid_authorized
+        ):
+            raise StateConflict("Autonomous live dispatch is not implemented")
+        binding = AutonomousDemoBinding.model_validate(binding.model_dump())
+        return await self._create_episode(
+            owner, inputs, idempotency_key=binding.request_key, binding=binding
+        )
+
+    async def _create_episode(
+        self,
+        owner: OwnerIdentity,
+        inputs: EpisodeInput,
+        *,
+        idempotency_key: str,
+        binding: AutonomousDemoBinding | None = None,
     ) -> LaunchReservation:
         if not _IDEMPOTENCY_KEY.fullmatch(idempotency_key):
             raise ValueError("Invalid idempotency key")
@@ -99,6 +131,7 @@ class WorkflowCoordinator:
             episode_id=episode_id,
             owner=owner,
             input=inputs,
+            autonomous_demo=binding,
             created_at=now,
             updated_at=now,
             status=S.DRAFT_REQUESTED,
@@ -110,7 +143,16 @@ class WorkflowCoordinator:
         created = await self.state.create(
             state,
             idempotency_key=idempotency_key,
-            request_hash=sha256_hex(json_bytes(inputs.model_dump(mode="json"))),
+            request_hash=sha256_hex(
+                json_bytes(
+                    inputs.model_dump(mode="json")
+                    if binding is None
+                    else {
+                        "input": inputs.model_dump(mode="json"),
+                        "autonomous_demo": binding.model_dump(mode="json"),
+                    }
+                )
+            ),
         )
         return LaunchReservation(created.snapshot.state, created.created)
 
@@ -223,6 +265,26 @@ class WorkflowCoordinator:
                 raise StateConflict("Production has no approval")
             await self._verify(initial.approval.script)
             await self._verify(initial.approval.draft_manifest)
+            if initial.approval.source == "machine_offline":
+                if initial.input.mode != "demo" or initial.autonomous_demo is None:
+                    raise StateConflict("Offline machine approval cannot authorize live work")
+                assert initial.approval.review_proof is not None
+                await self._verify(initial.approval.review_proof)
+                from backend.workflows.daily_approval import MachineReviewProof
+
+                proof = MachineReviewProof.model_validate_json(
+                    await self.artifacts.get_bytes(initial.approval.review_proof.key)
+                )
+                if (
+                    proof.episode_id != initial.episode_id
+                    or proof.owner != initial.owner
+                    or proof.revision != initial.revision
+                    or proof.policy_id != initial.autonomous_demo.policy_id
+                    or proof.local_day != initial.autonomous_demo.local_day
+                    or proof.script_sha256 != initial.approval.script.sha256
+                    or proof.m3_sha256 != initial.approval.draft_manifest.sha256
+                ):
+                    raise StateConflict("Offline machine proof does not match production")
 
         def change(state: EpisodeState) -> None:
             run = _current_run(state, revision, run_id, mode)
@@ -435,6 +497,48 @@ class WorkflowCoordinator:
         *,
         authorize_paid_calls: bool,
     ) -> EpisodeState:
+        return await self._approve_exact(
+            episode_id,
+            owner,
+            revision,
+            script_sha256,
+            authorize_paid_calls=authorize_paid_calls,
+            machine_proof=None,
+        )
+
+    async def approve_autonomous_demo(
+        self, episode_id: UUID, owner: OwnerIdentity, judge: IndependentJudge
+    ) -> EpisodeState:
+        """Internal offline transition: generate and verify proof; no caller-provided proof."""
+        from backend.workflows.daily_approval import review_dry_run
+
+        initial = await self.read_owned(episode_id, owner)
+        binding = initial.autonomous_demo
+        if not self.autonomous_demo_enabled or binding is None or initial.input.mode != "demo":
+            raise StateConflict("Autonomous live approval is not implemented")
+        proof, pointer = await review_dry_run(
+            self, owner, episode_id, policy_id=binding.policy_id, day=binding.local_day, judge=judge
+        )
+        await self._verify(pointer)
+        return await self._approve_exact(
+            episode_id,
+            owner,
+            proof.revision,
+            proof.script_sha256,
+            authorize_paid_calls=False,
+            machine_proof=pointer,
+        )
+
+    async def _approve_exact(
+        self,
+        episode_id: UUID,
+        owner: OwnerIdentity,
+        revision: int,
+        script_sha256: str,
+        *,
+        authorize_paid_calls: bool,
+        machine_proof: BlobPointer | None,
+    ) -> EpisodeState:
         initial = await self.read_owned(episode_id, owner)
         if (
             initial.status != S.AWAITING_APPROVAL
@@ -443,6 +547,33 @@ class WorkflowCoordinator:
             or initial.candidate_script.sha256 != script_sha256
         ):
             raise StateConflict("Approval does not identify the current reviewed script")
+        if machine_proof is None and initial.autonomous_demo is not None:
+            raise StateConflict("Autonomous demo requires its separate machine approval")
+        if machine_proof is not None:
+            if (
+                not self.autonomous_demo_enabled
+                or initial.autonomous_demo is None
+                or initial.input.mode != "demo"
+                or authorize_paid_calls
+            ):
+                raise StateConflict("Offline machine approval cannot authorize live work")
+            from backend.workflows.daily_approval import MachineReviewProof
+
+            await self._verify(machine_proof)
+            proof = MachineReviewProof.model_validate_json(
+                await self.artifacts.get_bytes(machine_proof.key)
+            )
+            if (
+                proof.episode_id != initial.episode_id
+                or proof.owner != initial.owner
+                or proof.revision != initial.revision
+                or proof.policy_id != initial.autonomous_demo.policy_id
+                or proof.local_day != initial.autonomous_demo.local_day
+                or proof.m2_sha256 != initial.stage_manifests[Stage.M2].sha256
+                or proof.m3_sha256 != initial.stage_manifests[Stage.M3].sha256
+                or proof.script_sha256 != script_sha256
+            ):
+                raise StateConflict("Machine approval provenance does not match reserved episode")
         # Check immutable exact bytes before approval, not only a client-provided hash.
         await self._verify(initial.candidate_script)
         await self._verify(initial.stage_manifests[Stage.M3])
@@ -455,6 +586,7 @@ class WorkflowCoordinator:
                 state.status != S.AWAITING_APPROVAL
                 or state.revision != revision
                 or state.candidate_script != initial.candidate_script
+                or state.autonomous_demo != initial.autonomous_demo
                 or state.stage_manifests.get(Stage.M3) != initial.stage_manifests[Stage.M3]
             ):
                 raise StateConflict("Approval lost the revision/state race")
@@ -468,6 +600,8 @@ class WorkflowCoordinator:
                 draft_manifest=state.stage_manifests[Stage.M3],
                 approved_at=now,
                 authorize_paid_calls=authorize_paid_calls,
+                source="machine_offline" if machine_proof is not None else "human",
+                review_proof=machine_proof,
             )
             _transition(state, S.PRODUCTION_REQUESTED)
             _transition(state, S.STARTING_PRODUCTION)
