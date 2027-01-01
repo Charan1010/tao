@@ -7,6 +7,8 @@ from backend.providers.instagram import Config, Episode, Ledger, Publisher, Publ
 
 
 class Fake:
+    offline_only = True
+
     def __init__(self, status="FINISHED", fail=False, username="tao_sutradhara"):
         self.calls = []
         self.status, self.fail, self.username = status, fail, username
@@ -130,6 +132,25 @@ class Tests(unittest.TestCase):
                 granted_scopes=frozenset({"instagram_basic", "instagram_content_publish"}),
             )
 
+    def test_stale_poller_returns_persisted_terminal_not_its_guess(self):
+        fake = Fake(status="IN_PROGRESS")
+        p = self.pub(fake)
+        self.assertEqual(p.run(self.episode).state, "CONTAINER_CREATED")
+        original = self.ledger.transition
+
+        def racing(account, episode, previous, state, **kwargs):
+            if state == "EXPIRED":
+                original(account, episode, previous, "PUBLISH_PENDING")
+                original(account, episode, "PUBLISH_PENDING", "PUBLISHED", media="789")
+                return False
+            return original(account, episode, previous, state, **kwargs)
+
+        self.ledger.transition = racing
+        fake.status = "EXPIRED"
+        result = p.run(self.episode)
+        self.assertEqual(result.state, "PUBLISHED")
+        self.assertEqual(result.media_id, "789")
+
     def test_caption_immutable_after_reservation(self):
         fake = Fake(status="IN_PROGRESS")
         p = self.pub(fake)
@@ -157,6 +178,18 @@ class Tests(unittest.TestCase):
         p.run(self.episode)
         with self.assertRaisesRegex(PublishError, "duplicate"):
             p.run(Episode("e2", self.video, "different"))
+
+    def test_unmarked_transport_refused_before_io(self):
+        fake = Fake()
+        fake.offline_only = False
+        publisher = self.pub(fake)
+        with self.assertRaisesRegex(PublishError, "actual Instagram transport is disabled"):
+            publisher.run(self.episode)
+        with self.assertRaisesRegex(PublishError, "actual Instagram transport is disabled"):
+            publisher.call("POST", "123/media_publish")
+        self.assertEqual(fake.calls, [])
+        with self.assertRaisesRegex(PublishError, "missing publication"):
+            self.ledger.read("123", "e1")
 
 
 if __name__ == "__main__":

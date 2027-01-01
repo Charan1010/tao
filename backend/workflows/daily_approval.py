@@ -7,7 +7,7 @@ from datetime import date
 from typing import Literal, Protocol
 from uuid import UUID
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from backend.agents.scriptwriter import (
     ScriptContext,
@@ -19,7 +19,7 @@ from backend.agents.scriptwriter import (
 from backend.core.models import EpisodeStatus
 from backend.storage.interface import json_bytes, revision_key, sha256_hex
 from backend.storage.workflow_state import StateConflict
-from backend.workflows.contracts import BlobPointer, OwnerIdentity, Sha256, Stage
+from backend.workflows.contracts import BlobPointer, EpisodeState, OwnerIdentity, Sha256, Stage
 from backend.workflows.coordinator import WorkflowCoordinator
 from backend.workflows.daily import FrozenModel
 
@@ -47,6 +47,8 @@ class JudgeAssessment(FrozenModel):
 class IndependentJudge(Protocol):
     """The future live adapter must be independently configured and spend-guarded."""
 
+    offline_only: Literal[True]
+
     @property
     def version(self) -> str: ...
     async def assess(self, request: JudgeRequest) -> JudgeAssessment: ...
@@ -64,10 +66,42 @@ class MachineReviewProof(FrozenModel):
     context_sha256: Sha256
     evaluator_version: str = Field(min_length=1, max_length=120)
     assessment: JudgeAssessment
+    verified_evidence_ids: tuple[str, ...] = Field(min_length=1, max_length=128)
     source: Literal["machine_offline"] = "machine_offline"
     result: Literal["passed_offline_review"] = "passed_offline_review"
     # This is review evidence, not an Approval or paid permission.
     dry_run: Literal[True] = True
+
+    @model_validator(mode="after")
+    def _approved_assessment(self) -> MachineReviewProof:
+        if not _assessment_passes(
+            self.assessment,
+            self.script_sha256,
+            self.context_sha256,
+            set(self.verified_evidence_ids),
+        ) or len(self.verified_evidence_ids) != len(set(self.verified_evidence_ids)):
+            raise ValueError("Machine review proof does not meet approval requirements")
+        return self
+
+
+def _assessment_passes(
+    assessment: JudgeAssessment, script_hash: str, context_hash: str, available: set[str]
+) -> bool:
+    return (
+        assessment.script_sha256 == script_hash
+        and assessment.context_sha256 == context_hash
+        and len(assessment.evidence_ids) == len(set(assessment.evidence_ids))
+        and set(assessment.evidence_ids) <= available
+        and bool(assessment.evidence_ids)
+        and not assessment.blocking_issues
+        and min(
+            assessment.source_alignment,
+            assessment.hook_and_payoff,
+            assessment.accessible_narrative,
+            assessment.relevance,
+        )
+        >= 4
+    )
 
 
 async def _json(c: WorkflowCoordinator, pointer: BlobPointer) -> dict:
@@ -83,23 +117,10 @@ async def _json(c: WorkflowCoordinator, pointer: BlobPointer) -> dict:
     return result
 
 
-async def review_dry_run(
-    c: WorkflowCoordinator,
-    owner: OwnerIdentity,
-    episode_id: UUID,
-    *,
-    policy_id: str,
-    day: date,
-    judge: IndependentJudge,
-) -> tuple[MachineReviewProof, BlobPointer]:
-    """Fail closed on invalid evidence or review; persist an immutable dry-run proof.
-
-    The episode remains AWAITING_APPROVAL. A later autonomous-only state transition
-    must check policy, machine identity and aggregate spend before accepting a live proof.
-    """
-    state = await c.read_owned(episode_id, owner)
-    if state.input.mode != "demo" or state.status != EpisodeStatus.AWAITING_APPROVAL:
-        raise StateConflict("Offline daily review requires an awaiting demo episode")
+async def _review_inputs(
+    c: WorkflowCoordinator, state: EpisodeState
+) -> tuple[JudgeRequest, set[str]]:
+    """Rebuild exact source context from immutable M2/M3 manifests, without model calls."""
     if state.candidate_script is None:
         raise StateConflict("Offline daily review has no candidate")
     research = await c.read_manifest(state, Stage.M2, verify_outputs=True)
@@ -173,29 +194,83 @@ async def review_dry_run(
         script=script_doc,
         context=context_doc,
     )
-    # Any timeout/abstention is a failure, not an automatic pass.
-    try:
-        assessment = JudgeAssessment.model_validate((await judge.assess(request)).model_dump())
-    except Exception as exc:
-        raise StateConflict("Independent daily judge did not provide a valid verdict") from exc
     available = {
         item.evidence_id
         for item in rebuilt.evidence_candidates
         if item.verification_status == "verified_quote"
     }
+    if not available:
+        raise StateConflict("Daily review has no verified evidence")
+    return request, available
+
+
+async def verify_machine_proof(
+    c: WorkflowCoordinator, state: EpisodeState, pointer: BlobPointer
+) -> MachineReviewProof:
+    """Revalidate hashed proof, live-disable state and deterministic source evidence at claim."""
+    binding = state.autonomous_demo
     if (
-        assessment.script_sha256 != request.script_sha256
-        or assessment.context_sha256 != request.context_sha256
-        or not set(assessment.evidence_ids) <= available
-        or assessment.blocking_issues
-        or min(
-            assessment.source_alignment,
-            assessment.hook_and_payoff,
-            assessment.accessible_narrative,
-            assessment.relevance,
-        )
-        < 4
+        not c.autonomous_demo_enabled
+        or binding is None
+        or state.input.mode != "demo"
+        or state.input.draft_paid_authorized
+        or state.candidate_script is None
     ):
+        raise StateConflict("Offline machine approval disabled or missing explicit binding")
+    try:
+        proof = MachineReviewProof.model_validate(await _json(c, pointer))
+    except ValidationError as exc:
+        raise StateConflict("Offline machine approval proof invalid") from exc
+    if pointer.key != revision_key(
+        str(state.episode_id), state.revision, "daily-review", f"{pointer.sha256}.json"
+    ):
+        raise StateConflict("Offline machine approval proof key mismatch")
+    request, available = await _review_inputs(c, state)
+    if (
+        proof.episode_id != state.episode_id
+        or proof.owner != state.owner
+        or proof.revision != state.revision
+        or proof.policy_id != binding.policy_id
+        or proof.local_day != binding.local_day
+        or proof.m2_sha256 != state.stage_manifests[Stage.M2].sha256
+        or proof.m3_sha256 != state.stage_manifests[Stage.M3].sha256
+        or proof.script_sha256 != request.script_sha256
+        or proof.context_sha256 != request.context_sha256
+        or set(proof.verified_evidence_ids) != available
+        or not _assessment_passes(
+            proof.assessment, request.script_sha256, request.context_sha256, available
+        )
+    ):
+        raise StateConflict("Offline machine proof does not match exact source-backed script")
+    return proof
+
+
+async def review_dry_run(
+    c: WorkflowCoordinator,
+    owner: OwnerIdentity,
+    episode_id: UUID,
+    *,
+    policy_id: str,
+    day: date,
+    judge: IndependentJudge,
+) -> tuple[MachineReviewProof, BlobPointer]:
+    """Fail closed on invalid evidence or review; persist an immutable dry-run proof.
+
+    The episode remains AWAITING_APPROVAL. A later autonomous-only state transition
+    must check policy, machine identity and aggregate spend before accepting a live proof.
+    """
+    if getattr(judge, "offline_only", False) is not True:
+        raise StateConflict("Actual independent judge transport is disabled in this foundation")
+    state = await c.read_owned(episode_id, owner)
+    if state.input.mode != "demo" or state.status != EpisodeStatus.AWAITING_APPROVAL:
+        raise StateConflict("Offline daily review requires an awaiting demo episode")
+    request, available = await _review_inputs(c, state)
+    # Any timeout/abstention is a failure, not an automatic pass.
+    try:
+        assessment = JudgeAssessment.model_validate((await judge.assess(request)).model_dump())
+    except Exception as exc:
+        raise StateConflict("Independent daily judge did not provide a valid verdict") from exc
+    if not _assessment_passes(assessment, request.script_sha256, request.context_sha256, available):
         raise StateConflict(
             "Independent daily judge did not approve the exact source-backed script"
         )
@@ -215,6 +290,7 @@ async def review_dry_run(
         context_sha256=request.context_sha256,
         evaluator_version=judge.version,
         assessment=assessment,
+        verified_evidence_ids=tuple(sorted(available)),
     )
     payload = json_bytes(proof.model_dump(mode="json"))
     key = revision_key(

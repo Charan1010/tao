@@ -237,11 +237,15 @@ class LocalExecutionStore:
 
 
 class SeedSource(Protocol):
+    offline_only: Literal[True]
+
     async def seed(self, day: date, history: list[DailyExecution]) -> DailyTopic: ...
 
 
 class DemoDispatcher(Protocol):
     """Injected offline executor only. Real AzureJobStarter is not accepted by this prototype."""
+
+    offline_only: Literal[True]
 
     async def draft(self, state: EpisodeState) -> None: ...
     async def produce(self, state: EpisodeState) -> None: ...
@@ -268,6 +272,11 @@ class DailyDemoDriver:
         policy = ScheduledPolicy.model_validate(policy.model_dump())
         if not policy.enabled or not self.c.autonomous_demo_enabled:
             raise StateConflict("Daily orchestration disabled")
+        if not all(
+            getattr(adapter, "offline_only", False) is True
+            for adapter in (self.seed, self.dispatcher, self.judge)
+        ):
+            raise StateConflict("Non-offline daily execution adapters are disabled")
         saved, created = await self.store.create(DailyExecution(policy=policy, local_day=day))
         try:
             if created:

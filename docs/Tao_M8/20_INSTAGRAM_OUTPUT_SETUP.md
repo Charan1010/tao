@@ -1,6 +1,6 @@
 # Tao Instagram output adapter — offline implementation
 
-This component is disabled by default. It is a standalone reference implementation, not a deployed job. It has **never called Meta**. Add it after the final reel has passed existing production review; do not wire it into a public demo route.
+This component is disabled by default and rejects every unmarked live HTTP transport. It is a standalone reference implementation, not a deployed job. It has **never called Meta**. Add it after the final reel has passed existing production review; do not wire it into a public demo route.
 
 ## 1. One-time setup (owner): Unified Login (default)
 
@@ -42,3 +42,13 @@ After verified publication, a separate read-only metrics job calls GET /{MEDIA_I
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
 Fake client only. Eleven tests include disabled, account mismatch, duplicate SHA/episode, status polling, terminal errors, successful publish, lost response and reconciliation, exact Unified Login host/path, explicit legacy mode, unverified scope/expiry rejection and expired-token no HTTP. Before integrating, add shared Azure CAS adapter tests, actual provider smoke read-only, secret/SAS expiry and 429 tests, one approved live publish, verified permalink and insight fetch. Do not claim integration/live readiness before those pass.
+
+
+## Foundation enforcement
+
+The adapter in PR #109 is fake-HTTP only even when its test enabled flag is true.
+No real token/HTTP transport, actual M7 publication authorization or staging receipt is
+wired. Both login modes require their exact verified scopes and token expiry metadata.
+The live adapter must not become callable until exact authorized video/caption/target
+and staging digest provenance have been verified, with TLS verification and redirects disabled for
+credential-bearing requests, no automatic POST retries and durable distributed CAS.

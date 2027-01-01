@@ -33,6 +33,8 @@ DAY = date(2027, 1, 1)
 
 
 class Seed:
+    offline_only = True
+
     def __init__(self):
         self.calls = 0
 
@@ -44,6 +46,8 @@ class Seed:
 
 class Dispatcher:
     """Actual M0–M6, recorded MCP + fake writer/speech/image. M7 synthetic manifest only."""
+
+    offline_only = True
 
     def __init__(self, c, root, *, unknown=False, reject_once=False):
         self.c, self.root = c, root
@@ -215,3 +219,77 @@ async def test_driver_accepts_bounded_llm_seed_adapter(tmp_path):
     result = await DailyDemoDriver(store, c, source, dispatcher, judge).run(policy, DAY)
     assert result.phase == Phase.PUBLICATION_BLOCKED
     assert len(fake.calls) == 1 and dispatcher.drafts == dispatcher.produces == 1
+
+
+async def test_non_offline_executor_rejected_before_seed(tmp_path):
+    c, policy, seed, dispatcher, judge, store = setup(tmp_path)
+    dispatcher.offline_only = False
+    with pytest.raises(StateConflict, match="Non-offline"):
+        await DailyDemoDriver(store, c, seed, dispatcher, judge).run(policy, DAY)
+    assert seed.calls == dispatcher.drafts == dispatcher.produces == 0
+
+
+async def prepared_machine_episode(tmp_path):
+    from backend.workflows.contracts import AutonomousDemoBinding
+
+    c, policy, _, dispatcher, judge, _ = setup(tmp_path)
+    reservation = await c.reserve_autonomous_demo(
+        policy.owner,
+        EpisodeInput(question=QUESTIONS["yoga"], target_seconds=75),
+        AutonomousDemoBinding(policy_id=policy.policy_id, local_day=DAY, attempt=1),
+    )
+    await dispatcher.draft(reservation.state)
+    approved = await c.approve_autonomous_demo(reservation.state.episode_id, policy.owner, judge)
+    return c, policy, approved
+
+
+async def test_disabled_coordinator_cannot_claim_machine_approved_production(tmp_path):
+    from backend.core.models import JobMode
+
+    c, policy, approved = await prepared_machine_episode(tmp_path)
+    disabled = WorkflowCoordinator(c.state, c.artifacts)
+    with pytest.raises(StateConflict, match="claim disabled"):
+        await disabled.claim(
+            approved.episode_id, approved.revision, approved.active_run_id, JobMode.PRODUCE, uuid4()
+        )
+
+
+@pytest.mark.parametrize("mutation", ["threshold", "blocker", "m2", "context", "evidence"])
+async def test_machine_claim_revalidates_forged_proof(tmp_path, mutation):
+    import json
+
+    from backend.core.models import JobMode
+    from backend.storage.interface import json_bytes, revision_key, sha256_hex
+    from backend.workflows.contracts import BlobPointer
+
+    c, policy, approved = await prepared_machine_episode(tmp_path)
+    data = json.loads(await c.artifacts.get_bytes(approved.approval.review_proof.key))
+    if mutation == "threshold":
+        data["assessment"]["source_alignment"] = 1
+    elif mutation == "blocker":
+        data["assessment"]["blocking_issues"] = ["unsupported quote"]
+    elif mutation == "m2":
+        data["m2_sha256"] = "a" * 64
+    elif mutation == "context":
+        data["context_sha256"] = data["assessment"]["context_sha256"] = "a" * 64
+    elif mutation == "evidence":
+        data["verified_evidence_ids"] = data["assessment"]["evidence_ids"] = ["E99"]
+    payload = json_bytes(data)
+    key = revision_key(
+        str(approved.episode_id), approved.revision, "daily-review", f"{sha256_hex(payload)}.json"
+    )
+    artifact = await c.artifacts.put_bytes(key, payload, content_type="application/json")
+    # Simulate corrupted state pointing to a forged but internally hash-valid proof.
+    snapshot = await c.state.read(approved.episode_id)
+    modified = snapshot.state.model_copy(deep=True)
+    modified.approval.review_proof = BlobPointer(
+        key=artifact.key,
+        sha256=artifact.sha256,
+        size=artifact.size,
+        content_type=artifact.content_type,
+    )
+    await c.state.compare_exchange(snapshot, modified)
+    with pytest.raises(StateConflict):
+        await c.claim(
+            approved.episode_id, approved.revision, approved.active_run_id, JobMode.PRODUCE, uuid4()
+        )

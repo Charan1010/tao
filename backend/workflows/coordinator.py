@@ -258,33 +258,20 @@ class WorkflowCoordinator:
         mode: JobMode,
         claim_id: UUID,
     ) -> EpisodeState:
+        initial = (await self.state.read(episode_id)).state
+        _current_run(initial, revision, run_id, mode)
+        if initial.autonomous_demo is not None and not self.autonomous_demo_enabled:
+            raise StateConflict("Offline autonomous claim disabled")
         if mode == JobMode.PRODUCE:
-            initial = (await self.state.read(episode_id)).state
-            _current_run(initial, revision, run_id, mode)
             if initial.approval is None:
                 raise StateConflict("Production has no approval")
             await self._verify(initial.approval.script)
             await self._verify(initial.approval.draft_manifest)
             if initial.approval.source == "machine_offline":
-                if initial.input.mode != "demo" or initial.autonomous_demo is None:
-                    raise StateConflict("Offline machine approval cannot authorize live work")
-                assert initial.approval.review_proof is not None
-                await self._verify(initial.approval.review_proof)
-                from backend.workflows.daily_approval import MachineReviewProof
+                from backend.workflows.daily_approval import verify_machine_proof
 
-                proof = MachineReviewProof.model_validate_json(
-                    await self.artifacts.get_bytes(initial.approval.review_proof.key)
-                )
-                if (
-                    proof.episode_id != initial.episode_id
-                    or proof.owner != initial.owner
-                    or proof.revision != initial.revision
-                    or proof.policy_id != initial.autonomous_demo.policy_id
-                    or proof.local_day != initial.autonomous_demo.local_day
-                    or proof.script_sha256 != initial.approval.script.sha256
-                    or proof.m3_sha256 != initial.approval.draft_manifest.sha256
-                ):
-                    raise StateConflict("Offline machine proof does not match production")
+                assert initial.approval.review_proof is not None
+                await verify_machine_proof(self, initial, initial.approval.review_proof)
 
         def change(state: EpisodeState) -> None:
             run = _current_run(state, revision, run_id, mode)
@@ -292,6 +279,9 @@ class WorkflowCoordinator:
                 raise StateConflict("Run already claimed or finished")
             if mode == JobMode.PRODUCE and (
                 state.approval is None
+                or state.approval != initial.approval
+                or state.autonomous_demo != initial.autonomous_demo
+                or state.stage_manifests != initial.stage_manifests
                 or state.approval.revision != revision
                 or state.candidate_script != state.approval.script
                 or state.stage_manifests.get(Stage.M3) != state.approval.draft_manifest
@@ -557,22 +547,10 @@ class WorkflowCoordinator:
                 or authorize_paid_calls
             ):
                 raise StateConflict("Offline machine approval cannot authorize live work")
-            from backend.workflows.daily_approval import MachineReviewProof
+            from backend.workflows.daily_approval import verify_machine_proof
 
-            await self._verify(machine_proof)
-            proof = MachineReviewProof.model_validate_json(
-                await self.artifacts.get_bytes(machine_proof.key)
-            )
-            if (
-                proof.episode_id != initial.episode_id
-                or proof.owner != initial.owner
-                or proof.revision != initial.revision
-                or proof.policy_id != initial.autonomous_demo.policy_id
-                or proof.local_day != initial.autonomous_demo.local_day
-                or proof.m2_sha256 != initial.stage_manifests[Stage.M2].sha256
-                or proof.m3_sha256 != initial.stage_manifests[Stage.M3].sha256
-                or proof.script_sha256 != script_sha256
-            ):
+            proof = await verify_machine_proof(self, initial, machine_proof)
+            if proof.script_sha256 != script_sha256:
                 raise StateConflict("Machine approval provenance does not match reserved episode")
         # Check immutable exact bytes before approval, not only a client-provided hash.
         await self._verify(initial.candidate_script)
@@ -587,7 +565,7 @@ class WorkflowCoordinator:
                 or state.revision != revision
                 or state.candidate_script != initial.candidate_script
                 or state.autonomous_demo != initial.autonomous_demo
-                or state.stage_manifests.get(Stage.M3) != initial.stage_manifests[Stage.M3]
+                or state.stage_manifests != initial.stage_manifests
             ):
                 raise StateConflict("Approval lost the revision/state race")
             if authorize_paid_calls != (state.input.mode == "live"):

@@ -17,6 +17,8 @@ from tests.test_draft_workflow import QUESTIONS, make_runtime
 
 
 class Judge:
+    offline_only = True
+
     version = "offline-independent-test-double-v1"
 
     def __init__(self, *, mutate=None):
@@ -118,5 +120,16 @@ async def test_partial_research_refuses_before_independent_judge(tmp_path, monke
             policy_id="tao-test",
             day=date(2027, 1, 1),
             judge=judge,
+        )
+    assert not judge.requests
+
+
+async def test_unmarked_judge_refused_without_assessment(tmp_path, monkeypatch):
+    c, owner, state = await create_draft(tmp_path, monkeypatch)
+    judge = Judge()
+    judge.offline_only = False
+    with pytest.raises(StateConflict, match="Actual independent judge"):
+        await review_dry_run(
+            c, owner, state.episode_id, policy_id="tao-test", day=date(2027, 1, 1), judge=judge
         )
     assert not judge.requests

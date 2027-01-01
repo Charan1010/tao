@@ -51,6 +51,8 @@ TOPICS = {
 
 
 class FakeModel:
+    offline_only = True
+
     def __init__(self, response=TOPICS, *, usage=None, error=False):
         self.response, self.error = response, error
         self.usage = usage or Usage(calls=1, input_tokens=500, output_tokens=150)
@@ -144,3 +146,13 @@ async def test_missing_usage_and_invalid_response_do_not_retry(tmp_path):
     with pytest.raises(StateConflict, match="usage unavailable"):
         await DailyTopicGenerator(text).propose(DAY, [])
     assert len(model.calls) == 1
+
+
+async def test_unmarked_real_model_refused_before_reservation(tmp_path):
+    model = FakeModel()
+    model.offline_only = False
+    text = adapter(tmp_path, model)
+    with pytest.raises(StateConflict, match="Actual paid daily model transport"):
+        await DailyTopicGenerator(text).propose(DAY, [])
+    assert not model.calls
+    assert await text.ledger.exposure(POLICY.policy_id, DAY) == (0, 0)

@@ -306,3 +306,46 @@ account and required publishing scopes plus reviewed token expiry/non-expiry. Le
 direct Instagram Login is explicit opt-in, never automatic fallback. Read
 20_INSTAGRAM_OUTPUT_SETUP.md for the current account/permission and security setup.
 The fake-HTTP tests passed; no Meta token, real transport or live call is present.
+
+## Foundation safety hardening (PR #109)
+
+The reference publisher, bounded text adapter, seed/judge and demo dispatcher interfaces
+reject unmarked transports before any external I/O, budget reservation, token/SAS
+lookup or daily reservation. Only explicitly marked offline test doubles (or the built-in
+ScriptedLanguageModel for text) may execute. An enabled test flag is not live authorization.
+No real transport or production account token is wired. The publisher is an HTTP protocol
+rehearsal, not a route from an arbitrary media file to a live account.
+
+Machine review proof model itself enforces assessment hash equality, evidence set,
+no blockers and rubric thresholds; autonomous approval and worker claim reconstruct
+committed M2/M3 source context and compare exact proof policy/day, owner, revision,
+source and candidate hashes. Disabled coordinator refuses offline-bound claims.
+Ordinary human create/approve API rejects machine-binding and proof fields.
+
+Before live activation, additionally resolve these specific gaps:
+
+- The live owner policy/account identifier and current Asia/Kolkata calendar date must
+  come from trusted job configuration/clock, not caller-supplied parameters. The
+  offline budget deliberately supports historical dates and fake policy IDs.
+- A global unresolved-charge/underestimate lock must survive a month boundary, or
+  a reviewed reconciliation must clear it. The current budget is per policy/month
+  and cannot guarantee that cross-month exposure is blocked.
+- Daily state exact dedupe is atomic within one policy/day but an overlapping
+  cross-day invocation can propose the same topic before either day commits.
+  Use a shared unique fingerprint reservation transaction over the window and
+  a bounded scheduler lease before enabling live execution.
+- Pin the final M7 source, exact authorized caption and destination account to
+  immutable publication quality authorization, then verify the staging receipt
+  binds the exact derivative hash and URL before any external upload. No publisher
+  method accepts a true live HTTP adapter on this branch.
+- Publisher CAS terminal pollers must return the persisted state, not stale guessed
+  outcomes (covered here). Real transport still requires TLS verification,
+  authorized account-bound credentials, redirect rejection, bounded read-only GET
+  retries, no blind POST retries and sanitized errors. Staging SAS security, Meta
+  token scope/expiry verification, and actual media/permalink reconciliation still
+  require live integration and testing.
+- The active Meta dashboard uses Unified Login, graph.facebook.com and scopes
+  instagram_basic + instagram_content_publish. Direct Instagram Login is explicit
+  legacy mode only, graph.instagram.com with instagram_business_basic +
+  instagram_business_content_publish; both require verified expiry/non-expiry.
+  Never substitute these scopes or fall back automatically.

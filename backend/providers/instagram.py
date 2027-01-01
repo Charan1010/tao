@@ -1,4 +1,4 @@
-"""Opt-in Instagram publisher. Transport, SAS issuance and ledger are explicit boundaries."""
+"""Offline-only Instagram protocol rehearsal; real transport is prohibited in this foundation."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 
@@ -62,6 +62,9 @@ class Config:
 
 
 class HTTP(Protocol):
+    # The foundation only exercises explicitly marked fake transports.
+    offline_only: Literal[True]
+
     def request(
         self,
         method: str,
@@ -238,9 +241,14 @@ class Publisher:
             validator,
         )
 
+    def _require_offline(self) -> None:
+        if getattr(self.http, "offline_only", False) is not True:
+            raise PublishError("actual Instagram transport is disabled in this foundation")
+
     def call(self, method: str, path: str, *, params=None, data=None):
         if not self.config.enabled:
             raise PublishError("publisher disabled")
+        self._require_offline()
         if self.config.token_expires_at and datetime.now(UTC) >= self.config.token_expires_at:
             raise PublishError("Instagram token expired; reconnect required")
         host = (
@@ -289,6 +297,10 @@ class Publisher:
         ):
             raise PublishError("Instagram account identity mismatch")
 
+    def _persisted_outcome(self, account: str, episode: str) -> Outcome:
+        _, state, container, media = self.ledger.read(account, episode)
+        return Outcome(state, container, media)
+
     @staticmethod
     def identifier(result: Mapping[str, Any]) -> str:
         value = str(result.get("id", ""))
@@ -299,6 +311,8 @@ class Publisher:
     def run(self, episode: Episode) -> Outcome:
         if not self.config.enabled:
             return Outcome("DISABLED")
+        # Reject before file validation, ledger writes, token/SAS lookup, or HTTP.
+        self._require_offline()
         self.validator(episode.video)
         if not episode.episode_id or not episode.caption or len(episode.caption) > 2200:
             raise PublishError("invalid episode or caption")
@@ -359,10 +373,10 @@ class Publisher:
             ).get("status_code")
             if status == "PUBLISHED":
                 self.ledger.transition(account, key, state, "PUBLISHED_UNKNOWN")
-                return Outcome("PUBLISHED_UNKNOWN", container)
+                return self._persisted_outcome(account, key)
             if status in {"ERROR", "EXPIRED"}:
                 self.ledger.transition(account, key, state, status)
-                return Outcome(status, container)
+                return self._persisted_outcome(account, key)
             if status == "FINISHED":
                 if state == "PUBLISH_PENDING":
                     # An earlier publish may still complete. Never replay it.
@@ -388,8 +402,8 @@ class Publisher:
                     "PUBLISHED",
                     media=media,
                 ):
-                    # May have been reconciled concurrently; never repost.
-                    return Outcome("PUBLISHED_UNKNOWN", container, media)
+                    # May have been reconciled concurrently; never repost or claim uncommitted ID.
+                    return self._persisted_outcome(account, key)
                 return Outcome("PUBLISHED", container, media)
             if status != "IN_PROGRESS":
                 raise PublishError("unrecognized container status")

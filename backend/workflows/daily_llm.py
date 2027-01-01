@@ -14,7 +14,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
-from backend.providers.azure_llm import LanguageModel, strict_json_schema
+from backend.providers.azure_llm import LanguageModel, ScriptedLanguageModel, strict_json_schema
 from backend.storage.workflow_state import StateConflict
 from backend.workflows.daily import DailyTopic, FrozenModel
 from backend.workflows.daily_approval import JudgeAssessment, JudgeRequest
@@ -76,6 +76,11 @@ class BoundedDailyText:
     ) -> T:
         if not self.enabled:
             raise StateConflict("Daily text provider disabled")
+        if (
+            type(self.model) is not ScriptedLanguageModel
+            and getattr(self.model, "offline_only", False) is not True
+        ):
+            raise StateConflict("Actual paid daily model transport is disabled in this foundation")
         if self.price.version != self.policy.version:
             raise StateConflict("Daily token pricing policy version mismatch")
         schema = strict_json_schema(output)
@@ -199,6 +204,8 @@ JUDGE_SYSTEM = (
 
 
 class DailyIndependentJudge:
+    offline_only = True
+
     def __init__(
         self, text: BoundedDailyText, *, day: date, episode_identity: str, evaluator_version: str
     ) -> None:
@@ -223,6 +230,8 @@ class DailyIndependentJudge:
 
 class LlmSeedSource:
     """SeedSource adapter for the scheduled driver; only uses injected bounded text generator."""
+
+    offline_only = True
 
     def __init__(self, generator: DailyTopicGenerator) -> None:
         self.generator = generator
