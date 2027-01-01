@@ -17,7 +17,7 @@ from backend.core.models import EvidenceRecord, ToolReceipt
 from backend.providers.azure_llm import LanguageModel, Message, Usage, strict_json_schema
 from backend.storage.interface import ArtifactStore, put_json, revision_key
 
-SCRIPTWRITER_PROMPT_VERSION = "tao-m3-runtime-prompt-90s-v1"
+SCRIPTWRITER_PROMPT_VERSION = "tao-m3-runtime-prompt-anticipation-v2"
 SCRIPTWRITER_SCHEMA_VERSION = "1"
 _PROMPT_PATH = Path(__file__).resolve().parents[2] / "docs" / "Tao_M3" / "04_Scriptwriter_Prompt.md"
 
@@ -1043,6 +1043,59 @@ def validate_script_draft(draft: ScriptDraft, context: ScriptContext) -> list[Sc
                 severity="fatal",
                 code="central_question_mismatch",
                 message="draft central_question must match context episode question",
+            )
+        )
+    # Keep new generation separate from archived/replayed scripts: this gate runs only
+    # when validating a newly written draft, before hydration and human approval.
+    opening = draft.story_beats[0]
+    if opening.function != "hook":
+        issues.append(
+            ScriptIssue(
+                severity="fatal",
+                code="anticipation_hook_missing",
+                message="B01 must be the anticipation hook, before any context or verse.",
+            )
+        )
+    if (
+        len(WORD_RE.findall(opening.narration)) > 18
+        or opening.estimated_seconds > 9
+        or opening.audio_intent.pause_after_ms > 500
+    ):
+        issues.append(
+            ScriptIssue(
+                severity="fatal",
+                code="anticipation_hook_too_long",
+                message="B01 must be at most 18 spoken words, 9 estimated seconds and 500ms pause.",
+            )
+        )
+    if (
+        opening.quote_reveal is not None
+        or opening.narration_kind == "verified_quote"
+        or any(mark in opening.narration for mark in ('"', "“", "”"))
+    ):
+        issues.append(
+            ScriptIssue(
+                severity="fatal",
+                code="anticipation_hook_quote",
+                message="B01 must use original narration, not quoted scripture or a quote reveal.",
+            )
+        )
+    # A dilemma can be hypothetical. The later answer must actually have verified
+    # support. Editorial faithfulness and whether it answers the hook remain
+    # human-review judgments; IDs alone cannot establish semantic entailment.
+    if not any(
+        beat.narration_kind == "grounded_interpretation"
+        and any(
+            eid in evidence_by_id and evidence_by_id[eid].verification_status == "verified_quote"
+            for eid in beat.support_evidence_ids
+        )
+        for beat in draft.story_beats[1:]
+    ):
+        issues.append(
+            ScriptIssue(
+                severity="fatal",
+                code="anticipation_payoff_missing",
+                message="Later beat must develop a grounded interpretation with verified support.",
             )
         )
     narration_requires_support = {"grounded_interpretation", "factual_statement"}

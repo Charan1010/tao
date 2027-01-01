@@ -69,8 +69,7 @@ def _scripted_draft(context: ScriptContext) -> dict[str, Any]:
                 "function": "hook",
                 "purpose": "Open with a recognisable present-day tension.",
                 "narration": (
-                    "A difficult choice can look simple in the moment, and "
-                    "complicated again when we live with it."
+                    "What should we hold on to when a difficult choice has no certain outcome?"
                 ),
                 "narration_kind": "illustrative_example",
                 "support_evidence_ids": [],
@@ -87,7 +86,7 @@ def _scripted_draft(context: ScriptContext) -> dict[str, Any]:
                     "pause_after_ms": 250,
                     "pronunciation_notes": [],
                 },
-                "estimated_seconds": 18,
+                "estimated_seconds": 7,
             },
             {
                 "beat_id": "B02",
