@@ -334,3 +334,29 @@ def test_cloud_api_locks_bootstrap_and_does_not_require_provider_keys(tmp_path):
                 assert not starter.calls
             assert client.get("/openapi.json").status_code == 404
     assert len(starter.calls) == 1
+
+
+def test_manual_api_rejects_machine_binding_or_approval_fields(tmp_path):
+    config = settings(tmp_path)
+    starter = RecordedStarter()
+    with loopback_client(create_app(config, job_starter=starter)) as client:
+        body = {
+            **create_body(),
+            "autonomous_demo": {"policy_id": "tao-test", "local_day": "2027-01-01", "attempt": 1},
+        }
+        assert post_episode(client, body=body).status_code == 422
+        assert not starter.calls
+        # Even when a caller supplies arbitrary machine proof bytes, public approval schema
+        # rejects the extra field before reaching the coordinator.
+        response = client.post(
+            f"/api/episodes/{uuid4()}/approve",
+            json={
+                "revision": 1,
+                "script_sha256": "a" * 64,
+                "authorize_paid_calls": False,
+                "source": "machine_offline",
+                "review_proof": {"sha256": "b" * 64},
+            },
+        )
+        assert response.status_code == 422
+        assert not starter.calls
