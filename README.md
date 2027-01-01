@@ -295,5 +295,7 @@ The owner-only local replay entrypoint is `python -m backend.daily_job --dry-run
 managed-identity job only after a current owner grant and reviewed provider/cost
 configuration. It creates a private candidate, never posts. The separate publisher
 `python -m backend.daily_live_job --publish --permit-id UUID` requires an exact
-one-shot owner permit for the verified final artifact and caption. No deployment,
-credentials or schedule are automatically activated by a merge.
+one-shot owner permit for the verified final artifact and caption. After a successful one-shot pilot, a separate bounded owner standing grant and an explicit
+standing-publisher schedule can run `--publish-standing` unattended against today’s independently
+reviewed exact M8 candidate. It remains disabled by default, with daily dedupe and grant revocation.
+No deployment, credentials or schedule are automatically activated by a merge.

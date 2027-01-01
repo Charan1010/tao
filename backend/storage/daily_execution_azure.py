@@ -15,7 +15,7 @@ from azure.data.tables import UpdateMode
 from azure.data.tables.aio import TableClient
 
 from backend.storage.interface import sha256_hex
-from backend.storage.workflow_state import StateConflict, VersionConflict
+from backend.storage.workflow_state import StateConflict, StateNotFound, VersionConflict
 from backend.workflows.contracts import OwnerIdentity
 from backend.workflows.daily_orchestration import (
     DailyExecution,
@@ -95,7 +95,7 @@ class AzureExecutionStore:
         try:
             row = await self._table.get_entity(self._pk(policy_id), day.isoformat())
         except ResourceNotFoundError as exc:
-            raise StateConflict("Missing daily execution") from exc
+            raise StateNotFound("Missing daily execution") from exc
         snapshot = self._decode(row)
         if snapshot.state.key != (policy_id, day):
             raise StateConflict("Daily execution foreign row")

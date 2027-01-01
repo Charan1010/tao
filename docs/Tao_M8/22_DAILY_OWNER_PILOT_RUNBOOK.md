@@ -36,7 +36,7 @@ execute code with that managed identity. Restrict it to the verified owner or a 
 owner-controlled equivalent. Parallelism and completion count are 1, replica retries
 0, generation timeout 90 minutes and publication timeout 15 minutes. Distributed
 owner/day and budget reservations, not ACA replica count alone, prevent duplicate work.
-The optional generation schedule is OFF by default; publisher is always Manual.
+Both optional schedule flags are OFF by default. The publisher defaults to Manual help; only separately enabled standing publication starts the scheduled command.
 
 ## 1. Offline verification and additive what-if
 
@@ -73,7 +73,8 @@ Example owner-operated commands after signing into the correct Azure subscriptio
 Review what-if for **additive** job/identity/table/container changes only, expected exact
 role assignments, no changes to existing studio, no new model deployments, no public
 ingress, no infrastructure deletion. Default deployJobs, enableLiveGeneration,
-enablePublication, enableDailyGenerationSchedule, manageStagingLifecycle and role
+enablePublication, enableDailyGenerationSchedule, enableStandingPublicationSchedule,
+manageStagingLifecycle and role
 assignment flags false. First owner bootstrap: explicitly set assignDailyRoles=true and
 assignOwnerAuthorizerRoles=true, keep deployJobs=false and paid/publish flags false;
 only after reviewed what-if, owner may apply. Allow RBAC propagation and verify exact
@@ -82,7 +83,7 @@ table/blob scopes. Routine updates need not rewrite RBAC.
 Importantly, an incremental ARM deploy with conditional resource disabled does NOT
 delete pre-existing resources or revoke an existing role assignment. To lock running
 configuration, revoke/disable the owner grant/permit immediately, redeploy with
-deployJobs=true and both live/publish flags false and schedule false, verify Manual,
+deployJobs=true and both live/publish flags false and both schedules false, verify Manual,
 and explicitly remove unnecessary pre-existing role assignments when appropriate.
 Never delete the durable budget or publication ledger to clear an error.
 
@@ -219,19 +220,88 @@ reel/post link). A failed permalink lookup does not invalidate a committed publi
 receipt and never retries POST. Independently verify the post on the intended account, then revoke
 or allow the one-shot permit and grant to expire, and redeploy disabled publication.
 
-## 5. Later scheduled generation, not activated
+## 5. Optional fully unattended daily operation after the real pilot (not activated)
 
-The generation Bicep branch supports enableDailyGenerationSchedule=true only together
-with deployJobs=true and enableLiveGeneration=true. Cron defaults to "30 11 * * *"
-(5 PM IST); "30 12 * * *" is the explicitly permitted 6 PM IST alternative. Default
-is Manual, no schedule. Do **not** flip the flag until after a real bounded pilot, stable
-cost/quality results, explicit owner schedule activation and a separately approved
-standing generation grant policy. Schedule skips/blocks when current authorization or
-budget is unavailable. The user must decide the exact cadence and ceiling. A schedule
-is not a grant; it does not authorize publishing or a new owner permit. The separate
-publisher remains owner-manual, exact-output one-shot. Fully autonomous daily posting
-would require a reviewed standing publication authority, not automatic creation of
-one-shot human approval records; it is intentionally not active here.
+**Do not enable either schedule before a real bounded generation and one-shot
+publication pilot succeeds, actual quality/cost is inspected, and the owner
+explicitly authorizes ongoing operation.** There is no automatic approval from
+passing tests. Standing grants expire in at most 31 days; renew only with
+explicit approval. No daily manual review after the owner chooses this policy,
+but each exact candidate must still pass independent and deterministic M2–M8 checks.
+
+Choose a future start and bounded expiry that cover the desired IST daily window,
+and re-review the unchanged exact policy/provider SHA, daily/monthly budget and
+token lifetime. The controlled helper creates two private JSON rows, not live
+authorization. Both require separate explicit confirmation phrases:
+
+    python -m scripts.prepare_daily_owner_records standing-generation-grant \
+      --config /private/daily-config.json --output /private/standing-generation.json \
+      --starts-at "$REVIEWED_START_ISO" --expires-at "$REVIEWED_EXPIRY_ISO" \
+      --confirm "AUTHORIZE BOUNDED DAILY TAO GENERATION"
+
+    python -m scripts.prepare_daily_owner_records standing-publication-grant \
+      --config /private/daily-config.json --output /private/standing-publication.json \
+      --starts-at "$REVIEWED_START_ISO" --expires-at "$REVIEWED_EXPIRY_ISO" \
+      --confirm "AUTHORIZE BOUNDED DAILY TAO PUBLICATION"
+
+The standing publication grant pins owner/account/username/exact generation-policy
+SHA, bounded expiry, and one post per IST day. Its authority is distinct from
+the one-shot exact-output owner permit; it is NOT a claim of owner review of each
+future post. The publication helper requires verified Instagram scopes and token
+validity for the entire standing interval. The runtime re-reads current grant
+and reconstructs the candidate-specific M2–M8 proof before either POST. The
+account/day/content publication ledger caps posts across one-shot and standing modes.
+
+Using the verified human owner's Entra login only, insert the exact generation row
+into TaoGenerationGrants (same row key as the pilot policy). If an expired pilot
+grant already occupies the row, inspect it, confirm there is no unresolved invocation
+and no active previous grant, then explicitly replace that expired row only after
+the owner has approved the new standing interval; do not alter ledger or policy
+identity to clear unknown spend. The ordinary first insertion uses if-exists fail.
+Insert the standing-publication row separately, never replace an existing grant UUID:
+
+    az storage entity insert --auth-mode login --account-name "$STORAGE" \
+      --table-name TaoPublicationPermits --if-exists fail \
+      --entity "PartitionKey=$(jq -r .PartitionKey /private/standing-publication.json)" \
+      "RowKey=$(jq -r .RowKey /private/standing-publication.json)" \
+      "Payload=$(jq -r .Payload /private/standing-publication.json)" --output none
+
+Set the generated grant UUID in the nonsecret configuration, not an individual
+permit ID. This doesn't change the LivePolicy/provider SHA:
+
+    STANDING_GRANT_ID=$(jq -r .RowKey /private/standing-publication.json)
+    jq --arg id "$STANDING_GRANT_ID" '.standing_publication_grant_id=$id' \
+      /private/daily-config.json > /private/daily-standing-config.json
+
+Normalize and review that config using the local helper, insert the object into
+the private Bicep parameters as before. Set deployJobs=true, enableLiveGeneration=true,
+enablePublication=true, enableDailyGenerationSchedule=true and
+enableStandingPublicationSchedule=true only after separate owner activation.
+The two flags independently gate the standing generation/publication jobs. Bicep
+what-if first, owner apply after exact review. No code change is required to enable
+these bounded paths once pilot and cloud/runtime conditions pass.
+
+Generation cron is UTC, default "30 11 * * *" for 5 PM IST; explicitly select
+"30 12 * * *" for 6 PM IST. The standing publisher polls every 30 minutes from
+12:00 through 16:30 UTC (5:30 through 10:00 PM IST), only during the same IST
+day. This is up to ten small scheduled ACA invocations per day; they may incur
+startup/compute/storage cost even while skipping. It checks for the current
+day's exact ready candidate; absence/not-ready skips instead of generating or
+publishing something else. Once a terminal publication exists, repeated scheduled
+polls do not re-dispatch Meta POSTs or re-generate. The normal bounded Meta status
+poll cap and no-retry uncertainty states remain. This polling window is not an
+unbounded retry and no missed day is automatically backfilled.
+
+The optional schedule branch configures the publisher's command as
+python -m backend.daily_live_job --publish-standing and supplies
+TAO_DAILY_STANDING_PUBLICATION_ENABLED=true only when all activation flags are true.
+Default publisher stays Manual help; one-shot publication remains available as
+the explicit exact permit command. The worker cannot issue a standing grant
+or extend its expiry. To stop unattended operation, revoke/disable both owner
+grants, turn both scheduling flags and live/publish gates false, verify Manual
+triggers, and preserve all state/ledger rows for recovery. No automated post
+is guaranteed until the actual pilot verifies the providers, credentials,
+scope, account, and media delivery.
 
 ## References
 

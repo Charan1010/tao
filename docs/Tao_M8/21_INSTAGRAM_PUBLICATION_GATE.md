@@ -5,8 +5,8 @@ No real Instagram request, Azure provisioning, account token, live render, owner
 permit or publication was used by these tests. The offline rehearsal remains
 separate. The initial live pilot must be one-shot, with posting explicitly
 authorized only after the exact produced artifact and metadata are independently
-reviewed; the daily standing policy is not itself an authorization for a novel
-candidate in this one-shot gate.
+reviewed. Separately bounded standing authorization can later activate unattended
+publication, but is disabled by default and cannot bypass the exact candidate proof.
 
 ## Exact pipeline
 
@@ -60,6 +60,28 @@ candidate in this one-shot gate.
 10. The trusted HTTP client pins https://graph.facebook.com/<configured-version>
     and allowed operations, TLS verification, no environment proxies, no
     redirects, no transport retry, no credentials in URLs, sanitized exceptions.
+
+## Standing authority after the real pilot
+
+The separately owner-authenticated standing grant has a different authorization
+partition (owner-standing-publication-grants) in the same read-only permits Table.
+It pins owner, account/username, exact generation-policy hash, grant UUID,
+enabled/approval start/end (maximum 31 days from owner approval), one post per IST day.
+The publisher never creates the owner grant. For a current-day exact M8 candidate,
+AzureStandingPermitReader deterministically derives the candidate-specific UUID5
+permit and grant SHA. The daily window starts at the later of grant start and IST
+midnight and ends at the earlier of grant expiry and next IST midnight. It records
+source owner_standing, not owner_one_shot: the owner approved the standing policy,
+not the exact individual reel. The one-shot reader rejects standing-derived permits.
+
+Before every POST, the read-only authority is fetched again and the derived permit
+must still equal the reserved permit, and the exact M2–M8 upstream proof is
+reconstructed. Expired, revoked, modified or mismatched authority fails closed.
+The same account/day and source/derivative content markers prevent duplicate
+publication across manual, standing, or concurrent runs. No owner grant or permit
+is inserted by a worker. Optional generation and publication scheduler flags are
+OFF by default; only after the real pilot and explicit standing activation can the
+bounded schedule run unattended. See the owner runbook for issuance and revocation.
 
 ## Azure prerequisites (required before the owner pilot)
 

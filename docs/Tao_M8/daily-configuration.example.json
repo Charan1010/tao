@@ -68,5 +68,6 @@
   "staging_container": "tao-instagram-staging",
   "instagram_scope_verified": [],
   "instagram_token_expires_at": null,
-  "instagram_token_nonexpiring_verified": false
+  "instagram_token_nonexpiring_verified": false,
+  "standing_publication_grant_id": null
 }

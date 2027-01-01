@@ -16,6 +16,7 @@ def check(template: dict) -> None:
         "enableLiveGeneration",
         "enablePublication",
         "enableDailyGenerationSchedule",
+        "enableStandingPublicationSchedule",
         "manageStagingLifecycle",
     ):
         assert parameters[flag]["defaultValue"] is False, flag
@@ -26,6 +27,12 @@ def check(template: dict) -> None:
     assert variables["generationScheduled"] == (
         "[and(and(parameters('deployJobs'), parameters('enableLiveGeneration')), "
         "parameters('enableDailyGenerationSchedule'))]"
+    )
+    assert parameters["standingPublicationCron"]["defaultValue"] == "*/30 12-16 * * *"
+    assert parameters["standingPublicationCron"]["allowedValues"] == ["*/30 12-16 * * *"]
+    assert variables["publisherScheduled"] == (
+        "[and(and(parameters('deployJobs'), parameters('enablePublication')), "
+        "parameters('enableStandingPublicationSchedule'))]"
     )
     assert variables["dailyStateName"] == "TaoDailyState"
     assert variables["generationGrantName"] == "TaoGenerationGrants"
@@ -74,19 +81,31 @@ def check(template: dict) -> None:
     )
     assert "eventTriggerConfig" not in gen_cfg and "ingress" not in gen_cfg
     pub_cfg = pub["properties"]["configuration"]
-    assert pub_cfg["triggerType"] == "Manual"
-    assert pub_cfg["replicaRetryLimit"] == 0
-    assert pub_cfg["manualTriggerConfig"] == {"parallelism": 1, "replicaCompletionCount": 1}
-    assert "scheduleTriggerConfig" not in pub_cfg and "eventTriggerConfig" not in pub_cfg
-    assert "ingress" not in pub_cfg
+    assert "'triggerType', if(variables('publisherScheduled'), 'Schedule', 'Manual')" in pub_cfg
+    assert "'replicaRetryLimit', 0" in pub_cfg
+    assert (
+        "if(variables('publisherScheduled'), createObject('scheduleTriggerConfig', "
+        "createObject('cronExpression', parameters('standingPublicationCron'), 'parallelism', 1, "
+        "'replicaCompletionCount', 1)), createObject('manualTriggerConfig', "
+        "createObject('parallelism', 1, 'replicaCompletionCount', 1)))" in pub_cfg
+    )
+    assert "eventTriggerConfig" not in pub_cfg and "ingress" not in pub_cfg
     assert gen["properties"]["template"]["containers"][0]["args"] == ["--generate"]
-    assert pub["properties"]["template"]["containers"][0]["args"] == ["--help"]
+    assert pub["properties"]["template"]["containers"][0]["args"] == (
+        "[if(variables('publisherScheduled'), createArray('--publish-standing'), "
+        "createArray('--help'))]"
+    )
     gen_env = gen["properties"]["template"]["containers"][0]["env"]
     pub_env = pub["properties"]["template"]["containers"][0]["env"]
     assert "enableLiveGeneration" in gen_env
     assert "'TAO_DAILY_PUBLICATION_ENABLED', 'value', 'false'" in gen_env
     assert "TAO_INSTAGRAM_ACCESS_TOKEN" not in gen_env
+    assert "'TAO_DAILY_STANDING_PUBLICATION_ENABLED', 'value', 'false'" in gen_env
     assert "enablePublication" in pub_env and "TAO_INSTAGRAM_ACCESS_TOKEN" in pub_env
+    assert (
+        "'TAO_DAILY_STANDING_PUBLICATION_ENABLED', 'value', "
+        "if(variables('publisherScheduled'), 'true', 'false')" in pub_env
+    )
     assert "generationEnv" not in pub_env
     assert "'daily-generate-mi'" not in pub_env
     gen_secrets = json.dumps(variables["generationSecrets"])
@@ -97,9 +116,8 @@ def check(template: dict) -> None:
         "'secrets', if(parameters('enableLiveGeneration'), "
         "variables('generationSecrets'), createArray())" in gen_cfg
     )
-    pub_secrets = pub["properties"]["configuration"]["secrets"]
-    assert "enablePublication" in pub_secrets and "instagram-token" in pub_secrets
-    assert not any(x in pub_secrets for x in ("gpt-key", "speech-key", "flux-key"))
+    assert "enablePublication" in pub_cfg and "instagram-token" in pub_cfg
+    assert not any(x in pub_cfg for x in ("gpt-key", "speech-key", "flux-key"))
     common = {x["name"]: x["value"] for x in variables["commonEnv"]}
     assert common["STUDIO_EXECUTOR"] == "local"
     assert common["STUDIO_AUTH"] == "entra"

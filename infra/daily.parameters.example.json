@@ -76,6 +76,12 @@
     },
     "dailyGenerationCron": {
       "value": "30 11 * * *"
+    },
+    "enableStandingPublicationSchedule": {
+      "value": false
+    },
+    "standingPublicationCron": {
+      "value": "*/30 12-16 * * *"
     }
   }
 }

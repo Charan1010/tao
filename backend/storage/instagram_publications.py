@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -14,7 +16,11 @@ from azure.data.tables.aio import TableClient
 from backend.providers.instagram import PublishError
 from backend.workflows.instagram_publish_contracts import (
     PublicationRecord,
+    PublishIntent,
     PublishPermit,
+    StandingPublicationGrant,
+    derive_standing_permit,
+    standing_permit_id,
     validate_transition,
 )
 
@@ -56,11 +62,55 @@ class AzurePermitReader:
                 entity["PartitionKey"] != "owner-publication-permits"
                 or entity["RowKey"] != key
                 or permit.permit_id != permit_id
+                or permit.source != "owner_one_shot"
             ):
                 raise ValueError
             return permit
         except Exception:
             raise PublishError("Owner publication authorization unavailable") from None
+
+
+class AzureStandingPermitReader:
+    """Read-only bounded standing authorization, bound to one trusted candidate.
+
+    Each read re-fetches the current owner grant. Derived candidate permits are
+    never written to the authority table, and exact equality is checked by the
+    publisher immediately before either POST.
+    """
+
+    def __init__(
+        self,
+        table: TableClient,
+        intent: PublishIntent,
+        policy_sha256: str,
+        grant_id: UUID,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._table = table
+        self._intent = PublishIntent.model_validate(intent.model_dump())
+        self._policy_sha256, self._grant_id, self._clock = policy_sha256, grant_id, clock
+        self.permit_id = standing_permit_id(grant_id, self._intent)
+
+    async def read(self, permit_id: UUID) -> PublishPermit:
+        partition = "owner-standing-publication-grants"
+        try:
+            if permit_id != self.permit_id:
+                raise ValueError
+            key = str(self._grant_id)
+            row = await self._table.get_entity(partition, key)
+            grant = StandingPublicationGrant.model_validate_json(row["Payload"])
+            if (
+                row["PartitionKey"] != partition
+                or row["RowKey"] != key
+                or grant.grant_id != self._grant_id
+            ):
+                raise ValueError
+            return derive_standing_permit(
+                grant, self._intent, policy_sha256=self._policy_sha256, now=self._clock()
+            )
+        except Exception:
+            raise PublishError("Current standing publication authorization unavailable") from None
 
 
 class AzurePublicationLedger:

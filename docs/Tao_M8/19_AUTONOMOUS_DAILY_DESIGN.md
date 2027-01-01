@@ -381,7 +381,9 @@ Implemented:
   TLS fixed host, no automatic POST retries, version-pinned private staging SAS, atomic
   publication dedupe, bounded status polls and unknown-outcome freeze.
 - Private Azure job configuration (generation versus publisher identity) defaults to
-  disabled, no automatic posting. Existing manual UI and prerecorded demo remain separate.
+  disabled. Optional standing publication after a successful pilot requires an exact
+  owner grant, separate activation flag and schedule; existing manual UI and prerecorded
+  demo remain separate.
 
 **Pre-live facts and limits:** these are offline tests and SDK-shaped mocks, not calls
 to the deployed Azure models, storage or Instagram account. Actual owner-approved
@@ -395,5 +397,8 @@ expiry, actual Meta media acceptance and permalink need a paid one-shot pilot. T
 refresh/renewal is an owner task before expiry; the job stops safely. M8 semantic
 review scores the caption/hashtags, not an imaginary video viewing. The existing
 visual quality review plus M7 technical quality gate must succeed, and the first
-live output still requires a human one-shot exact publication permit. Unattended
-daily publishing is **not** enabled or authorized by the generation schedule.
+live output still requires a human one-shot exact publication permit. Unattended daily publishing requires separate explicit standing grant and activation
+after a successful pilot; generation scheduling alone never authorizes posting. The
+standing publisher polls only today’s already-prepared M8, derives an exact-output
+permit under bounded owner-approved policy, and revalidates grant plus upstream proofs
+just before both Meta POSTs. A daily reservation/receipt cannot be overwritten by a new grant.

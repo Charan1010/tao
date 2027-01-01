@@ -13,10 +13,12 @@ from backend.storage.daily_live_authority import GenerationGrant
 from backend.storage.interface import sha256_hex
 from backend.workflows.daily import IST
 from backend.workflows.daily_live_metadata import PreparedM8
-from backend.workflows.instagram_publish_contracts import PublishPermit
+from backend.workflows.instagram_publish_contracts import PublishPermit, StandingPublicationGrant
 
 GEN_CONFIRM = "AUTHORIZE ONE TAO GENERATION PILOT"
 PUBLISH_CONFIRM = "AUTHORIZE EXACT TAO INSTAGRAM POST"
+STANDING_GEN_CONFIRM = "AUTHORIZE BOUNDED DAILY TAO GENERATION"
+STANDING_PUBLISH_CONFIRM = "AUTHORIZE BOUNDED DAILY TAO PUBLICATION"
 
 
 def normalize_configuration(raw: dict) -> DailyJobConfig:
@@ -147,17 +149,116 @@ def publication_record(
     }
 
 
+def _standing_window(start: datetime, expiry: datetime, now: datetime) -> None:
+    if (
+        start.tzinfo is None
+        or expiry.tzinfo is None
+        or now.tzinfo is None
+        or not now <= start < expiry <= start + timedelta(days=31)
+        or expiry > now + timedelta(days=31)
+    ):
+        raise ValueError("Standing approval is prospective and capped at 31 days")
+
+
+def standing_generation_record(
+    config: DailyJobConfig,
+    *,
+    start: datetime,
+    expiry: datetime,
+    confirmation: str,
+    now: datetime,
+) -> dict:
+    if (
+        confirmation != STANDING_GEN_CONFIRM
+        or not config.policy.enabled
+        or not config.policy.allow_generation
+        or config.policy.provider_policy_sha256 != config.providers.sha256
+    ):
+        raise ValueError("Verified owner standing generation confirmation required")
+    _standing_window(start, expiry, now)
+    grant = GenerationGrant(
+        owner=config.policy.owner,
+        policy_sha256=config.policy.sha256,
+        starts_at=start,
+        expires_at=expiry,
+        enabled=True,
+    )
+    return {
+        "PartitionKey": "owner-generation-grants",
+        "RowKey": config.policy.budget.policy_id,
+        "Payload": grant.model_dump_json(),
+    }
+
+
+def standing_publication_record(
+    config: DailyJobConfig,
+    *,
+    start: datetime,
+    expiry: datetime,
+    confirmation: str,
+    now: datetime,
+) -> dict:
+    if (
+        confirmation != STANDING_PUBLISH_CONFIRM
+        or not config.policy.enabled
+        or not config.policy.allow_generation
+        or config.policy.provider_policy_sha256 != config.providers.sha256
+        or not {"instagram_basic", "instagram_content_publish"}
+        <= set(config.instagram_scope_verified)
+        or (
+            config.instagram_token_nonexpiring_verified
+            and config.instagram_token_expires_at is not None
+        )
+        or (
+            not config.instagram_token_nonexpiring_verified
+            and (
+                config.instagram_token_expires_at is None
+                or config.instagram_token_expires_at < expiry
+            )
+        )
+    ):
+        raise ValueError("Verified bounded owner standing publication confirmation required")
+    _standing_window(start, expiry, now)
+    grant = StandingPublicationGrant(
+        grant_id=uuid4(),
+        owner=config.policy.owner,
+        approved_by=config.policy.owner,
+        policy_id=config.policy.budget.policy_id,
+        generation_policy_sha256=config.policy.sha256,
+        account_id=config.policy.instagram_account_id,
+        approved_at=now,
+        starts_at=start,
+        expires_at=expiry,
+        enabled=True,
+    )
+    return {
+        "PartitionKey": "owner-standing-publication-grants",
+        "RowKey": str(grant.grant_id),
+        "Payload": grant.model_dump_json(),
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("config", "generation-grant", "publication-permit"):
+    for action in (
+        "config",
+        "generation-grant",
+        "publication-permit",
+        "standing-generation-grant",
+        "standing-publication-grant",
+    ):
         command = sub.add_parser(action)
         command.add_argument("--config", type=Path, required=True)
         command.add_argument("--output", type=Path, required=True)
         if action != "config":
             command.add_argument("--expires-at", required=True, type=datetime.fromisoformat)
             command.add_argument("--confirm", required=True)
-        if action == "generation-grant":
+        if action in (
+            "generation-grant",
+            "standing-generation-grant",
+            "standing-publication-grant",
+        ):
             command.add_argument("--starts-at", required=True, type=datetime.fromisoformat)
         if action == "publication-permit":
             command.add_argument("--prepared", type=Path, required=True)
@@ -170,6 +271,22 @@ def main(argv=None):
             output = cfg.model_dump(mode="json")
         elif args.action == "generation-grant":
             output = generation_record(
+                cfg,
+                start=args.starts_at,
+                expiry=args.expires_at,
+                confirmation=args.confirm,
+                now=now,
+            )
+        elif args.action == "standing-generation-grant":
+            output = standing_generation_record(
+                cfg,
+                start=args.starts_at,
+                expiry=args.expires_at,
+                confirmation=args.confirm,
+                now=now,
+            )
+        elif args.action == "standing-publication-grant":
+            output = standing_publication_record(
                 cfg,
                 start=args.starts_at,
                 expiry=args.expires_at,
@@ -200,6 +317,9 @@ def main(argv=None):
                 "owner_action_required": True,
                 "policy_sha256": cfg.policy.sha256,
                 "provider_policy_sha256": cfg.providers.sha256,
+                "standing_publication_grant_id": (
+                    output["RowKey"] if args.action == "standing-publication-grant" else None
+                ),
             }
         )
     )

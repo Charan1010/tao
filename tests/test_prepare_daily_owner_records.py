@@ -129,3 +129,69 @@ def test_exact_publication_record_requires_digest_owner_and_confirmation(tmp_pat
             confirmation=PUBLISH_CONFIRM,
             now=NOW,
         )
+
+
+def test_standing_owner_records_explicit_prospective_and_token_coverage(tmp_path):
+    from backend.workflows.instagram_publish_contracts import StandingPublicationGrant
+    from scripts.prepare_daily_owner_records import (
+        STANDING_GEN_CONFIRM,
+        STANDING_PUBLISH_CONFIRM,
+        standing_generation_record,
+        standing_publication_record,
+    )
+
+    config, _ = configured(tmp_path)
+    start, expiry = NOW + timedelta(minutes=5), NOW + timedelta(days=7)
+    row = standing_generation_record(
+        config,
+        start=start,
+        expiry=expiry,
+        confirmation=STANDING_GEN_CONFIRM,
+        now=NOW,
+    )
+    grant = GenerationGrant.model_validate_json(row["Payload"])
+    assert grant.policy_sha256 == config.policy.sha256
+    assert grant.enabled
+    with pytest.raises(ValueError):
+        standing_generation_record(
+            config,
+            start=start,
+            expiry=NOW + timedelta(days=32),
+            confirmation=STANDING_GEN_CONFIRM,
+            now=NOW,
+        )
+    with pytest.raises(ValueError):
+        standing_publication_record(
+            config,
+            start=start,
+            expiry=expiry,
+            confirmation=STANDING_PUBLISH_CONFIRM,
+            now=NOW,
+        )
+    config = config.model_copy(
+        update={
+            "instagram_scope_verified": ("instagram_basic", "instagram_content_publish"),
+            "instagram_token_expires_at": expiry + timedelta(minutes=1),
+        }
+    )
+    row = standing_publication_record(
+        config,
+        start=start,
+        expiry=expiry,
+        confirmation=STANDING_PUBLISH_CONFIRM,
+        now=NOW,
+    )
+    grant = StandingPublicationGrant.model_validate_json(row["Payload"])
+    assert row["PartitionKey"] == "owner-standing-publication-grants"
+    assert row["RowKey"] == str(grant.grant_id)
+    assert grant.generation_policy_sha256 == config.policy.sha256
+    assert grant.max_daily_posts == 1 and grant.enabled
+    assert grant.approved_by == config.policy.owner
+    with pytest.raises(ValueError):
+        standing_publication_record(
+            config,
+            start=start,
+            expiry=expiry,
+            confirmation=PUBLISH_CONFIRM,
+            now=NOW,
+        )

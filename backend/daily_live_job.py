@@ -1,7 +1,8 @@
 """Private, disabled-by-default one-shot live generation or exact-permit publication.
 
 No public route. Deployment is manual until the owner explicitly activates an approved schedule.
-Generation never publishes; publication needs a separately issued exact one-shot permit.
+Generation never publishes; publication requires an exact one-shot permit or a distinct
+owner-authorized standing grant.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from azure.storage.blob.aio import BlobServiceClient
 from pydantic import AwareDatetime, Field
 
 from backend.core.config import Settings, StorageKind, StudioMode, get_settings
-from backend.providers.instagram import Config
+from backend.providers.instagram import Config, PublishError
 from backend.providers.instagram_live import AzureBlobStager, LivePublisher, MetaGraphHTTP
 from backend.storage.azure_runtime import azure_storage_runtime
 from backend.storage.daily_budget_owner_azure import AzureOwnerDailyBudget
@@ -27,7 +28,7 @@ from backend.storage.daily_execution_azure import AzureExecutionStore
 from backend.storage.daily_live_authority import AzureLivePolicyAuthority
 from backend.storage.instagram_publications import AzurePermitReader, AzurePublicationLedger
 from backend.storage.interface import revision_key
-from backend.storage.workflow_state import StateConflict
+from backend.storage.workflow_state import StateConflict, StateNotFound
 from backend.workflows.contracts import BlobPointer
 from backend.workflows.coordinator import WorkflowCoordinator
 from backend.workflows.daily import FrozenModel, local_day
@@ -37,6 +38,7 @@ from backend.workflows.daily_live_policy import LiveExecutionAuthority, LivePoli
 from backend.workflows.daily_live_runtime import LiveDailyRuntime
 from backend.workflows.daily_orchestration import DailyLiveDriver, Phase
 from backend.workflows.daily_provider_guard import LiveProviderPolicy
+from backend.workflows.instagram_publish_contracts import PublishPhase
 
 
 class DailyJobConfig(FrozenModel):
@@ -56,6 +58,7 @@ class DailyJobConfig(FrozenModel):
     instagram_scope_verified: tuple[str, ...] = ()
     instagram_token_expires_at: AwareDatetime | None = None
     instagram_token_nonexpiring_verified: bool = False
+    standing_publication_grant_id: UUID | None = None
 
 
 def parse_args(argv=None):
@@ -63,6 +66,7 @@ def parse_args(argv=None):
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--generate", action="store_true")
     group.add_argument("--publish", action="store_true")
+    group.add_argument("--publish-standing", action="store_true")
     p.add_argument("--permit-id", type=UUID)
     args = p.parse_args(argv)
     if args.publish != (args.permit_id is not None):
@@ -70,11 +74,24 @@ def parse_args(argv=None):
     return args
 
 
+def _standing(args) -> bool:
+    return bool(getattr(args, "publish_standing", False))
+
+
+def _posting(args) -> bool:
+    return bool(args.publish or _standing(args))
+
+
 def preflight(args, settings: Settings, config: DailyJobConfig, environ):
     if environ.get("TAO_DAILY_LIVE_ENABLED") != "true":
         raise StateConflict("Scheduled live runtime disabled")
-    if args.publish and environ.get("TAO_DAILY_PUBLICATION_ENABLED") != "true":
+    if _posting(args) and environ.get("TAO_DAILY_PUBLICATION_ENABLED") != "true":
         raise StateConflict("Instagram publication disabled")
+    if _standing(args) and (
+        environ.get("TAO_DAILY_STANDING_PUBLICATION_ENABLED") != "true"
+        or config.standing_publication_grant_id is None
+    ):
+        raise StateConflict("Standing publication disabled or owner grant ID absent")
     if (
         settings.studio_storage != StorageKind.AZURE
         or settings.studio_mode != StudioMode.LIVE
@@ -108,7 +125,7 @@ def preflight(args, settings: Settings, config: DailyJobConfig, environ):
         or settings.azure_blob_container != "episodes"
     ):
         raise StateConflict("Authorization, state, and private staging resources must be separated")
-    if args.publish and not environ.get("TAO_INSTAGRAM_ACCESS_TOKEN"):
+    if _posting(args) and not environ.get("TAO_INSTAGRAM_ACCESS_TOKEN"):
         raise StateConflict("Verified Instagram token unavailable")
 
 
@@ -173,23 +190,102 @@ async def execute(args, settings: Settings, config: DailyJobConfig, environ):
                     prepared_key=pointer.key,
                     caption_sha256=prepared.intent.caption_sha256,
                     video_sha256=prepared.intent.video.sha256,
-                    owner_publication_permit_required=True,
+                    owner_publication_permit_required=config.standing_publication_grant_id is None,
+                    publication_authorization_required=True,
                 )
             return output
-        permits = AzurePermitReader(await table(config.publication_permits_table))
-        permit = await permits.read(args.permit_id)
-        permit.assert_current(permit.intent, datetime.now(UTC))
-        if (
-            permit.intent.owner != config.policy.owner
-            or permit.intent.account_id != config.policy.instagram_account_id
-        ):
-            raise StateConflict("Publication permit is for another owner or account")
-        state = await c.read_owned(permit.intent.episode_id, config.policy.owner)
+        permit_table = await table(config.publication_permits_table)
+        if _standing(args):
+            # Polling is read-only until today's owner-bound, complete, exact M8
+            # artifact exists. Never start generation or backfill a previous day.
+            store = AzureExecutionStore(
+                await table(config.daily_table), live=True, owner=config.policy.owner
+            )
+            try:
+                row = (await store.read(config.policy.budget.policy_id, day)).state
+            except StateNotFound:
+                return {"state": "WAITING_FOR_DAILY_GENERATION", "published": False}
+            if row.phase != Phase.PUBLICATION_BLOCKED:
+                return {
+                    "state": "DAILY_CANDIDATE_NOT_READY",
+                    "published": False,
+                    "phase": row.phase.value,
+                }
+            state = await c.read_owned(row.episode_id, config.policy.owner)
+        else:
+            permits = AzurePermitReader(permit_table)
+            permit = await permits.read(args.permit_id)
+            permit.assert_current(permit.intent, datetime.now(UTC))
+            if (
+                permit.intent.owner != config.policy.owner
+                or permit.intent.account_id != config.policy.instagram_account_id
+            ):
+                raise StateConflict("Publication permit is for another owner or account")
+            state = await c.read_owned(permit.intent.episode_id, config.policy.owner)
         index = revision_key(str(state.episode_id), state.revision, "m8", "prepared-index.json")
+        if _standing(args) and not await c.artifacts.exists(index):
+            return {"state": "WAITING_FOR_M8", "published": False}
         pointer = BlobPointer.model_validate_json(await c.artifacts.get_bytes(index))
         prepared = PreparedM8.model_validate(await _json(c, pointer))
+        if _standing(args):
+            if (
+                row.policy.live_policy_sha256 != config.policy.sha256
+                or row.policy.instagram_account_id != config.policy.instagram_account_id
+                or row.final_video_sha256 != prepared.intent.source_video.sha256
+                or row.episode_id != prepared.intent.episode_id
+            ):
+                raise StateConflict("Standing candidate differs from durable daily selection")
+            from backend.storage.instagram_publications import AzureStandingPermitReader
+
+            permits = AzureStandingPermitReader(
+                permit_table,
+                intent=prepared.intent,
+                policy_sha256=config.policy.sha256,
+                grant_id=config.standing_publication_grant_id,
+            )
+            permit = await permits.read(permits.permit_id)
         if prepared.intent != permit.intent:
             raise StateConflict("Owner permit does not match selected M8 artifact")
+        publication_ledger = AzurePublicationLedger(await table(config.publication_ledger_table))
+        if _standing(args):
+            # Polling must not re-probe a large video or contact Meta after an
+            # already confirmed (or uncertain irreversible) publication attempt.
+            try:
+                prior = (await publication_ledger.read(permit)).record
+            except PublishError:
+                prior = None
+            if prior is not None and (
+                prior.phase == PublishPhase.CONTAINER_CREATED and prior.polls >= 5
+            ):
+                return {
+                    "state": "POLL_LIMIT_EXHAUSTED",
+                    "container_id": prior.container_id,
+                    "media_id": None,
+                    "permalink": None,
+                    "published": False,
+                }
+            if prior is not None and prior.phase not in {
+                PublishPhase.READY,
+                PublishPhase.CONTAINER_CREATED,
+            }:
+                return {
+                    "state": prior.phase.value.upper(),
+                    "container_id": prior.container_id,
+                    "media_id": prior.media_id,
+                    "permalink": None,
+                    "published": True
+                    if prior.phase == PublishPhase.PUBLISHED
+                    else (
+                        None
+                        if prior.phase
+                        in {
+                            PublishPhase.CREATE_PENDING,
+                            PublishPhase.PUBLISH_PENDING,
+                            PublishPhase.PUBLISHED_UNKNOWN,
+                        }
+                        else False
+                    ),
+                }
         video = await verify_prepared_m8(c, state, prepared)
 
         async def revalidate(intent):
@@ -218,7 +314,7 @@ async def execute(args, settings: Settings, config: DailyJobConfig, environ):
         publisher = LivePublisher(
             pub_config,
             graph=MetaGraphHTTP(version=pub_config.version, account_id=pub_config.expected_user_id),
-            ledger=AzurePublicationLedger(await table(config.publication_ledger_table)),
+            ledger=publication_ledger,
             permits=permits,
             stager=AzureBlobStager(
                 staging_client, account=account, container=config.staging_container
@@ -241,7 +337,11 @@ async def execute(args, settings: Settings, config: DailyJobConfig, environ):
             "permalink": outcome.permalink,
             "published": True
             if outcome.state == "PUBLISHED"
-            else (None if outcome.state in {"PUBLISH_PENDING", "PUBLISHED_UNKNOWN"} else False),
+            else (
+                None
+                if outcome.state in {"CREATE_PENDING", "PUBLISH_PENDING", "PUBLISHED_UNKNOWN"}
+                else False
+            ),
         }
 
 
@@ -258,15 +358,22 @@ def main():
             json.dumps(
                 {
                     "status": "daily_live_job_blocked_or_failed",
-                    "published": None if args.publish else False,
-                    "publication_not_verified": bool(args.publish),
+                    "published": None if _posting(args) else False,
+                    "publication_not_verified": _posting(args),
                 }
             )
         )
         raise SystemExit(1) from None
     print(json.dumps(result))
-    if args.publish and not result.get("published"):
-        raise SystemExit(1)
+    if _posting(args) and not result.get("published"):
+        if not _standing(args) or result.get("state") not in {
+            "WAITING_FOR_DAILY_GENERATION",
+            "DAILY_CANDIDATE_NOT_READY",
+            "WAITING_FOR_M8",
+            "READY",
+            "CONTAINER_CREATED",
+        }:
+            raise SystemExit(1)
     if args.generate and result.get("phase") not in (
         Phase.PUBLICATION_BLOCKED.value,
         Phase.SKIPPED.value,

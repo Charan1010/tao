@@ -6,7 +6,7 @@ create, update or delete grants. This object makes no credentials or clients.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from azure.core.exceptions import ResourceNotFoundError
 from azure.data.tables.aio import TableClient
@@ -31,6 +31,7 @@ class GenerationGrant(FrozenModel):
             self.starts_at.tzinfo is None
             or self.expires_at.tzinfo is None
             or self.starts_at >= self.expires_at
+            or self.expires_at > self.starts_at + timedelta(days=31)
         ):
             raise ValueError("Generation grant requires a bounded timezone-aware interval")
         return self

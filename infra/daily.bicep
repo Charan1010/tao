@@ -40,13 +40,18 @@ param assignOwnerAuthorizerRoles bool = false
 param deployJobs bool = false
 @description('No paid generation by default. Also requires exact, current read-only owner grant.')
 param enableLiveGeneration bool = false
-@description('No publishing by default. Also requires exact, current independent one-shot owner permit.')
+@description('No publishing by default. Requires current independent one-shot permit or bounded standing owner grant.')
 param enablePublication bool = false
 @description('Schedule generation only after explicit owner activation and live-generation gate; default Manual.')
 param enableDailyGenerationSchedule bool = false
 @description('UTC schedule: 11:30 UTC = 17:00 IST; 12:30 UTC = 18:00 IST.')
 @allowed(['30 11 * * *', '30 12 * * *'])
 param dailyGenerationCron string = '30 11 * * *'
+@description('Standing publication schedule requires separate owner grant and publication gate, disabled by default.')
+param enableStandingPublicationSchedule bool = false
+@description('Poll at 30-minute intervals, 12:00–16:30 UTC, within the IST day after generation.')
+@allowed(['*/30 12-16 * * *'])
+param standingPublicationCron string = '*/30 12-16 * * *'
 
 @description('Account-wide lifecycle singleton: only opt in after retrieving and reviewing existing rules; no account-level settings are overwritten by default.')
 param manageStagingLifecycle bool = false
@@ -54,6 +59,7 @@ param manageStagingLifecycle bool = false
 param existingLifecycleRules array = []
 
 var generationScheduled = deployJobs && enableLiveGeneration && enableDailyGenerationSchedule
+var publisherScheduled = deployJobs && enablePublication && enableStandingPublicationSchedule
 var tags = { project: 'tao', deployment: 'daily' }
 var acrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
 var blobReader = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')
@@ -307,6 +313,7 @@ resource generateJob 'Microsoft.App/jobs@2025-07-01' = if (deployJobs) {
           { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: generationIdentity.properties.clientId }
           { name: 'TAO_DAILY_LIVE_ENABLED', value: enableLiveGeneration ? 'true' : 'false' }
           { name: 'TAO_DAILY_PUBLICATION_ENABLED', value: 'false' }
+          { name: 'TAO_DAILY_STANDING_PUBLICATION_ENABLED', value: 'false' }
         ], enableLiveGeneration ? generationEnv : [])
       }]
     }
@@ -320,28 +327,32 @@ resource publisherJob 'Microsoft.App/jobs@2025-07-01' = if (deployJobs) {
   identity: { type: 'UserAssigned', userAssignedIdentities: { '${publisherIdentity.id}': {} } }
   properties: {
     environmentId: environmentId
-    configuration: {
-      triggerType: 'Manual'
+    configuration: union({
+      triggerType: publisherScheduled ? 'Schedule' : 'Manual'
       replicaTimeout: 900
       replicaRetryLimit: 0
-      manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
       registries: [{ server: registry.properties.loginServer, identity: publisherIdentity.id }]
       secrets: enablePublication ? [{
         name: 'instagram-token', keyVaultUrl: uri(vaultUri, 'secrets/${instagramSecretName}'), identity: publisherIdentity.id
       }] : []
-    }
+    }, publisherScheduled ? {
+      scheduleTriggerConfig: { cronExpression: standingPublicationCron, parallelism: 1, replicaCompletionCount: 1 }
+    } : {
+      manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
+    })
     template: {
       containers: [{
         name: 'worker'
         image: '${registry.properties.loginServer}/tao/produce@${produceImageDigest}'
         command: ['python', '-m', 'backend.daily_live_job']
         // Explicit one-shot override requires --publish --permit-id UUID.
-        args: ['--help']
+        args: publisherScheduled ? ['--publish-standing'] : ['--help']
         resources: { cpu: 1, memory: '2Gi' }
         env: concat(commonEnv, [
           { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: publisherIdentity.properties.clientId }
           { name: 'TAO_DAILY_LIVE_ENABLED', value: enablePublication ? 'true' : 'false' }
           { name: 'TAO_DAILY_PUBLICATION_ENABLED', value: enablePublication ? 'true' : 'false' }
+          { name: 'TAO_DAILY_STANDING_PUBLICATION_ENABLED', value: publisherScheduled ? 'true' : 'false' }
         ], enablePublication ? [
           { name: 'TAO_INSTAGRAM_ACCESS_TOKEN', secretRef: 'instagram-token' }
         ] : [])
@@ -354,8 +365,9 @@ output generationIdentityName string = generationIdentity.name
 output publicationIdentityName string = publisherIdentity.name
 output generationJobName string = '${prefix}-daily-generate'
 output publicationJobName string = '${prefix}-daily-publish'
-output manualOnly bool = !generationScheduled
-output publicationManualOnly bool = true
+output manualOnly bool = !generationScheduled && !publisherScheduled
+output publicationManualOnly bool = !publisherScheduled
+output standingPublicationScheduleEnabled bool = publisherScheduled
 output generationScheduleEnabled bool = generationScheduled
 output generationEnabled bool = enableLiveGeneration && deployJobs
 output publicationEnabled bool = enablePublication && deployJobs
