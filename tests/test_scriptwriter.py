@@ -48,10 +48,7 @@ def _base_draft(question: str, target_seconds: int, evidence_id: str) -> ScriptD
                 beat_id="B01",
                 function="hook",
                 purpose="Open with a human tension.",
-                narration=(
-                    "A recognisable situation starts the question and invites the listener "
-                    "to stay with the tension."
-                ),
+                narration=("What can we hold on to when the outcome is beyond our control?"),
                 narration_kind="illustrative_example",
                 support_evidence_ids=[],
                 claims=[],
@@ -63,7 +60,7 @@ def _base_draft(question: str, target_seconds: int, evidence_id: str) -> ScriptD
                     motif="window light",
                 ),
                 audio_intent=AudioIntent(delivery="calm", pause_after_ms=200),
-                estimated_seconds=16,
+                estimated_seconds=7,
             ),
             StoryBeat(
                 beat_id="B02",
@@ -400,8 +397,7 @@ def test_validate_script_draft_flags_over_180s_for_review():
     gita = prepare_script_context(_fixture("gita"))
     evidence_id = gita.evidence_candidates[0].evidence_id
     draft = _base_draft(gita.episode.question, gita.episode.target_seconds, evidence_id)
-    long_narration = " ".join(["calm"] * 140)
-    draft.story_beats[0].narration = long_narration
+    long_narration = " ".join(["calm"] * 200)
     draft.story_beats[1].narration = long_narration
     draft.story_beats[2].narration = long_narration
     issues = validate_script_draft(draft, gita)
@@ -471,8 +467,7 @@ async def test_scriptwriter_keeps_valid_long_draft_without_retry():
     gita = prepare_script_context(_fixture("gita"))
     evidence_id = gita.evidence_candidates[0].evidence_id
     draft = _base_draft(gita.episode.question, gita.episode.target_seconds, evidence_id)
-    long_narration = " ".join(["calm"] * 140)
-    draft.story_beats[0].narration = long_narration
+    long_narration = " ".join(["calm"] * 200)
     draft.story_beats[1].narration = long_narration
     draft.story_beats[2].narration = long_narration
     draft = draft.model_copy(update={"open_gaps": list(gita.coverage.essential_missing_claims)})
@@ -580,3 +575,85 @@ async def test_persist_scriptwriter_outputs(tmp_path):
     assert keys["script_markdown"] == revision_key(
         episode_id, 1, "attempts", "script-01", "script.md"
     )
+
+
+@pytest.mark.parametrize("fixture", ["gita", "katha"])
+def test_anticipation_hook_and_payoff_are_valid_on_current_fixtures(fixture):
+    context = prepare_script_context(_fixture(fixture))
+    draft = _base_draft(
+        context.episode.question,
+        context.episode.target_seconds,
+        context.evidence_candidates[0].evidence_id,
+    )
+    draft.open_gaps = list(context.coverage.essential_missing_claims)
+    assert not [i for i in validate_script_draft(draft, context) if i.severity == "fatal"]
+    hydrated = hydrate_script_quotes(draft, context)
+    assert hydrated["canonical_spoken_sequence"]["segments"][0] == {
+        "beat_id": "B01",
+        "kind": "narration",
+        "text": draft.story_beats[0].narration,
+    }
+
+
+@pytest.mark.parametrize(
+    "mutation,code",
+    [
+        ("context_first", "anticipation_hook_missing"),
+        ("long_words", "anticipation_hook_too_long"),
+        ("long_duration", "anticipation_hook_too_long"),
+        ("long_pause", "anticipation_hook_too_long"),
+        ("quote_reveal", "anticipation_hook_quote"),
+        ("fake_quote", "anticipation_hook_quote"),
+        ("no_payoff", "anticipation_payoff_missing"),
+    ],
+)
+def test_anticipation_contract_rejects_invalid_draft(mutation, code):
+    context = prepare_script_context(_fixture("gita"))
+    draft = _base_draft(
+        context.episode.question,
+        context.episode.target_seconds,
+        context.evidence_candidates[0].evidence_id,
+    )
+    opening = draft.story_beats[0]
+    if mutation == "context_first":
+        opening.function = "context"
+    elif mutation == "long_words":
+        opening.narration = " ".join(["word"] * 19)
+    elif mutation == "long_duration":
+        opening.estimated_seconds = 10
+    elif mutation == "long_pause":
+        opening.audio_intent.pause_after_ms = 501
+    elif mutation == "quote_reveal":
+        opening.quote_reveal = draft.story_beats[1].quote_reveal
+    elif mutation == "fake_quote":
+        opening.narration = 'The scripture says "a made up quote".'
+    elif mutation == "no_payoff":
+        draft.story_beats[1].narration_kind = "connective_tissue"
+    assert any(
+        i.code == code and i.severity == "fatal" for i in validate_script_draft(draft, context)
+    )
+
+
+async def test_invalid_opening_is_repaired_before_review():
+    context = prepare_script_context(_fixture("katha"))
+    draft = _base_draft(
+        context.episode.question,
+        context.episode.target_seconds,
+        context.evidence_candidates[0].evidence_id,
+    )
+    draft.open_gaps = list(context.coverage.essential_missing_claims)
+    bad = draft.model_copy(deep=True)
+    bad.story_beats[0].function = "context"
+    writer = Scriptwriter(
+        ScriptedLanguageModel(
+            [
+                scripted_json(bad.model_dump(mode="json")),
+                scripted_json(draft.model_dump(mode="json")),
+            ]
+        ),
+        max_attempts=2,
+    )
+    result = await writer.write(context)
+    assert result.attempts == 2
+    assert result.attempt_records[0]["fatal_issues"][0]["code"] == "anticipation_hook_missing"
+    assert result.draft.story_beats[0].function == "hook"

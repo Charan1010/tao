@@ -501,3 +501,32 @@ async def test_persist_storyboard_outputs(tmp_path):
     assert keys["storyboard_markdown"] == revision_key(
         episode_id, 1, "attempts", "storyboard-01", "storyboard.md"
     )
+
+
+@pytest.mark.parametrize("fixture_name", ["gita", "katha"])
+async def test_new_hook_keeps_first_approved_narration_in_storyboard(fixture_name):
+    from backend.agents.scriptwriter import (
+        ScriptDraft,
+        hydrate_script_quotes,
+        prepare_script_context,
+    )
+    from scripts.demo_scriptwriter import _fixture_path, _scripted_draft
+
+    evidence = json.loads(_fixture_path(fixture_name).read_text(encoding="utf-8"))
+    script_context = prepare_script_context(evidence)
+    draft = ScriptDraft.model_validate(_scripted_draft(script_context))
+    hydrated = hydrate_script_quotes(draft, script_context)
+    context = prepare_storyboard_context(
+        script_json_bytes=json.dumps(hydrated).encode(),
+        script_context=script_context.model_dump(mode="json"),
+        script_report={},
+        source={},
+    )
+    assert context.beats[0].function == "hook"
+    assert context.beats[0].purpose == draft.story_beats[0].purpose
+    payload = _valid_payload(context)
+    result = await StoryboardPlanner(
+        ScriptedLanguageModel([scripted_json(payload)]), max_attempts=1
+    ).create(context)
+    assert result.storyboard["shots"][0]["narration_text_exact"] == draft.story_beats[0].narration
+    assert result.storyboard["shots"][0]["unit_ids"][0] == context.units[0].unit_id

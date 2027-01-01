@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from backend.providers.azure_llm import LanguageModel, Message, Usage, strict_json_schema
 from backend.storage.interface import ArtifactStore, put_json, revision_key
 
-STORYBOARD_PROMPT_VERSION = "tao-m4-director-runtime-prompt-v1"
+STORYBOARD_PROMPT_VERSION = "tao-m4-director-runtime-prompt-anticipation-v2"
 STORYBOARD_DRAFT_SCHEMA_VERSION = "1"
 _PROMPT_PATH = (
     Path(__file__).resolve().parents[2] / "docs" / "Tao_M4" / "04_Storyboard_Runtime_Prompt.md"
@@ -114,6 +114,8 @@ class StoryboardQuoteContext(_StrictModel):
 class StoryboardBeatContext(_StrictModel):
     beat_id: str = Field(pattern=r"^B\d{2}$")
     narration: str
+    function: str | None = None
+    purpose: str | None = None
     visual_intent: dict[str, Any]
     audio_intent: dict[str, Any]
     quote_reveal: StoryboardQuoteContext | None = None
@@ -833,6 +835,8 @@ def prepare_storyboard_context(
             StoryboardBeatContext(
                 beat_id=beat_id,
                 narration=str(beat.get("narration") or ""),
+                function=beat.get("function"),
+                purpose=beat.get("purpose"),
                 visual_intent=dict(beat.get("visual_intent") or {}),
                 audio_intent=dict(beat.get("audio_intent") or {}),
                 quote_reveal=quote_context,
