@@ -349,3 +349,51 @@ Before live activation, additionally resolve these specific gaps:
   legacy mode only, graph.instagram.com with instagram_business_basic +
   instagram_business_content_publish; both require verified expiry/non-expiry.
   Never substitute these scopes or fall back automatically.
+
+## Consolidated integration (follow-on to #109)
+
+The preceding sections describe the foundation and remain as historical design evidence.
+The follow-on integration adds a separate owner-only live generation entrypoint; it does not
+turn on production. See 21_INSTAGRAM_PUBLICATION_GATE.md and the manual pilot runbook.
+
+Implemented:
+- Same Storage Account, separate Azure Table execution/owner grant/publication permit/
+  publication ledger boundaries. Full daily execution state is ETag-protected; exact
+  topic fingerprints are reserved atomically with the daily planned state across dates.
+- Separate scheduled-live episode binding with current IST date, attempt and exact owner
+  policy hash. Public manual approval cannot approve scheduled episodes; workers lacking
+  the internal authority cannot claim them. The machine-live proof is distinct from
+  machine-offline and pins M2 receipt-reconstructed evidence, M3 script, revision and
+  the independent review. An independent pinned judge deployment and rate card are required.
+- Every paid model/image/speech adapter invocation and renderer/derivative operation in
+  the scheduled runtime is reserved against owner policy. The global/month/call ledger
+  transaction conservatively retains unresolved exposure across months; actual metered
+  token costs settle, successful unmetered media charges keep the approved ceiling.
+  No paid retry of ambiguous operations. One new episode attempt only after a confirmed
+  terminal generation failure, no unresolved charge/overrun and remaining budget.
+- Separate M8 metadata model and semantic judge use exact canonical narration/source
+  context, output title/caption/topic-specific hashtags, reject unsupported claims and
+  preserve an immutable selected candidate. M7 blocked warnings prevent promotion.
+  The publication derivative copies picture packets exactly and conforms AAC/MP4, proof
+  revalidates source and derivative bytes. Neither metadata nor judge grants publication.
+- One-shot explicit separate owner publication permit matches exact account, approved
+  source/revision, final video, derivative proof, caption, and semantic review. Graph
+  TLS fixed host, no automatic POST retries, version-pinned private staging SAS, atomic
+  publication dedupe, bounded status polls and unknown-outcome freeze.
+- Private Azure job configuration (generation versus publisher identity) defaults to
+  disabled, no automatic posting. Existing manual UI and prerecorded demo remain separate.
+
+**Pre-live facts and limits:** these are offline tests and SDK-shaped mocks, not calls
+to the deployed Azure models, storage or Instagram account. Actual owner-approved
+prices/limits and deployment aliases must be supplied, including full context input
+reservation and independent judge model. Provider reservations bound configured charge
+estimates; not a guaranteed cap on the entire Azure invoice (storage/network, worker
+startup, non-provider CPU and other workloads are separate). The job has a bounded
+runtime and zero infrastructure retries. External KG calls are read-only and already
+bounded by research limits. Real M6 visual judge and M7 rendering/QC, token scope and
+expiry, actual Meta media acceptance and permalink need a paid one-shot pilot. Token
+refresh/renewal is an owner task before expiry; the job stops safely. M8 semantic
+review scores the caption/hashtags, not an imaginary video viewing. The existing
+visual quality review plus M7 technical quality gate must succeed, and the first
+live output still requires a human one-shot exact publication permit. Unattended
+daily publishing is **not** enabled or authorized by the generation schedule.

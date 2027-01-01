@@ -195,6 +195,19 @@ class AutonomousDemoBinding(StrictModel):
         return f"daily-demo-{self.policy_id}-{self.local_day.isoformat()}-{self.attempt}"
 
 
+class AutonomousLiveBinding(StrictModel):
+    """Dedicated internal schedule mode; cannot be supplied through public EpisodeInput."""
+
+    policy_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,63}$")
+    local_day: date
+    attempt: int = Field(ge=1, le=2)
+    policy_sha256: Sha256
+
+    @property
+    def request_key(self) -> str:
+        return f"daily-live-{self.policy_id}-{self.local_day.isoformat()}-{self.attempt}"
+
+
 class Approval(StrictModel):
     owner: OwnerIdentity
     revision: Revision
@@ -202,7 +215,7 @@ class Approval(StrictModel):
     draft_manifest: BlobPointer
     approved_at: datetime
     authorize_paid_calls: bool
-    source: Literal["human", "machine_offline"] = "human"
+    source: Literal["human", "machine_offline", "machine_live"] = "human"
     review_proof: BlobPointer | None = None
 
     @model_validator(mode="after")
@@ -210,6 +223,9 @@ class Approval(StrictModel):
         if self.source == "machine_offline":
             if self.authorize_paid_calls or self.review_proof is None:
                 raise ValueError("Offline machine approval requires review proof and no paid calls")
+        elif self.source == "machine_live":
+            if not self.authorize_paid_calls or self.review_proof is None:
+                raise ValueError("Live machine approval requires review proof and paid permission")
         elif self.review_proof is not None:
             raise ValueError("Human approval must not carry an autonomous review proof")
         return self
@@ -233,11 +249,19 @@ class EpisodeState(StrictModel):
     candidate_script: BlobPointer | None = None
     approval: Approval | None = None
     autonomous_demo: AutonomousDemoBinding | None = None
+    autonomous_live: AutonomousLiveBinding | None = None
     safe_error: str | None = None
 
     @model_validator(mode="after")
     def _autonomous_integrity(self) -> EpisodeState:
-        if self.autonomous_demo is not None:
+        if self.autonomous_demo is not None and self.autonomous_live is not None:
+            raise ValueError("Cannot combine autonomous modes")
+        if self.autonomous_live is not None:
+            if self.input.mode != "live" or not self.input.draft_paid_authorized:
+                raise ValueError("Live autonomous binding requires paid live input")
+            if self.approval is not None and self.approval.source != "machine_live":
+                raise ValueError("Autonomous live cannot use human approval provenance")
+        elif self.autonomous_demo is not None:
             if self.input.mode != "demo" or self.input.draft_paid_authorized:
                 raise ValueError("Autonomous offline binding cannot authorize live input")
             if self.approval is not None and self.approval.source != "machine_offline":

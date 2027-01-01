@@ -1,0 +1,145 @@
+"""Immutable one-shot Instagram intent and authorization; no network or publishing here."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
+from typing import Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, Field, model_validator
+
+from backend.workflows.contracts import BlobPointer, OwnerIdentity, Sha256
+from backend.workflows.daily import IST, FrozenModel
+
+
+class PublishIntent(FrozenModel):
+    """Exact live output identity, computed by a trusted M7/M8 integration."""
+
+    owner: OwnerIdentity
+    policy_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,63}$")
+    local_day: date
+    episode_id: UUID
+    revision: int = Field(ge=1, le=9999)
+    account_id: str = Field(pattern=r"^\d{1,40}$")
+    account_username: Literal["tao_sutradhara"] = "tao_sutradhara"
+    mode: Literal["live"] = "live"
+    script_sha256: Sha256
+    approval_sha256: Sha256
+    final_manifest_sha256: Sha256
+    source_video: BlobPointer  # Exact final M7 source, including music output when present.
+    derivative_proof_sha256: Sha256
+    video: BlobPointer  # Exact conforming M8 derivative.
+    metadata_sha256: Sha256
+    semantic_review_sha256: Sha256
+    caption_sha256: Sha256
+    is_ai_generated: Literal[True] = True
+
+    @model_validator(mode="after")
+    def artifact_identity(self) -> PublishIntent:
+        prefix = f"{self.episode_id}/revisions/{self.revision:04d}/"
+        if (
+            not self.source_video.key.startswith(prefix)
+            or self.source_video.content_type != "video/mp4"
+            or self.video.key != f"{prefix}m8-instagram/{self.video.sha256}.mp4"
+            or self.video.content_type != "video/mp4"
+            or self.source_video.key == self.video.key
+        ):
+            raise ValueError("Publication video or source belongs to another revision or format")
+        if max(self.source_video.size, self.video.size) > 300_000_000:
+            raise ValueError("Publication video exceeds limit")
+        return self
+
+
+class PublishPermit(FrozenModel):
+    """Owner approval from a separately permissioned, read-only authorization source."""
+
+    permit_id: UUID
+    intent: PublishIntent
+    approved_at: AwareDatetime
+    expires_at: AwareDatetime
+    approved_by: OwnerIdentity
+    source: Literal["owner_one_shot"] = "owner_one_shot"
+
+    @model_validator(mode="after")
+    def exact_approval(self) -> PublishPermit:
+        if (
+            self.approved_by != self.intent.owner
+            or not self.approved_at < self.expires_at <= self.approved_at + timedelta(hours=24)
+            or self.approved_at.astimezone(IST).date() != self.intent.local_day
+        ):
+            raise ValueError("Invalid owner publication permit")
+        return self
+
+    def assert_current(self, intent: PublishIntent, now: datetime) -> None:
+        if (
+            self.intent != intent
+            or now.tzinfo is None
+            or not self.approved_at <= now.astimezone(UTC) < self.expires_at
+            or now.astimezone(IST).date() != intent.local_day
+        ):
+            raise ValueError("No current exact publication permit")
+
+
+class PublishPhase(StrEnum):
+    READY = "ready"
+    CREATE_PENDING = "create_pending"
+    CONTAINER_CREATED = "container_created"
+    PUBLISH_PENDING = "publish_pending"
+    PUBLISHED = "published"
+    PUBLISHED_UNKNOWN = "published_unknown"
+    ERROR = "error"
+    EXPIRED = "expired"
+
+
+class PublicationRecord(FrozenModel):
+    permit: PublishPermit
+    phase: PublishPhase = PublishPhase.READY
+    polls: int = Field(default=0, ge=0, le=5)
+    container_id: str | None = Field(default=None, pattern=r"^\d{1,40}$")
+    media_id: str | None = Field(default=None, pattern=r"^\d{1,40}$")
+
+    @model_validator(mode="after")
+    def phase_fields(self) -> PublicationRecord:
+        requires_container = self.phase not in {PublishPhase.READY, PublishPhase.CREATE_PENDING}
+        if not requires_container and self.polls != 0:
+            raise ValueError("A container must exist before polling")
+        if requires_container != (self.container_id is not None):
+            raise ValueError("Publication container does not match phase")
+        if (self.phase == PublishPhase.PUBLISHED) != (self.media_id is not None):
+            raise ValueError("Publication receipt does not match phase")
+        return self
+
+
+ALLOWED = {
+    PublishPhase.READY: {PublishPhase.CREATE_PENDING},
+    PublishPhase.CREATE_PENDING: {PublishPhase.CONTAINER_CREATED},
+    PublishPhase.CONTAINER_CREATED: {
+        PublishPhase.PUBLISH_PENDING,
+        PublishPhase.ERROR,
+        PublishPhase.EXPIRED,
+        PublishPhase.PUBLISHED_UNKNOWN,
+    },
+    PublishPhase.PUBLISH_PENDING: {
+        PublishPhase.PUBLISHED,
+        PublishPhase.PUBLISHED_UNKNOWN,
+    },
+}
+
+
+def validate_transition(previous: PublicationRecord, current: PublicationRecord) -> None:
+    if previous.phase == current.phase:
+        expected = previous.model_copy(update={"polls": previous.polls + 1})
+        if (
+            previous.phase not in {PublishPhase.CONTAINER_CREATED, PublishPhase.PUBLISH_PENDING}
+            or current != expected
+        ):
+            raise ValueError("Invalid durable publication poll reservation")
+        return
+    if (
+        previous.permit != current.permit
+        or previous.polls != current.polls
+        or current.phase not in ALLOWED.get(previous.phase, set())
+        or (previous.container_id is not None and previous.container_id != current.container_id)
+    ):
+        raise ValueError("Invalid publication state transition")

@@ -20,7 +20,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 import openai
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import BaseModel
 
 log = logging.getLogger(__name__)
@@ -257,6 +257,7 @@ class OpenAICompatibleChat:
         timeout_seconds: float = 120.0,
         client: AsyncOpenAI | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        max_rate_limit_retries: int = MAX_RATE_LIMIT_RETRIES,
     ) -> None:
         self.provider = provider
         self.model = model
@@ -264,9 +265,18 @@ class OpenAICompatibleChat:
         self._reasoning_effort = reasoning_effort
         self._default_max_output = default_max_output_tokens
         self._sleep = sleep
+        if (
+            type(max_rate_limit_retries) is not int
+            or not 0 <= max_rate_limit_retries <= MAX_RATE_LIMIT_RETRIES
+        ):
+            raise ValueError("Invalid bounded LLM rate-limit retry count")
+        self._max_rate_limit_retries = max_rate_limit_retries
         self._owns_client = client is None
+        options: dict[str, Any] = {}
+        if client is None and max_rate_limit_retries == 0:
+            options["http_client"] = DefaultAsyncHttpxClient(follow_redirects=False)
         self._client = client or AsyncOpenAI(
-            base_url=base_url, api_key=api_key, timeout=timeout_seconds, max_retries=0
+            base_url=base_url, api_key=api_key, timeout=timeout_seconds, max_retries=0, **options
         )
 
     async def aclose(self) -> None:
@@ -304,7 +314,7 @@ class OpenAICompatibleChat:
                 completion = await self._client.chat.completions.create(**kwargs)
                 break
             except openai.RateLimitError as exc:
-                if attempt >= MAX_RATE_LIMIT_RETRIES:
+                if attempt >= self._max_rate_limit_retries:
                     raise LlmError(
                         "Model rate limit persisted after retries",
                         category="rate_limit",

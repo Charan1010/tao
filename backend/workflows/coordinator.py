@@ -18,6 +18,7 @@ from backend.workflows.contracts import (
     STAGES,
     Approval,
     AutonomousDemoBinding,
+    AutonomousLiveBinding,
     BlobPointer,
     EpisodeInput,
     EpisodeState,
@@ -30,6 +31,7 @@ from backend.workflows.contracts import (
 
 if TYPE_CHECKING:
     from backend.workflows.daily_approval import IndependentJudge
+    from backend.workflows.daily_live_policy import LiveExecutionAuthority
 
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
@@ -85,11 +87,17 @@ def _replay_allowed(state: EpisodeState, manifest: StageManifest, claim_id: UUID
 
 class WorkflowCoordinator:
     def __init__(
-        self, state: StateStore, artifacts: ArtifactStore, *, autonomous_demo_enabled: bool = False
+        self,
+        state: StateStore,
+        artifacts: ArtifactStore,
+        *,
+        autonomous_demo_enabled: bool = False,
+        live_authority: LiveExecutionAuthority | None = None,
     ) -> None:
         self.state = state
         self.artifacts = artifacts
         self.autonomous_demo_enabled = autonomous_demo_enabled
+        self.live_authority = live_authority
 
     async def create_episode(
         self, owner: OwnerIdentity, inputs: EpisodeInput, *, idempotency_key: str
@@ -110,6 +118,23 @@ class WorkflowCoordinator:
             owner, inputs, idempotency_key=binding.request_key, binding=binding
         )
 
+    async def reserve_autonomous_live(
+        self, owner: OwnerIdentity, inputs: EpisodeInput, binding: AutonomousLiveBinding
+    ) -> LaunchReservation:
+        if self.live_authority is None:
+            raise StateConflict("Scheduled live authority is not configured")
+        binding = AutonomousLiveBinding.model_validate(binding.model_dump())
+        await self.live_authority.verify(owner, inputs, binding)
+        return await self._create_episode(
+            owner, inputs, idempotency_key=binding.request_key, live_binding=binding
+        )
+
+    async def _check_live_binding(self, state: EpisodeState) -> None:
+        if state.autonomous_live is not None:
+            if self.live_authority is None:
+                raise StateConflict("Scheduled live worker authority is not configured")
+            await self.live_authority.verify_episode(state)
+
     async def _create_episode(
         self,
         owner: OwnerIdentity,
@@ -117,6 +142,7 @@ class WorkflowCoordinator:
         *,
         idempotency_key: str,
         binding: AutonomousDemoBinding | None = None,
+        live_binding: AutonomousLiveBinding | None = None,
     ) -> LaunchReservation:
         if not _IDEMPOTENCY_KEY.fullmatch(idempotency_key):
             raise ValueError("Invalid idempotency key")
@@ -132,6 +158,7 @@ class WorkflowCoordinator:
             owner=owner,
             input=inputs,
             autonomous_demo=binding,
+            autonomous_live=live_binding,
             created_at=now,
             updated_at=now,
             status=S.DRAFT_REQUESTED,
@@ -146,10 +173,14 @@ class WorkflowCoordinator:
             request_hash=sha256_hex(
                 json_bytes(
                     inputs.model_dump(mode="json")
-                    if binding is None
+                    if binding is None and live_binding is None
                     else {
                         "input": inputs.model_dump(mode="json"),
-                        "autonomous_demo": binding.model_dump(mode="json"),
+                        **(
+                            {"autonomous_demo": binding.model_dump(mode="json")}
+                            if binding
+                            else {"autonomous_live": live_binding.model_dump(mode="json")}
+                        ),
                     }
                 )
             ),
@@ -262,12 +293,13 @@ class WorkflowCoordinator:
         _current_run(initial, revision, run_id, mode)
         if initial.autonomous_demo is not None and not self.autonomous_demo_enabled:
             raise StateConflict("Offline autonomous claim disabled")
+        await self._check_live_binding(initial)
         if mode == JobMode.PRODUCE:
             if initial.approval is None:
                 raise StateConflict("Production has no approval")
             await self._verify(initial.approval.script)
             await self._verify(initial.approval.draft_manifest)
-            if initial.approval.source == "machine_offline":
+            if initial.approval.source in {"machine_offline", "machine_live"}:
                 from backend.workflows.daily_approval import verify_machine_proof
 
                 assert initial.approval.review_proof is not None
@@ -281,6 +313,7 @@ class WorkflowCoordinator:
                 state.approval is None
                 or state.approval != initial.approval
                 or state.autonomous_demo != initial.autonomous_demo
+                or state.autonomous_live != initial.autonomous_live
                 or state.stage_manifests != initial.stage_manifests
                 or state.approval.revision != revision
                 or state.candidate_script != state.approval.script
@@ -372,6 +405,7 @@ class WorkflowCoordinator:
     ) -> EpisodeState:
         """Worker preflight, called before executing each stage or issuing a paid call."""
         state = (await self.state.read(episode_id)).state
+        await self._check_live_binding(state)
         run = _claimed(state, revision, run_id, claim_id)
         if state.next_stage != stage or stage.mode != run.mode:
             raise StateConflict("Run is not permitted to execute that stage")
@@ -519,6 +553,25 @@ class WorkflowCoordinator:
             machine_proof=pointer,
         )
 
+    async def approve_autonomous_live(
+        self, episode_id: UUID, owner: OwnerIdentity, judge: IndependentJudge
+    ) -> EpisodeState:
+        from backend.workflows.daily_approval import review_live
+
+        initial = await self.read_owned(episode_id, owner)
+        if initial.autonomous_live is None:
+            raise StateConflict("Not a scheduled live episode")
+        await self._check_live_binding(initial)
+        proof, pointer = await review_live(self, owner, episode_id, judge=judge)
+        return await self._approve_exact(
+            episode_id,
+            owner,
+            proof.revision,
+            proof.script_sha256,
+            authorize_paid_calls=True,
+            machine_proof=pointer,
+        )
+
     async def _approve_exact(
         self,
         episode_id: UUID,
@@ -537,10 +590,16 @@ class WorkflowCoordinator:
             or initial.candidate_script.sha256 != script_sha256
         ):
             raise StateConflict("Approval does not identify the current reviewed script")
-        if machine_proof is None and initial.autonomous_demo is not None:
-            raise StateConflict("Autonomous demo requires its separate machine approval")
+        if machine_proof is None and (
+            initial.autonomous_demo is not None or initial.autonomous_live is not None
+        ):
+            raise StateConflict("Autonomous episode requires its separate machine approval")
         if machine_proof is not None:
-            if (
+            if initial.autonomous_live is not None:
+                await self._check_live_binding(initial)
+                if not authorize_paid_calls:
+                    raise StateConflict("Live machine approval requires policy permission")
+            elif (
                 not self.autonomous_demo_enabled
                 or initial.autonomous_demo is None
                 or initial.input.mode != "demo"
@@ -565,6 +624,7 @@ class WorkflowCoordinator:
                 or state.revision != revision
                 or state.candidate_script != initial.candidate_script
                 or state.autonomous_demo != initial.autonomous_demo
+                or state.autonomous_live != initial.autonomous_live
                 or state.stage_manifests != initial.stage_manifests
             ):
                 raise StateConflict("Approval lost the revision/state race")
@@ -578,7 +638,9 @@ class WorkflowCoordinator:
                 draft_manifest=state.stage_manifests[Stage.M3],
                 approved_at=now,
                 authorize_paid_calls=authorize_paid_calls,
-                source="machine_offline" if machine_proof is not None else "human",
+                source=("machine_live" if state.autonomous_live is not None else "machine_offline")
+                if machine_proof is not None
+                else "human",
                 review_proof=machine_proof,
             )
             _transition(state, S.PRODUCTION_REQUESTED)

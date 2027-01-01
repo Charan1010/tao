@@ -293,3 +293,61 @@ async def test_machine_claim_revalidates_forged_proof(tmp_path, mutation):
         await c.claim(
             approved.episode_id, approved.revision, approved.active_run_id, JobMode.PRODUCE, uuid4()
         )
+
+
+async def test_azure_execution_and_bound_m8_metadata(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from backend.storage.daily_execution_azure import AzureExecutionStore
+    from backend.workflows.daily_metadata import package_daily_demo
+    from tests.test_daily_azure import FakeTable
+
+    c, policy, seed, dispatcher, judge, _ = setup(tmp_path)
+    table = FakeTable()
+    store = AzureExecutionStore(table)
+    result = await DailyDemoDriver(store, c, seed, dispatcher, judge).run(policy, DAY)
+    episode = await c.read_owned(result.episode_id, policy.owner)
+
+    class MetadataModel:
+        offline_only = True
+
+        async def complete(self, messages, **kwargs):
+            payload = json.loads(messages[-1]["content"])
+            first = payload["segments"][0]
+            second = payload["segments"][-1]
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "title": "Find a calmer way to focus",
+                        "caption": "An everyday reflection on attention.",
+                        "hashtags": ["#Yoga", "#Attention", "#Reflection"],
+                        "grounding": [
+                            {
+                                "field": field,
+                                "segment_id": beat["id"],
+                                "source_excerpt": beat["narration"],
+                                "evidence_ids": beat["evidence_ids"],
+                            }
+                            for field, beat in (("title", first), ("caption", second))
+                        ],
+                    }
+                )
+            )
+
+    metadata = await package_daily_demo(c, episode, MetadataModel())
+    assert metadata.video_sha256 == result.final_video_sha256
+    assert metadata.script_sha256 == episode.approval.script.sha256
+    assert metadata.needs_semantic_review
+    assert (
+        await DailyDemoDriver(AzureExecutionStore(table), c, seed, dispatcher, judge).run(
+            policy, DAY
+        )
+        == result
+    )
+    assert (seed.calls, dispatcher.drafts, dispatcher.produces) == (1, 1, 1)
+
+    model = MetadataModel()
+    model.offline_only = False
+    with pytest.raises(StateConflict):
+        await package_daily_demo(c, episode, model)

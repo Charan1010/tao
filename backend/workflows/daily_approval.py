@@ -84,6 +84,13 @@ class MachineReviewProof(FrozenModel):
         return self
 
 
+class LiveMachineReviewProof(MachineReviewProof):
+    source: Literal["machine_live"] = "machine_live"
+    result: Literal["passed_live_review"] = "passed_live_review"
+    dry_run: Literal[False] = False
+    policy_sha256: Sha256
+
+
 def _assessment_passes(
     assessment: JudgeAssessment, script_hash: str, context_hash: str, available: set[str]
 ) -> bool:
@@ -208,17 +215,23 @@ async def verify_machine_proof(
     c: WorkflowCoordinator, state: EpisodeState, pointer: BlobPointer
 ) -> MachineReviewProof:
     """Revalidate hashed proof, live-disable state and deterministic source evidence at claim."""
-    binding = state.autonomous_demo
-    if (
+    binding = state.autonomous_live or state.autonomous_demo
+    live = state.autonomous_live is not None
+    if live:
+        await c._check_live_binding(state)
+    elif (
         not c.autonomous_demo_enabled
         or binding is None
         or state.input.mode != "demo"
         or state.input.draft_paid_authorized
-        or state.candidate_script is None
     ):
         raise StateConflict("Offline machine approval disabled or missing explicit binding")
+    if state.candidate_script is None:
+        raise StateConflict("Machine approval missing candidate")
+    assert binding is not None
     try:
-        proof = MachineReviewProof.model_validate(await _json(c, pointer))
+        cls = LiveMachineReviewProof if live else MachineReviewProof
+        proof = cls.model_validate(await _json(c, pointer))
     except ValidationError as exc:
         raise StateConflict("Offline machine approval proof invalid") from exc
     if pointer.key != revision_key(
@@ -231,6 +244,13 @@ async def verify_machine_proof(
         or proof.owner != state.owner
         or proof.revision != state.revision
         or proof.policy_id != binding.policy_id
+        or (
+            live
+            and (
+                not isinstance(proof, LiveMachineReviewProof)
+                or proof.policy_sha256 != state.autonomous_live.policy_sha256
+            )
+        )
         or proof.local_day != binding.local_day
         or proof.m2_sha256 != state.stage_manifests[Stage.M2].sha256
         or proof.m3_sha256 != state.stage_manifests[Stage.M3].sha256
@@ -264,6 +284,36 @@ async def review_dry_run(
     state = await c.read_owned(episode_id, owner)
     if state.input.mode != "demo" or state.status != EpisodeStatus.AWAITING_APPROVAL:
         raise StateConflict("Offline daily review requires an awaiting demo episode")
+    return await _review_with_judge(c, owner, state, policy_id, day, judge)
+
+
+async def review_live(
+    c: WorkflowCoordinator, owner: OwnerIdentity, episode_id: UUID, *, judge: IndependentJudge
+) -> tuple[MachineReviewProof, BlobPointer]:
+    """Only a private, authorized live runtime may submit an independent verdict."""
+    state = await c.read_owned(episode_id, owner)
+    binding = state.autonomous_live
+    if (
+        binding is None
+        or state.input.mode != "live"
+        or state.status != EpisodeStatus.AWAITING_APPROVAL
+        or getattr(judge, "live_authorized", False) is not True
+        or getattr(judge, "offline_only", False) is True
+    ):
+        raise StateConflict("Scheduled live independent reviewer not authorized")
+    await c._check_live_binding(state)
+    return await _review_with_judge(c, owner, state, binding.policy_id, binding.local_day, judge)
+
+
+async def _review_with_judge(
+    c: WorkflowCoordinator,
+    owner: OwnerIdentity,
+    state: EpisodeState,
+    policy_id: str,
+    day: date,
+    judge: IndependentJudge,
+) -> tuple[MachineReviewProof, BlobPointer]:
+    episode_id = state.episode_id
     request, available = await _review_inputs(c, state)
     # Any timeout/abstention is a failure, not an automatic pass.
     try:
@@ -278,7 +328,12 @@ async def review_dry_run(
     latest = await c.read_owned(episode_id, owner)
     if latest != state:
         raise StateConflict("Daily review lost the episode/state race")
-    proof = MachineReviewProof(
+    live = state.autonomous_live is not None
+    if live:
+        await c._check_live_binding(latest)
+    cls = LiveMachineReviewProof if live else MachineReviewProof
+    proof = cls(
+        **({"policy_sha256": state.autonomous_live.policy_sha256} if live else {}),
         policy_id=policy_id,
         local_day=day,
         episode_id=episode_id,

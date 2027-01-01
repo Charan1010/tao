@@ -83,7 +83,7 @@ class Episode:
     caption: str
 
 
-def validate_video(path: Path) -> None:
+def validate_video(path: Path, *, timeout: float = 30) -> None:
     """Conservative Tao profile: fail closed instead of transcoding on publish."""
     try:
         if not path.is_file() or not 0 < path.stat().st_size <= 300_000_000:
@@ -92,7 +92,7 @@ def validate_video(path: Path) -> None:
             ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
             check=True,
             capture_output=True,
-            timeout=30,
+            timeout=timeout,
         )
         info = json.loads(result.stdout)
         fmt = info["format"]
