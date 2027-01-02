@@ -73,6 +73,19 @@ TEST_ENTITY_INDEX = {
 }
 
 
+def _fixture_catalog():
+    return EntityCatalogue.from_snapshot_document(
+        {
+            "metadata": {
+                "source_url": "recorded-fixture",
+                "retrieved_at": "fixture",
+                "content_sha256": "fixture",
+            },
+            "index": TEST_ENTITY_INDEX,
+        }
+    )
+
+
 def call(n: int, spec: tuple[str, dict]) -> LlmResponse:
     return scripted_tool_call(f"call_{n}", spec[0], spec[1])
 
@@ -478,7 +491,9 @@ async def test_receipt_numbering_continues_across_research_passes(tmp_path):
             ),
         ]
     )
-    second = await ResearchAgent(llm, mcp, ledger).run(ResearchPlan(**PLAN))
+    second = await ResearchAgent(llm, mcp, ledger, entity_catalog=_fixture_catalog()).run(
+        ResearchPlan(**PLAN)
+    )
     assert [r.receipt_id for r in second.receipts] == ["R01", "R02"]
 
 
@@ -586,7 +601,12 @@ async def test_corpus_context_reaches_research_agent_as_reference_data(tmp_path)
             ),
         ]
     )
-    agent = ResearchAgent(llm, mcp, ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1))
+    agent = ResearchAgent(
+        llm,
+        mcp,
+        ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        entity_catalog=_fixture_catalog(),
+    )
     await agent.run(
         ResearchPlan(**PLAN),
         original_question=PLAN["topic"],
@@ -676,6 +696,7 @@ async def test_per_question_budget_prevents_objective_starvation(tmp_path):
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
         limits=ResearchLimits(max_rounds=20, max_tool_calls=20, per_question_max_tool_calls=1),
+        entity_catalog=_fixture_catalog(),
     )
     result = await agent.run(ResearchPlan(**plan), original_question=PLAN["topic"])
     by_question = {q["question_id"]: q for q in result.question_reports}
@@ -741,6 +762,7 @@ async def test_research_agent_constructor_keeps_positional_limits_compatibility(
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
         ResearchLimits(max_tool_calls=1),
+        entity_catalog=_fixture_catalog(),
     )
     result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     assert result.tool_calls == 1
@@ -761,6 +783,7 @@ async def test_llm_budget_exhaustion_marks_budget_limited_instead_of_crashing(tm
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
         ResearchLimits(max_rounds=20, max_tool_calls=20),
+        entity_catalog=_fixture_catalog(),
     )
     result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     assert result.budget_exhausted
@@ -789,6 +812,7 @@ async def test_llm_runtime_error_marks_question_unanswerable(tmp_path):
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
         ResearchLimits(max_rounds=20, max_tool_calls=20),
+        entity_catalog=_fixture_catalog(),
     )
     result = await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     assert not result.sufficient
@@ -820,6 +844,7 @@ async def test_first_discovery_turn_allows_only_lookup_entities(tmp_path):
         llm,
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        entity_catalog=_fixture_catalog(),
     )
     await agent.run(ResearchPlan(**PLAN), original_question=PLAN["topic"])
     tool_msgs = [
@@ -1094,6 +1119,7 @@ async def test_get_entity_network_accepts_discovered_concept_and_caps_limit_to_f
         ScriptedLanguageModel([]),
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        entity_catalog=_fixture_catalog(),
     )
     registry = agent._candidate_registry()
     registry["entity_id"].add("gita:concept/nishkama-karma")
@@ -1115,6 +1141,7 @@ async def test_get_verse_rejects_undiscovered_and_section_loci_but_accepts_disco
         ScriptedLanguageModel([]),
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        entity_catalog=_fixture_catalog(),
     )
     registry = agent._candidate_registry()
     registry["verse_locus"].update({"bg:2.47", "up:katha.1.2.1", "up:katha.1.2"})
@@ -1178,6 +1205,7 @@ async def test_registry_extraction_uses_structured_shapes_for_all_tools_and_skip
         ScriptedLanguageModel([]),
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        entity_catalog=_fixture_catalog(),
     )
     cases = [
         (
@@ -1259,6 +1287,7 @@ async def test_compare_concept_keeps_all_valid_loci_without_registry_cap(tmp_pat
         ScriptedLanguageModel([]),
         mcp,
         ReceiptLedger(LocalArtifactStore(tmp_path), EP, 1),
+        entity_catalog=_fixture_catalog(),
     )
     appearances = [
         {

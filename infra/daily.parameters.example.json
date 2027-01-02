@@ -1,0 +1,87 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "prefix": {
+      "value": "tao"
+    },
+    "location": {
+      "value": "REPLACE_WITH_EXISTING_ENV_LOCATION"
+    },
+    "environmentId": {
+      "value": "REPLACE_WITH_EXISTING_ENV_ID"
+    },
+    "registryName": {
+      "value": "REPLACE_WITH_EXISTING_REGISTRY"
+    },
+    "storageAccountName": {
+      "value": "REPLACE_WITH_EXISTING_STORAGE"
+    },
+    "vaultName": {
+      "value": "REPLACE_WITH_EXISTING_RBAC_VAULT"
+    },
+    "vaultUri": {
+      "value": "https://REPLACE.vault.azure.net/"
+    },
+    "ownerTenantId": {
+      "value": "REPLACE_WITH_OWNER_TENANT_UUID"
+    },
+    "ownerObjectId": {
+      "value": "REPLACE_WITH_OWNER_OBJECT_UUID"
+    },
+    "produceImageDigest": {
+      "value": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "dailyConfiguration": {
+      "value": {}
+    },
+    "azureOpenAiBaseUrl": {
+      "value": "REPLACE_WITH_APPROVED_AZURE_MODEL_ENDPOINT"
+    },
+    "azureOpenAiDeployment": {
+      "value": "REPLACE_WITH_APPROVED_DEPLOYMENT"
+    },
+    "azureSpeechRegion": {
+      "value": "REPLACE_WITH_APPROVED_SPEECH_REGION"
+    },
+    "azureFluxUrl": {
+      "value": "REPLACE_WITH_APPROVED_FLUX_ENDPOINT"
+    },
+    "azureFluxDeployment": {
+      "value": "FLUX.2-pro"
+    },
+    "assignDailyRoles": {
+      "value": false
+    },
+    "assignOwnerAuthorizerRoles": {
+      "value": false
+    },
+    "deployJobs": {
+      "value": false
+    },
+    "enableLiveGeneration": {
+      "value": false
+    },
+    "enablePublication": {
+      "value": false
+    },
+    "manageStagingLifecycle": {
+      "value": false
+    },
+    "existingLifecycleRules": {
+      "value": []
+    },
+    "enableDailyGenerationSchedule": {
+      "value": false
+    },
+    "dailyGenerationCron": {
+      "value": "30 11 * * *"
+    },
+    "enableStandingPublicationSchedule": {
+      "value": false
+    },
+    "standingPublicationCron": {
+      "value": "*/30 12-16 * * *"
+    }
+  }
+}

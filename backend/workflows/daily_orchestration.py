@@ -27,6 +27,7 @@ from backend.workflows.contracts import (
 from backend.workflows.coordinator import WorkflowCoordinator
 from backend.workflows.daily import DailyTopic, FrozenModel
 from backend.workflows.daily_approval import IndependentJudge
+from backend.workflows.daily_live_policy import LivePolicy
 
 
 class ScheduledPolicy(FrozenModel):
@@ -40,6 +41,25 @@ class ScheduledPolicy(FrozenModel):
     # Live reservations and publication gates are not yet implemented.
     authorize_live: Literal[False] = False
     authorize_publication: Literal[False] = False
+
+
+class LiveScheduledPolicy(ScheduledPolicy):
+    """State projection, not the independent live authorization itself."""
+
+    authorize_live: Literal[True] = True
+    live_policy_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @classmethod
+    def from_policy(cls, policy: LivePolicy):
+        return cls(
+            policy_id=policy.budget.policy_id,
+            owner=policy.owner,
+            instagram_account_id=policy.instagram_account_id,
+            target_seconds=policy.target_seconds,
+            max_images=policy.max_images,
+            enabled=policy.enabled and policy.allow_generation,
+            live_policy_sha256=policy.sha256,
+        )
 
 
 class Phase(StrEnum):
@@ -58,7 +78,7 @@ TERMINAL = {Phase.PUBLICATION_BLOCKED, Phase.FAILED, Phase.UNCERTAIN_SEED, Phase
 
 
 class DailyExecution(FrozenModel):
-    policy: ScheduledPolicy
+    policy: ScheduledPolicy | LiveScheduledPolicy
     local_day: date
     phase: Phase = Phase.SEED_PENDING
     topic: DailyTopic | None = None
@@ -108,7 +128,7 @@ class DailyExecution(FrozenModel):
 @dataclass(frozen=True)
 class ExecutionSnapshot:
     state: DailyExecution
-    version: int
+    version: int | str
 
 
 class ExecutionStore(Protocol):
@@ -146,7 +166,7 @@ def _transition(previous: DailyExecution, current: DailyExecution) -> None:
 
 
 class LocalExecutionStore:
-    """Separate SQLite rehearsal ledger. Azure execution-store CAS is a future integration gate."""
+    """Separate SQLite rehearsal ledger. For cloud rehearsal use AzureExecutionStore."""
 
     def __init__(self, root: Path):
         root.mkdir(parents=True, exist_ok=True)
@@ -270,7 +290,7 @@ class DailyDemoDriver:
 
     async def run(self, policy: ScheduledPolicy, day: date) -> DailyExecution:
         policy = ScheduledPolicy.model_validate(policy.model_dump())
-        if not policy.enabled or not self.c.autonomous_demo_enabled:
+        if policy.authorize_live or not policy.enabled or not self.c.autonomous_demo_enabled:
             raise StateConflict("Daily orchestration disabled")
         if not all(
             getattr(adapter, "offline_only", False) is True
@@ -410,3 +430,196 @@ class DailyDemoDriver:
             raise StateConflict("Daily orchestration transition bound reached")
         except VersionConflict:
             return (await self.store.read(policy.policy_id, day)).state
+
+
+class LiveDispatcher(Protocol):
+    live_authorized: Literal[True]
+
+    async def retry_safe(self) -> bool: ...
+
+    async def draft(self, state: EpisodeState) -> None: ...
+    async def produce(self, state: EpisodeState) -> None: ...
+
+
+class DailyLiveDriver:
+    """Private, injected owner-policy runtime; no public route or automatic post."""
+
+    def __init__(
+        self,
+        store: ExecutionStore,
+        coordinator: WorkflowCoordinator,
+        seed: SeedSource,
+        dispatcher: LiveDispatcher,
+        judge: IndependentJudge,
+    ):
+        self.store, self.c, self.seed, self.dispatcher, self.judge = (
+            store,
+            coordinator,
+            seed,
+            dispatcher,
+            judge,
+        )
+
+    async def _save(self, snapshot: ExecutionSnapshot, **updates) -> ExecutionSnapshot:
+        return await self.store.compare_exchange(
+            snapshot, snapshot.state.model_copy(update=updates)
+        )
+
+    async def run(self, policy: LivePolicy, day: date) -> DailyExecution:
+        authority = self.c.live_authority
+        if (
+            authority is None
+            or getattr(self.store, "supports_live", False) is not True
+            or authority.policy != policy
+            or not policy.enabled
+            or not policy.allow_generation
+            or not all(
+                getattr(adapter, "live_authorized", False) is True
+                and getattr(adapter, "offline_only", False) is not True
+                for adapter in (self.seed, self.dispatcher, self.judge)
+            )
+        ):
+            raise StateConflict("Scheduled live runtime not explicitly authorized")
+        from datetime import UTC, datetime
+
+        from backend.workflows.daily import local_day
+
+        if day != local_day(datetime.now(UTC)):
+            raise StateConflict("Scheduled live day differs from current IST day")
+        await authority.authority.verify(policy, policy.binding(day, 1))
+        projected = LiveScheduledPolicy.from_policy(policy)
+        saved, created = await self.store.create(DailyExecution(policy=projected, local_day=day))
+        try:
+            if created:
+                try:
+                    history = await self.store.recent(projected.policy_id, day)
+                    topic = DailyTopic.model_validate(
+                        (await self.seed.seed(day, history)).model_dump()
+                    )
+                except Exception:
+                    return (
+                        await self._save(
+                            saved, phase=Phase.UNCERTAIN_SEED, blocked_reason="seed_not_confirmed"
+                        )
+                    ).state
+                if any(
+                    prior.topic and prior.topic.fingerprint == topic.fingerprint
+                    for prior in history
+                ):
+                    return (
+                        await self._save(
+                            saved, phase=Phase.SKIPPED, blocked_reason="duplicate_recent_topic"
+                        )
+                    ).state
+                from backend.storage.daily_execution_azure import DuplicateTopic
+
+                try:
+                    saved = await self._save(saved, phase=Phase.PLANNED, topic=topic)
+                except DuplicateTopic:
+                    return (
+                        await self._save(
+                            saved, phase=Phase.SKIPPED, blocked_reason="duplicate_reserved_topic"
+                        )
+                    ).state
+            for _ in range(12):
+                row = saved.state
+                if row.phase in TERMINAL or row.phase == Phase.SEED_PENDING:
+                    return row
+                binding = policy.binding(day, row.attempt)
+                await authority.authority.verify(policy, binding)
+                if row.phase == Phase.PLANNED:
+                    assert row.topic
+                    reservation = await self.c.reserve_autonomous_live(
+                        policy.owner,
+                        EpisodeInput(
+                            question=row.topic.question,
+                            mode="live",
+                            draft_paid_authorized=True,
+                            target_seconds=policy.target_seconds,
+                            max_images=policy.max_images,
+                            preview_scale=policy.preview_scale,
+                            visual_style=policy.visual_style,
+                        ),
+                        binding,
+                    )
+                    saved = await self._save(
+                        saved,
+                        phase=Phase.DRAFT_PENDING,
+                        episode_ids=(*row.episode_ids, reservation.state.episode_id),
+                    )
+                    try:
+                        await self.dispatcher.draft(reservation.state)
+                    except Exception:
+                        # Only durable terminal failure can progress to bounded retry policy.
+                        failed = await self.c.read_owned(reservation.state.episode_id, policy.owner)
+                        if failed.status != EpisodeStatus.FAILED:
+                            return saved.state
+                    continue
+                episode = await self.c.read_owned(row.episode_id, policy.owner)
+                if episode.input.mode != "live" or episode.autonomous_live != binding:
+                    raise StateConflict("Scheduled live episode binding mismatch")
+                if episode.status in {EpisodeStatus.FAILED, EpisodeStatus.NEEDS_REVIEW}:
+                    # Retry once only after confirmed terminal generation failure AND
+                    # no unresolved/unknown reservation or exhausted owner budget.
+                    if (
+                        row.phase in {Phase.DRAFT_PENDING, Phase.PRODUCE_PENDING}
+                        and episode.status == EpisodeStatus.FAILED
+                        and row.attempt == 1
+                        and await self.dispatcher.retry_safe()
+                    ):
+                        saved = await self._save(saved, phase=Phase.PLANNED, attempt=2)
+                        continue
+                    return (
+                        await self._save(
+                            saved, phase=Phase.FAILED, blocked_reason="generation_or_review_failed"
+                        )
+                    ).state
+                if (
+                    row.phase == Phase.DRAFT_PENDING
+                    and episode.status == EpisodeStatus.AWAITING_APPROVAL
+                ):
+                    saved = await self._save(saved, phase=Phase.REVIEW_PENDING)
+                    try:
+                        await self.c.approve_autonomous_live(
+                            row.episode_id, policy.owner, self.judge
+                        )
+                    except StateConflict:
+                        return (
+                            await self._save(
+                                saved,
+                                phase=Phase.FAILED,
+                                blocked_reason="machine_review_not_confirmed",
+                            )
+                        ).state
+                    continue
+                if (
+                    row.phase == Phase.REVIEW_PENDING
+                    and episode.status == EpisodeStatus.STARTING_PRODUCTION
+                ):
+                    if episode.approval is None or episode.approval.source != "machine_live":
+                        raise StateConflict("Scheduled live production requires machine review")
+                    saved = await self._save(saved, phase=Phase.PRODUCE_PENDING)
+                    try:
+                        await self.dispatcher.produce(episode)
+                    except Exception:
+                        failed = await self.c.read_owned(episode.episode_id, policy.owner)
+                        if failed.status != EpisodeStatus.FAILED:
+                            return saved.state
+                    continue
+                if row.phase == Phase.PRODUCE_PENDING and episode.status == EpisodeStatus.COMPLETE:
+                    manifest = await self.c.read_manifest(episode, Stage.M7, verify_outputs=True)
+                    video = manifest.outputs.get("music_video") or manifest.outputs["video"]
+                    if sha256_hex(await self.c.artifacts.get_bytes(video.key)) != video.sha256:
+                        raise StateConflict("Final live artifact hash mismatch")
+                    return (
+                        await self._save(
+                            saved,
+                            phase=Phase.PUBLICATION_BLOCKED,
+                            blocked_reason="exact_m8_publication_permit_required",
+                            final_video_sha256=video.sha256,
+                        )
+                    ).state
+                return row
+            raise StateConflict("Daily live orchestration transition bound reached")
+        except VersionConflict:
+            return (await self.store.read(projected.policy_id, day)).state

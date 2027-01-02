@@ -282,3 +282,20 @@ or deployment targets.
 The workflow is manual-only on main, requires the exact confirmation phrase,
 protected GitHub environment/OIDC and green main CI for the exact commit.
 No Azure resources, registry pushes or model calls occur during normal CI.
+
+### Private daily generation and one-shot Instagram publishing
+
+The scheduled runtime is separate from the manual UI. Both live-generation and
+publication switches default to false. See
+[autonomous design](docs/Tao_M8/19_AUTONOMOUS_DAILY_DESIGN.md) and
+[publication gate](docs/Tao_M8/21_INSTAGRAM_PUBLICATION_GATE.md).
+The owner-only local replay entrypoint is `python -m backend.daily_job --dry-run
+--policy-id ... --instagram-account-id ...`. Real generation uses
+`python -m backend.daily_live_job --generate` in a separately permissioned Azure
+managed-identity job only after a current owner grant and reviewed provider/cost
+configuration. It creates a private candidate, never posts. The separate publisher
+`python -m backend.daily_live_job --publish --permit-id UUID` requires an exact
+one-shot owner permit for the verified final artifact and caption. After a successful one-shot pilot, a separate bounded owner standing grant and an explicit
+standing-publisher schedule can run `--publish-standing` unattended against today’s independently
+reviewed exact M8 candidate. It remains disabled by default, with daily dedupe and grant revocation.
+No deployment, credentials or schedule are automatically activated by a merge.

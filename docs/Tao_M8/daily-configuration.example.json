@@ -1,0 +1,73 @@
+{
+  "policy": {
+    "owner": {
+      "tenant_id": "REVIEW_EXISTING_OWNER_TENANT_UUID",
+      "object_id": "REVIEW_EXISTING_OWNER_OBJECT_UUID"
+    },
+    "budget": {
+      "policy_id": "daily-owner-pilot",
+      "version": "REVIEW_PRICE_VERSION",
+      "daily_microusd": null,
+      "monthly_microusd": null
+    },
+    "instagram_account_id": "REVIEW_VERIFIED_INSTAGRAM_NUMERIC_ID",
+    "target_seconds": 45,
+    "max_images": 8,
+    "enabled": false,
+    "allow_generation": false,
+    "provider_policy_sha256": null,
+    "preview_scale": 1.0,
+    "visual_style": 2
+  },
+  "providers": {
+    "limits": {
+      "version": "REVIEW_PRICE_VERSION",
+      "max_calls": null,
+      "max_input_tokens": null,
+      "max_output_tokens": null,
+      "max_image_parts": null,
+      "max_image_payload_bytes": null,
+      "image_ceiling_microusd": null,
+      "max_shots": null,
+      "max_ssml_bytes": null,
+      "speech_request_ceiling_microusd": null,
+      "max_render_seconds": null,
+      "render_ceiling_microusd": null
+    },
+    "text_price": {
+      "version": "REVIEW_PRICE_VERSION",
+      "input_microusd_per_million": null,
+      "output_microusd_per_million": null
+    },
+    "azure_openai_base_url": "REVIEW_EXISTING_APPROVED_ENDPOINT",
+    "azure_openai_deployment": "REVIEW_EXISTING_APPROVED_DEPLOYMENT",
+    "judge_openai_deployment": "REVIEW_INDEPENDENT_APPROVED_JUDGE_DEPLOYMENT",
+    "judge_text_price": {
+      "version": "REVIEW_PRICE_VERSION",
+      "input_microusd_per_million": null,
+      "output_microusd_per_million": null
+    },
+    "azure_flux_url": "REVIEW_EXISTING_APPROVED_FLUX_ENDPOINT",
+    "azure_flux_deployment": "FLUX.2-pro",
+    "azure_speech_region": "REVIEW_EXISTING_APPROVED_SPEECH_REGION",
+    "speech_voices": [
+      "REVIEW_APPROVED_ENGLISH_AND_SANSKRIT_VOICES"
+    ],
+    "max_image_pixels": null,
+    "max_image_reference_bytes": null,
+    "visvarupa_mcp_url": "https://visvarupa.pages.dev/api/mcp",
+    "mcp_timeout_seconds": 30,
+    "mcp_max_retries": 3,
+    "max_research_rounds": 30,
+    "max_research_calls": 30
+  },
+  "daily_table": "TaoDailyState",
+  "grant_table": "TaoGenerationGrants",
+  "publication_permits_table": "TaoPublicationPermits",
+  "publication_ledger_table": "TaoPublicationLedger",
+  "staging_container": "tao-instagram-staging",
+  "instagram_scope_verified": [],
+  "instagram_token_expires_at": null,
+  "instagram_token_nonexpiring_verified": false,
+  "standing_publication_grant_id": null
+}

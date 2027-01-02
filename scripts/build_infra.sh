@@ -16,3 +16,6 @@ export DOTNET_BUNDLE_EXTRACT_BASE_DIR="$out/dotnet"
 "$compiler" build infra/bootstrapping.bicep --outfile "$out/bootstrap.json"
 "$compiler" build infra/studio.bicep --outfile "$out/studio.json"
 python3 scripts/check_infra.py "$out/bootstrap.json" "$out/studio.json"
+
+"$compiler" build infra/daily.bicep --outfile "$out/daily.json"
+python3 scripts/check_daily_infra.py "$out/daily.json"

@@ -23,7 +23,11 @@ class LlmNotConfigured(RuntimeError):
 
 
 def build_language_model(
-    settings: Settings, *, provider: LlmProvider | None = None, authorize_paid: bool = False
+    settings: Settings,
+    *,
+    provider: LlmProvider | None = None,
+    authorize_paid: bool = False,
+    scheduled_no_retry: bool = False,
 ) -> BudgetedLanguageModel:
     """Return the provider wrapped in hard request/token budgets.
 
@@ -31,6 +35,8 @@ def build_language_model(
     is free and needs only a model name.
     """
     provider = provider or settings.llm_provider
+    if scheduled_no_retry and provider != LlmProvider.AZURE:
+        raise LlmNotConfigured("Scheduled live transport supports only Azure")
     if provider in PAID_PROVIDERS and not authorize_paid:
         raise LlmNotConfigured(
             f"{provider.value} makes billed requests; explicit authorization required"
@@ -78,6 +84,7 @@ def build_language_model(
         inner = AzureOpenAIChat(
             base_url=settings.azure_openai_base_url,
             deployment=settings.azure_openai_deployment,
+            **({"max_rate_limit_retries": 0} if scheduled_no_retry else {}),
             api_key=settings.azure_openai_api_key.get_secret_value(),
             default_max_output_tokens=settings.llm_max_output_tokens,
         )
